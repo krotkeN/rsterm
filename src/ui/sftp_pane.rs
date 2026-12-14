@@ -1,9 +1,10 @@
 mod view;
 
-use std::path::PathBuf;
+use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
+use rsterm::domain::navigation::{History, HistoryDirection, selection_index};
 use rsterm::domain::transfer::{
     SftpColumn, SftpEntry, SftpKind, SftpSort, TransferDirection, TransferId, TransferProgress,
     TransferStatus,
@@ -26,6 +27,13 @@ enum InlineEdit {
     Delete(SftpEntry),
 }
 
+#[derive(Clone, Copy)]
+enum DirectoryChange {
+    Refresh,
+    Visit,
+    History(HistoryDirection),
+}
+
 struct RunningTransfer {
     progress: TransferProgress,
     control: TransferControl,
@@ -37,6 +45,7 @@ pub(super) struct SftpPane {
     client: Option<SftpClient>,
     listing: Option<Listing>,
     last_path: Option<RemotePath>,
+    history: History<RemotePath>,
     sort: SftpSort,
     show_hidden: bool,
     selected: Option<RemotePath>,
@@ -46,21 +55,28 @@ pub(super) struct SftpPane {
     busy: bool,
     picker_open: bool,
     refresh_pending: bool,
+    pending_cwd: Option<RemotePath>,
+    cwd_debounce_task: Option<Task<()>>,
     transfers: Vec<RunningTransfer>,
     latest_result: Option<TransferProgress>,
     next_transfer: u64,
     scroll: ScrollHandle,
+    focus: FocusHandle,
+    listing_task: Option<Task<()>>,
+    pane_width: Rc<Cell<f32>>,
+    overflow_open: bool,
 }
 
 impl SftpPane {
-    pub fn new(access: SftpAccess) -> Self {
+    pub fn new(access: SftpAccess, show_hidden: bool, cx: &App) -> Self {
         Self {
             access,
             client: None,
             listing: None,
             last_path: None,
+            history: History::default(),
             sort: SftpSort::default(),
-            show_hidden: false,
+            show_hidden,
             selected: None,
             edit: None,
             error: None,
@@ -68,10 +84,69 @@ impl SftpPane {
             busy: false,
             picker_open: false,
             refresh_pending: false,
+            pending_cwd: None,
+            cwd_debounce_task: None,
             transfers: Vec::new(),
             latest_result: None,
             next_transfer: 1,
             scroll: ScrollHandle::new(),
+            focus: cx.focus_handle().tab_stop(true),
+            listing_task: None,
+            pane_width: Rc::new(Cell::new(0.0)),
+            overflow_open: false,
+        }
+    }
+
+    pub fn set_show_hidden(&mut self, show_hidden: bool, cx: &mut Context<Self>) {
+        if self.show_hidden != show_hidden {
+            self.show_hidden = show_hidden;
+            if !show_hidden && self.selected_entry().is_some_and(SftpEntry::hidden) {
+                self.selected = None;
+                self.edit = None;
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn follow_cwd(&mut self, path: RemotePath, cx: &mut Context<Self>) {
+        if !self.online {
+            return;
+        }
+        if self.location() == Some(&path) && self.pending_cwd.is_none() {
+            return;
+        }
+        self.pending_cwd = Some(path);
+        // Debounce rapid `cd` sequences so we never spam SFTP `read_dir`.
+        self.cwd_debounce_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.cwd_debounce_task = None;
+                pane.apply_pending_cwd(cx);
+            });
+        }));
+    }
+
+    fn apply_pending_cwd(&mut self, cx: &mut Context<Self>) {
+        if !self.online || self.edit.is_some() {
+            return;
+        }
+        if self.busy {
+            // Keep `pending_cwd` intact so `refresh_if_pending` drains it once the active
+            // listing completes.
+            return;
+        }
+        let Some(path) = self.pending_cwd.take() else {
+            return;
+        };
+        if self.location() == Some(&path) {
+            return;
+        }
+        if self.listing.is_some() {
+            self.load(Some(path), DirectoryChange::Visit, cx);
+        } else {
+            self.last_path = Some(path);
         }
     }
 
@@ -80,18 +155,26 @@ impl SftpPane {
         self.client = None;
         self.error = None;
         self.busy = false;
+        self.listing_task = None;
+        self.pending_cwd = None;
+        self.cwd_debounce_task = None;
         cx.notify();
     }
 
     pub fn set_online(&mut self, online: bool, cx: &mut Context<Self>) {
         self.online = online;
         if !online {
+            if self.listing_task.take().is_some() {
+                self.busy = false;
+            }
             self.client = None;
             self.listing = None;
             self.edit = None;
             self.selected = None;
             self.error = None;
             self.refresh_pending = false;
+            self.pending_cwd = None;
+            self.cwd_debounce_task = None;
             self.transfers.clear();
             self.latest_result = None;
         }
@@ -101,7 +184,7 @@ impl SftpPane {
     pub fn open_if_needed(&mut self, cx: &mut Context<Self>) {
         if self.listing.is_none() && self.error.is_none() {
             let path = self.last_path.clone();
-            self.load(path, cx);
+            self.load(path, DirectoryChange::Refresh, cx);
         }
     }
 
@@ -109,7 +192,7 @@ impl SftpPane {
         self.listing.as_ref().map(|listing| &listing.path)
     }
 
-    fn load(&mut self, path: Option<RemotePath>, cx: &mut Context<Self>) {
+    fn load(&mut self, path: Option<RemotePath>, change: DirectoryChange, cx: &mut Context<Self>) {
         if !self.online || self.busy {
             return;
         }
@@ -131,20 +214,33 @@ impl SftpPane {
             let listing = client.list(path, sort).await?;
             Ok::<_, SftpError>((client, listing))
         });
-        cx.spawn(async move |this, cx| {
+        self.listing_task = Some(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |pane, cx| {
                 pane.busy = false;
+                pane.listing_task = None;
                 if !pane.online {
                     return;
                 }
                 match result {
                     Ok(Ok((client, mut listing))) => {
                         pane.client = Some(client);
+                        if let Some(previous) = &pane.last_path {
+                            match change {
+                                DirectoryChange::Refresh => {}
+                                DirectoryChange::Visit => {
+                                    pane.history.visit(previous, &listing.path)
+                                }
+                                DirectoryChange::History(direction) => {
+                                    pane.history.step(previous, direction);
+                                }
+                            }
+                        }
                         if pane.location() != Some(&listing.path) {
                             pane.selected = None;
                             pane.scroll.set_offset(Point::default());
                         } else if let Some(selected) = &pane.selected
+                            && listing.path.parent().as_ref() != Some(selected)
                             && listing.entries.iter().all(|entry| &entry.path != selected)
                         {
                             pane.selected = None;
@@ -159,13 +255,119 @@ impl SftpPane {
                 pane.refresh_if_pending(cx);
                 cx.notify();
             });
-        })
-        .detach();
+        }));
         cx.notify();
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.load(self.location().cloned(), cx);
+        self.load(self.last_path.clone(), DirectoryChange::Refresh, cx);
+    }
+
+    fn navigate_to(&mut self, path: RemotePath, cx: &mut Context<Self>) {
+        if self.location() != Some(&path) && !self.busy {
+            self.pending_cwd = None;
+            self.cwd_debounce_task = None;
+            self.load(Some(path), DirectoryChange::Visit, cx);
+        }
+    }
+
+    fn can_navigate_history(&self, direction: HistoryDirection) -> bool {
+        self.online && !self.busy && self.history.peek(direction).is_some()
+    }
+
+    pub(super) fn navigate_history(&mut self, direction: HistoryDirection, cx: &mut Context<Self>) {
+        if let Some(path) = self
+            .history
+            .peek(direction)
+            .cloned()
+            .filter(|_| self.can_navigate_history(direction))
+        {
+            self.pending_cwd = None;
+            self.cwd_debounce_task = None;
+            self.load(Some(path), DirectoryChange::History(direction), cx);
+        }
+    }
+
+    pub(super) fn contains_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
+    fn select_path(&mut self, path: RemotePath, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.busy && self.selected.as_ref() != Some(&path) {
+            self.selected = Some(path);
+            self.edit = None;
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn selected_entry(&self) -> Option<&SftpEntry> {
+        let path = self.selected.as_ref()?;
+        self.listing
+            .as_ref()?
+            .entries
+            .iter()
+            .find(|entry| &entry.path == path)
+    }
+
+    fn move_selection(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(listing) = &self.listing else { return };
+        let parent = listing.path.parent();
+        let paths = parent.iter().chain(
+            listing
+                .entries
+                .iter()
+                .filter(|entry| self.show_hidden || !entry.hidden())
+                .map(|entry| &entry.path),
+        );
+        let current = paths
+            .clone()
+            .position(|path| Some(path) == self.selected.as_ref());
+        if let Some(index) = selection_index(current, paths.clone().count(), down)
+            && let Some(path) = paths.into_iter().nth(index).cloned()
+        {
+            self.select_path(path, window, cx);
+            self.scroll.scroll_to_item(index);
+        }
+    }
+
+    fn open_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.selected_entry().cloned() {
+            self.activate(entry, window, cx);
+        } else if let Some(path) = self.location().and_then(RemotePath::parent)
+            && self.selected.as_ref() == Some(&path)
+        {
+            self.navigate_to(path, cx);
+        }
+    }
+
+    fn rename_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.selected_entry() {
+            let path = entry.path.clone();
+            let name = std::str::from_utf8(&entry.name)
+                .unwrap_or_default()
+                .to_owned();
+            self.begin_name(NameTarget::Rename(path), &name, window, cx);
+        }
+    }
+
+    fn delete_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.busy
+            && let Some(entry) = self.selected_entry().cloned()
+        {
+            self.edit = Some(InlineEdit::Delete(entry));
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.busy && self.edit.take().is_some() {
+            self.error = None;
+            self.focus.focus(window, cx);
+            self.refresh_if_pending(cx);
+            cx.notify();
+        }
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
@@ -176,6 +378,8 @@ impl SftpPane {
     fn refresh_if_pending(&mut self, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.refresh_pending) {
             self.refresh(cx);
+        } else if self.cwd_debounce_task.is_none() {
+            self.apply_pending_cwd(cx);
         }
     }
 
@@ -188,8 +392,11 @@ impl SftpPane {
     }
 
     fn activate(&mut self, entry: SftpEntry, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || !self.online {
+            return;
+        }
         match entry.kind {
-            SftpKind::Directory => self.load(Some(entry.path), cx),
+            SftpKind::Directory => self.navigate_to(entry.path, cx),
             SftpKind::File => self.pick_download(entry, window, cx),
             SftpKind::Symlink { .. } => self.activate_link(entry, window, cx),
             SftpKind::Other => {}
@@ -211,7 +418,7 @@ impl SftpPane {
                     return;
                 }
                 match result {
-                    Ok(Ok(true)) => pane.load(Some(entry.path), cx),
+                    Ok(Ok(true)) => pane.navigate_to(entry.path, cx),
                     Ok(Ok(false)) => pane.pick_download(entry, window, cx),
                     Ok(Err(error)) => pane.error = Some(error.to_string()),
                     Err(error) => pane.error = Some(error.to_string()),
@@ -237,9 +444,9 @@ impl SftpPane {
             input.set_value(name.to_owned(), window, cx);
             input
         });
-        let enter = cx.subscribe_in(&input, window, |pane, _, event, _, cx| {
+        let enter = cx.subscribe_in(&input, window, |pane, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
-                pane.submit_edit(cx);
+                pane.submit_edit(window, cx);
             }
         });
         input.read(cx).focus_handle(cx).focus(window, cx);
@@ -252,7 +459,7 @@ impl SftpPane {
         cx.notify();
     }
 
-    fn submit_edit(&mut self, cx: &mut Context<Self>) {
+    fn submit_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -296,15 +503,18 @@ impl SftpPane {
         };
         self.busy = true;
         self.error = None;
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = job.await;
-            let _ = this.update(cx, |pane, cx| {
+            let _ = this.update_in(cx, |pane, window, cx| {
                 pane.busy = false;
                 if !pane.online {
                     return;
                 }
                 match result {
                     Ok(Ok(())) => {
+                        if pane.contains_focus(window, cx) {
+                            pane.focus.focus(window, cx);
+                        }
                         pane.edit = None;
                         pane.refresh_pending = false;
                         pane.refresh(cx);

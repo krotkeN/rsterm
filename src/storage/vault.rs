@@ -17,9 +17,10 @@ use zeroize::Zeroizing;
 use crate::domain::{
     forward::ForwardRule,
     host::{
-        AuthMethod, Folder, Host, HostPlacement, HostRecord, KnownHostKey, KnownHostStatus,
-        RecordId, Saved,
+        AuthMethod, Folder, Host, HostOverrides, HostPlacement, HostRecord, KnownHostKey,
+        KnownHostStatus, RecordId, Saved,
     },
+    settings::AppSettings,
     snippet::Snippet,
     window::{WindowState, clamp_terminal_font_size},
 };
@@ -59,6 +60,7 @@ const MIGRATIONS: &[&str] = &[
     INITIAL_SCHEMA,
     "CREATE TABLE port_forwards (id INTEGER PRIMARY KEY AUTOINCREMENT, payload BLOB NOT NULL);",
     "CREATE TABLE app_settings (key TEXT PRIMARY KEY, payload BLOB NOT NULL);",
+    "ALTER TABLE hosts ADD COLUMN overrides BLOB;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -224,13 +226,22 @@ impl Vault {
         let mut recent = Vec::new();
         let mut hosts = Vec::new();
         let mut statement = tx.prepare(
-            "SELECT id, payload, folder, startup_snippet, last_used FROM hosts ORDER BY last_used DESC, id",
+            "SELECT id, payload, folder, startup_snippet, last_used, overrides FROM hosts ORDER BY last_used DESC, id",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let id = row.get(0)?;
-            let data: HostData =
+            let mut data: HostData =
                 decode_record(&self.cipher, Table::Hosts, id, &row.get::<_, Vec<u8>>(1)?)?;
+            if let Some(blob) = row.get::<_, Option<Vec<u8>>>(5)? {
+                let aad = format!("hosts:{id}:overrides");
+                let plain = open(&self.cipher, &aad, &blob)?;
+                let overrides: HostOverrides =
+                    serde_json::from_slice(&plain).map_err(|_| VaultError::Encoding)?;
+                data.host.overrides = overrides.normalized();
+            } else {
+                data.host.overrides = data.host.overrides.normalized();
+            }
             if row.get::<_, Option<i64>>(4)?.is_some() {
                 recent.push(id);
             }
@@ -344,15 +355,25 @@ impl Vault {
             retire_credential(&tx, name)?;
         }
 
+        let overrides = host.overrides.clone().normalized();
+        let mut host = host;
+        host.overrides = HostOverrides::default();
         let data = HostData {
             host,
             credential,
             imported_alias: previous.and_then(|entry| entry.imported_alias),
         };
         let id = put_record(&tx, &self.cipher, Table::Hosts, id, &data)?;
+        let overrides_blob = if overrides.is_empty() {
+            None
+        } else {
+            let aad = format!("hosts:{id}:overrides");
+            let json = serde_json::to_vec(&overrides).map_err(|_| VaultError::Encoding)?;
+            Some(seal(&self.cipher, &aad, &json)?)
+        };
         tx.execute(
-            "UPDATE hosts SET folder = ?1, startup_snippet = ?2 WHERE id = ?3",
-            params![folder, placement.startup_snippet, id],
+            "UPDATE hosts SET folder = ?1, startup_snippet = ?2, overrides = ?3 WHERE id = ?4",
+            params![folder, placement.startup_snippet, overrides_blob, id],
         )?;
         tx.execute("DELETE FROM host_tags WHERE host = ?1", [id])?;
         for tag in tags {
@@ -703,6 +724,43 @@ impl Vault {
              ON CONFLICT(key) DO UPDATE SET payload = excluded.payload",
             [payload],
         )?;
+        Ok(())
+    }
+
+    pub fn app_settings(&self) -> Result<AppSettings> {
+        let payload: Option<Vec<u8>> = self
+            .connection
+            .query_row(
+                "SELECT payload FROM app_settings WHERE key = 'app_settings'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(bytes) = payload {
+            let plain = open(&self.cipher, "app_settings:app_settings", &bytes)?;
+            let parsed: AppSettings =
+                serde_json::from_slice(&plain).map_err(|_| VaultError::Encoding)?;
+            return Ok(parsed.normalized());
+        }
+        // Clean migration from pre-Pass-1 standalone `terminal_font_size` key.
+        let mut defaults = AppSettings::default();
+        if let Some(size) = self.terminal_font_size()? {
+            defaults.font_size = size;
+        }
+        Ok(defaults.normalized())
+    }
+
+    pub fn save_app_settings(&mut self, settings: &AppSettings) -> Result<()> {
+        let normalized = settings.clone().normalized();
+        let plain = serde_json::to_vec(&normalized).map_err(|_| VaultError::Encoding)?;
+        let payload = seal(&self.cipher, "app_settings:app_settings", &plain)?;
+        self.connection.execute(
+            "INSERT INTO app_settings (key, payload) VALUES ('app_settings', ?1)
+             ON CONFLICT(key) DO UPDATE SET payload = excluded.payload",
+            [payload],
+        )?;
+        // Keep legacy key synchronized for backwards-compatible readers.
+        self.save_terminal_font_size(normalized.font_size)?;
         Ok(())
     }
 }

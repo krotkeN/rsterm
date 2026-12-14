@@ -9,17 +9,38 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rsterm::domain::host::{AuthMethod, Host, HostPlacement, HostRecord, RecordId, Saved};
+use rsterm::domain::{
+    host::{
+        AuthMethod, HOST_ACCENT_PRESETS, Host, HostOverrides, HostPlacement, HostRecord, RecordId,
+        Saved,
+    },
+    settings::{AppSettings, DEFAULT_TERMINAL_FONT_FAMILY},
+    theme::{all_themes, is_builtin_theme_id},
+    window::{MAX_TERMINAL_FONT_SIZE, MIN_TERMINAL_FONT_SIZE},
+};
 use rsterm::ssh::runtime::{ConnectionRequest, ConnectionState};
 use rsterm::storage::vault::{SecretChange, Vault, VaultSnapshot};
 use zeroize::Zeroizing;
 
 use crate::app::{CloseOverlay, ShowHostKeyPreview};
+use crate::theme::metrics::{
+    CONTROL_FONT_SIZE, CONTROL_HEIGHT, CONTROL_PADDING_X, CONTROL_RADIUS, FOCUS_RING_WIDTH,
+    TOOLBAR_CONTROL_HEIGHT,
+};
 use crate::theme::tokens::{RADIUS_LG, RADIUS_MD, RADIUS_SM, SPACE_LG, SPACE_SM, SPACE_XS};
 use crate::ui::{
     HAIRLINE, WorkspaceMain, column, components::ActionButton, icon, icon_button, mono, row,
     separator, vault_worker::VaultWorker,
 };
+
+pub(super) struct HostEditorContext<'a> {
+    pub snapshot: &'a VaultSnapshot,
+    pub default_folder: Option<RecordId>,
+    pub settings: &'a AppSettings,
+    pub system_fonts: &'a [String],
+    pub worker: Option<VaultWorker>,
+    pub workspace: WeakEntity<WorkspaceMain>,
+}
 
 pub(super) struct HostEditorDrawer {
     original: Option<Saved<HostRecord>>,
@@ -36,6 +57,12 @@ pub(super) struct HostEditorDrawer {
     proxy_jump: Entity<InputState>,
     snippet: Entity<SelectState<Vec<SharedString>>>,
     snippet_ids: Vec<Option<RecordId>>,
+    theme_override: Entity<SelectState<Vec<SharedString>>>,
+    theme_override_ids: Vec<Option<String>>,
+    font_override: Entity<SelectState<Vec<SharedString>>>,
+    font_override_values: Vec<Option<String>>,
+    font_size_override: Entity<InputState>,
+    accent_color: Option<u32>,
     identity_files: Vec<PathBuf>,
     auth: AuthMethod,
     advanced: bool,
@@ -47,18 +74,25 @@ pub(super) struct HostEditorDrawer {
     status: Option<(String, bool)>,
     testing: bool,
     auth_focus: FocusHandle,
+    form_scroll: ScrollHandle,
 }
 
 impl HostEditorDrawer {
     pub fn new(
         original: Option<Saved<HostRecord>>,
         draft: Option<Host>,
-        snapshot: &VaultSnapshot,
-        worker: Option<VaultWorker>,
-        workspace: WeakEntity<WorkspaceMain>,
+        editor: HostEditorContext<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let HostEditorContext {
+            snapshot,
+            default_folder,
+            settings,
+            system_fonts,
+            worker,
+            workspace,
+        } = editor;
         let empty = draft.unwrap_or_default();
         let host = original
             .as_ref()
@@ -76,7 +110,11 @@ impl HostEditorDrawer {
         let port = input(&host.port.to_string(), "22");
         let folder = input(
             &snapshot
-                .folder_path(original.as_ref().and_then(|record| record.value.folder))
+                .folder_path(
+                    original
+                        .as_ref()
+                        .map_or(default_folder, |record| record.value.folder),
+                )
                 .join("/"),
             "None · use / for subfolders",
         );
@@ -126,6 +164,89 @@ impl HostEditorDrawer {
             .unwrap_or_default();
         let snippet = cx
             .new(|cx| SelectState::new(snippet_titles, Some(IndexPath::new(selected)), window, cx));
+
+        let overrides = host.overrides.clone().normalized();
+        let mut theme_labels = vec![SharedString::from("Default (Global)")];
+        let mut theme_override_ids = vec![None];
+        for theme_def in all_themes(&settings.custom_themes) {
+            let label = if is_builtin_theme_id(&theme_def.id) {
+                theme_def.name
+            } else {
+                format!("{} (Custom)", theme_def.name)
+            };
+            theme_labels.push(label.into());
+            theme_override_ids.push(Some(theme_def.id));
+        }
+        if let Some(saved_theme) = overrides.terminal_theme.as_ref()
+            && !theme_override_ids
+                .iter()
+                .any(|id| id.as_deref() == Some(saved_theme.as_str()))
+        {
+            theme_labels.push(format!("{saved_theme} (missing · global)").into());
+            theme_override_ids.push(Some(saved_theme.clone()));
+        }
+        let selected_theme = match overrides.terminal_theme.as_deref() {
+            None => 0,
+            Some(target) => theme_override_ids
+                .iter()
+                .position(|id| id.as_deref() == Some(target))
+                .unwrap_or(0),
+        };
+        let theme_override = cx.new(|cx| {
+            SelectState::new(
+                theme_labels,
+                Some(IndexPath::new(selected_theme)),
+                window,
+                cx,
+            )
+            .searchable(true)
+        });
+
+        let mut font_labels = vec![
+            SharedString::from("Default (Global)"),
+            SharedString::from(format!("{DEFAULT_TERMINAL_FONT_FAMILY} (Bundled)")),
+        ];
+        let mut font_override_values = vec![None, Some(DEFAULT_TERMINAL_FONT_FAMILY.to_owned())];
+        if let Some(saved_font) = overrides.terminal_font_family.as_ref()
+            && !saved_font.eq_ignore_ascii_case(DEFAULT_TERMINAL_FONT_FAMILY)
+            && !system_fonts
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(saved_font))
+        {
+            font_labels.push(format!("{saved_font} (missing · fallback)").into());
+            font_override_values.push(Some(saved_font.clone()));
+        }
+        for font in system_fonts {
+            if font.eq_ignore_ascii_case(DEFAULT_TERMINAL_FONT_FAMILY) {
+                continue;
+            }
+            font_labels.push(font.clone().into());
+            font_override_values.push(Some(font.clone()));
+        }
+        let selected_font = match overrides.terminal_font_family.as_deref() {
+            None => 0,
+            Some(target) => font_override_values
+                .iter()
+                .position(|val| {
+                    val.as_deref()
+                        .is_some_and(|v| v.eq_ignore_ascii_case(target))
+                })
+                .unwrap_or(0),
+        };
+        let font_override = cx.new(|cx| {
+            SelectState::new(font_labels, Some(IndexPath::new(selected_font)), window, cx)
+                .searchable(true)
+        });
+        let font_size_initial = overrides
+            .terminal_font_size
+            .map(|size| format!("{}", size.round() as u16))
+            .unwrap_or_default();
+        let font_size_override = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(font_size_initial)
+                .placeholder("Default (Global) · 9–24")
+        });
+        let accent_color = overrides.accent_color;
         Self {
             original,
             workspace,
@@ -141,6 +262,12 @@ impl HostEditorDrawer {
             proxy_jump,
             snippet,
             snippet_ids,
+            theme_override,
+            theme_override_ids,
+            font_override,
+            font_override_values,
+            font_size_override,
+            accent_color,
             identity_files,
             auth,
             advanced: true,
@@ -152,6 +279,7 @@ impl HostEditorDrawer {
             status: None,
             testing: false,
             auth_focus: cx.focus_handle(),
+            form_scroll: ScrollHandle::new(),
         }
     }
 
@@ -163,12 +291,16 @@ impl HostEditorDrawer {
         self.alias.read(cx).focus_handle(cx)
     }
 
-    pub fn focus_handle_for_auth(&self, cx: &App) -> FocusHandle {
-        match self.auth {
+    pub fn focus_auth(&self, window: &mut Window, cx: &mut App) {
+        // Authentication follows General and its divider in FormContent.
+        self.form_scroll.scroll_to_top_of_item(2);
+        let focus = match self.auth {
             AuthMethod::Agent => self.auth_focus.clone(),
             AuthMethod::Key => self.passphrase.read(cx).focus_handle(cx),
             AuthMethod::Password => self.password.read(cx).focus_handle(cx),
-        }
+        };
+        focus.focus(window, cx);
+        window.refresh();
     }
 
     fn host(&self, cx: &App) -> Result<Host, &'static str> {
@@ -199,6 +331,37 @@ impl HostEditorDrawer {
         if self.auth == AuthMethod::Key && self.identity_files.is_empty() {
             return Err("Choose a private key file for SSH Key authentication.");
         }
+        let font_size_raw = self.font_size_override.read(cx).value();
+        let font_size_trimmed = font_size_raw.trim();
+        let terminal_font_size = if font_size_trimmed.is_empty() {
+            None
+        } else {
+            let parsed = font_size_trimmed
+                .parse::<f32>()
+                .ok()
+                .filter(|v| {
+                    v.is_finite() && (*v >= MIN_TERMINAL_FONT_SIZE && *v <= MAX_TERMINAL_FONT_SIZE)
+                })
+                .ok_or("Enter a terminal font size between 9 and 24 px, or leave blank.")?;
+            Some(parsed)
+        };
+        let terminal_theme = self
+            .theme_override
+            .read(cx)
+            .selected_index(cx)
+            .and_then(|idx| self.theme_override_ids.get(idx.row).cloned().flatten());
+        let terminal_font_family = self
+            .font_override
+            .read(cx)
+            .selected_index(cx)
+            .and_then(|idx| self.font_override_values.get(idx.row).cloned().flatten());
+        let overrides = HostOverrides {
+            terminal_font_family,
+            terminal_font_size,
+            terminal_theme,
+            accent_color: self.accent_color,
+        }
+        .normalized();
         Ok(Host {
             alias,
             address,
@@ -216,6 +379,7 @@ impl HostEditorDrawer {
                         .and_then(|record| record.value.host.forward_agent_socket.clone())
                 })
                 .flatten(),
+            overrides,
         })
     }
 
@@ -436,10 +600,10 @@ impl HostEditorDrawer {
 
     fn control(cx: &App) -> Div {
         row()
-            .h(px(30.0))
+            .h(CONTROL_HEIGHT)
             .gap(SPACE_XS)
-            .px(SPACE_SM)
-            .rounded(RADIUS_SM)
+            .px(CONTROL_PADDING_X)
+            .rounded(CONTROL_RADIUS)
             .bg(cx.theme().background)
             .border(HAIRLINE)
             .border_color(cx.theme().border)
@@ -709,6 +873,97 @@ impl HostEditorDrawer {
                                     })),
                             ),
                     )
+                    .child(separator(cx))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .child("Appearance Overrides"),
+                    )
+                    .child(Self::field(
+                        "Terminal Theme",
+                        Self::control(cx).child(
+                            Select::new(&self.theme_override)
+                                .small()
+                                .appearance(false)
+                                .disabled(self.pending)
+                                .accessibility_label("Terminal Theme Override")
+                                .w_full(),
+                        ),
+                        cx,
+                    ))
+                    .child(Self::field(
+                        "Terminal Font",
+                        Self::control(cx).child(
+                            Select::new(&self.font_override)
+                                .small()
+                                .appearance(false)
+                                .disabled(self.pending)
+                                .accessibility_label("Terminal Font Override")
+                                .w_full(),
+                        ),
+                        cx,
+                    ))
+                    .child(self.input("Terminal Font Size (px)", &self.font_size_override, cx))
+                    .child(Self::field(
+                        "Tab & Header Accent Badge",
+                        row().gap(SPACE_XS).flex_wrap().children(
+                            HOST_ACCENT_PRESETS
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, &(label, color))| {
+                                    let active = self.accent_color == color;
+                                    let focus = theme.ring;
+                                    let hover = theme.popover;
+                                    row()
+                                        .id(("HostAccentPreset", idx))
+                                        .h(TOOLBAR_CONTROL_HEIGHT)
+                                        .px(SPACE_SM)
+                                        .gap(SPACE_XS)
+                                        .rounded(RADIUS_SM)
+                                        .border(HAIRLINE)
+                                        .border_color(if active {
+                                            theme.ring
+                                        } else {
+                                            theme.border
+                                        })
+                                        .bg(if active {
+                                            theme.popover
+                                        } else {
+                                            theme.background
+                                        })
+                                        .text_size(px(12.0))
+                                        .text_color(if active {
+                                            theme.foreground
+                                        } else {
+                                            theme.secondary_foreground
+                                        })
+                                        .hover(move |s| s.bg(hover).border_color(focus))
+                                        .focus_visible(move |s| {
+                                            s.border(FOCUS_RING_WIDTH).border_color(focus)
+                                        })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if !this.pending {
+                                                this.accent_color = color;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .when_some(color, |el, hex| {
+                                            el.child(
+                                                div()
+                                                    .size(px(8.0))
+                                                    .rounded_full()
+                                                    .flex_shrink_0()
+                                                    .bg(rgb(hex)),
+                                            )
+                                        })
+                                        .child(label)
+                                }),
+                        ),
+                        cx,
+                    ))
             })
     }
 
@@ -733,12 +988,15 @@ impl HostEditorDrawer {
             }))
             .child(if self.deleting {
                 row()
-                    .h(px(56.0))
+                    .h(px(58.0))
                     .px(SPACE_LG)
                     .gap(SPACE_SM)
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(CONTROL_FONT_SIZE)
                             .text_color(theme.danger)
                             .child("Delete this host?"),
                     )
@@ -753,33 +1011,37 @@ impl HostEditorDrawer {
                         ),
                     )
                     .child(
-                        ActionButton::element(
+                        ActionButton::danger(
                             "ConfirmDelete",
                             if self.pending {
                                 "Deleting…"
                             } else {
                                 "Delete"
                             },
-                            false,
+                            None,
                             cx,
                         )
-                        .text_color(theme.danger)
+                        .when(self.testing, |button| {
+                            button.opacity(0.5).tooltip(|window, cx| {
+                                Tooltip::new("Wait for connection test to finish").build(window, cx)
+                            })
+                        })
                         .on_click(cx.listener(|drawer, _, window, cx| drawer.delete(window, cx))),
                     )
             } else {
                 row()
-                    .h(px(56.0))
+                    .h(px(58.0))
                     .px(SPACE_LG)
                     .gap(SPACE_SM)
                     .children(self.original.as_ref().map(|_| {
-                        ActionButton::element("DeleteHost", "Delete", false, cx)
-                            .text_color(theme.danger)
-                            .on_click(cx.listener(|drawer, _, _, cx| {
+                        ActionButton::danger("DeleteHost", "Delete", None, cx).on_click(
+                            cx.listener(|drawer, _, _, cx| {
                                 if !drawer.pending {
                                     drawer.deleting = true;
                                     cx.notify();
                                 }
-                            }))
+                            }),
+                        )
                     }))
                     .child(
                         ActionButton::element(
@@ -811,6 +1073,11 @@ impl HostEditorDrawer {
                             cx,
                         )
                         .flex_1()
+                        .when(self.testing, |button| {
+                            button.opacity(0.5).tooltip(|window, cx| {
+                                Tooltip::new("Wait for connection test to finish").build(window, cx)
+                            })
+                        })
                         .on_click(cx.listener(|drawer, _, window, cx| drawer.save(window, cx))),
                     )
             })
@@ -849,6 +1116,7 @@ impl Render for HostEditorDrawer {
                             theme.secondary_foreground,
                             cx,
                         )
+                        .tooltip(|window, cx| Tooltip::new("Close (Esc)").build(window, cx))
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(CloseOverlay), cx)
                         }),
@@ -860,6 +1128,7 @@ impl Render for HostEditorDrawer {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.form_scroll)
                     .p(SPACE_LG)
                     .gap(SPACE_LG)
                     .child(self.general(cx))

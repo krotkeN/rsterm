@@ -1,7 +1,12 @@
 pub mod forward;
 pub mod host;
+pub mod navigation;
 pub mod panes;
 pub mod quick_connect;
+pub mod responsive;
+pub mod settings;
 pub mod snippet;
+pub mod terminal_render;
+pub mod theme;
 pub mod transfer;
 pub mod window;

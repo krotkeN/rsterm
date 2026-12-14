@@ -3,6 +3,11 @@ use std::net::Ipv6Addr;
 use super::host::Host;
 
 pub fn parse_destination(input: &str) -> Option<Host> {
+    parse_destination_with_default_port(input, 22)
+}
+
+pub fn parse_destination_with_default_port(input: &str, default_port: u16) -> Option<Host> {
+    let default_port = if default_port == 0 { 22 } else { default_port };
     let input = input.trim();
     let input = input
         .strip_prefix("ssh")
@@ -22,17 +27,17 @@ pub fn parse_destination(input: &str) -> Option<Host> {
         let (address, suffix) = ipv6.split_once(']')?;
         address.parse::<Ipv6Addr>().ok()?;
         let port = if suffix.is_empty() {
-            22
+            default_port
         } else {
             parse_port(suffix.strip_prefix(':')?)?
         };
         (address, port)
     } else if endpoint.parse::<Ipv6Addr>().is_ok() {
-        (endpoint, 22)
+        (endpoint, default_port)
     } else {
         let (address, port) = match endpoint.split_once(':') {
             Some((address, port)) => (address, parse_port(port)?),
-            None => (endpoint, 22),
+            None => (endpoint, default_port),
         };
         if address.is_empty()
             || address.starts_with('-')

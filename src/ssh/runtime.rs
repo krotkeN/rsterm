@@ -1,7 +1,10 @@
 use std::{
     io,
     path::PathBuf,
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -11,7 +14,10 @@ use tokio::{
 };
 
 use crate::{
-    domain::host::{Host, KnownHostKey, RecordId},
+    domain::{
+        host::{Host, KnownHostKey, RecordId},
+        transfer::RemotePath,
+    },
     storage::keyring::Secret,
 };
 
@@ -19,12 +25,13 @@ use super::{
     client::{self, Connection, SshError, VaultAccess},
     session,
     sftp::SftpAccess,
-    terminal::{TerminalCommand, TerminalFrame, TerminalSize},
+    terminal::{TerminalCommand, TerminalFrame, TerminalOptions, TerminalSize},
 };
 
 pub struct SshRuntime {
     runtime: Runtime,
-    keepalive: Option<Duration>,
+    keepalive_seconds: Arc<AtomicU64>,
+    terminal_options: Arc<Mutex<TerminalOptions>>,
 }
 
 impl SshRuntime {
@@ -33,9 +40,13 @@ impl SshRuntime {
             .thread_name("rsterm-ssh")
             .enable_all()
             .build()?;
+        let seconds = keepalive
+            .filter(|duration| !duration.is_zero())
+            .map_or(0, |duration| duration.as_secs().max(1));
         Ok(Self {
             runtime,
-            keepalive: keepalive.filter(|duration| !duration.is_zero()),
+            keepalive_seconds: Arc::new(AtomicU64::new(seconds)),
+            terminal_options: Arc::new(Mutex::new(TerminalOptions::default())),
         })
     }
 
@@ -43,7 +54,8 @@ impl SshRuntime {
         SshClient {
             handle: self.runtime.handle().clone(),
             vault: VaultAccess::native(vault_path),
-            keepalive: self.keepalive,
+            keepalive_seconds: self.keepalive_seconds.clone(),
+            terminal_options: self.terminal_options.clone(),
         }
     }
 }
@@ -52,7 +64,27 @@ impl SshRuntime {
 pub struct SshClient {
     handle: Handle,
     vault: VaultAccess,
-    keepalive: Option<Duration>,
+    keepalive_seconds: Arc<AtomicU64>,
+    terminal_options: Arc<Mutex<TerminalOptions>>,
+}
+
+impl SshClient {
+    pub fn set_keepalive_seconds(&self, seconds: u64) {
+        self.keepalive_seconds.store(seconds, Ordering::Relaxed);
+    }
+
+    pub fn set_terminal_options(&self, options: TerminalOptions) {
+        *self.terminal_options.lock().unwrap() = options;
+    }
+
+    fn current_keepalive(&self) -> Option<Duration> {
+        let seconds = self.keepalive_seconds.load(Ordering::Relaxed);
+        (seconds > 0).then(|| Duration::from_secs(seconds))
+    }
+
+    fn current_terminal_options(&self) -> TerminalOptions {
+        *self.terminal_options.lock().unwrap()
+    }
 }
 
 pub struct ConnectionRequest {
@@ -153,7 +185,10 @@ pub enum SessionEvent {
     HostKey(HostKeyChallenge),
     Credential(CredentialChallenge),
     Clipboard(String),
+    Title(Option<String>),
     Latency(Duration),
+    Bell,
+    RemoteCwd(RemotePath),
     InputWarning(&'static str),
 }
 
@@ -180,7 +215,8 @@ impl SessionControl {
 
     pub fn split(&self, size: TerminalSize) -> Option<(SessionControl, SessionEvents)> {
         let connection = self.access.connection()?;
-        let (control, events, pane) = open_pane(self.access.clone(), size);
+        let options = *self.access.terminal_options.lock().unwrap();
+        let (control, events, pane) = open_pane(self.access.clone(), size, options);
         self.access.runtime.spawn(async move {
             pane.run(&connection).await;
         });
@@ -213,6 +249,7 @@ impl Drop for SessionControl {
 pub struct SessionAccess {
     pub(super) runtime: Handle,
     live: watch::Receiver<Option<Weak<Connection>>>,
+    terminal_options: Arc<Mutex<TerminalOptions>>,
 }
 
 impl SessionAccess {
@@ -226,6 +263,7 @@ struct PendingPane {
     frames: watch::Sender<Option<Arc<TerminalFrame>>>,
     commands: mpsc::Receiver<TerminalCommand>,
     sizes: watch::Receiver<TerminalSize>,
+    options: TerminalOptions,
     canceled: oneshot::Receiver<()>,
 }
 
@@ -236,10 +274,19 @@ impl PendingPane {
             frames,
             commands,
             sizes,
+            options,
             mut canceled,
         } = self;
-        let result =
-            session::run(connection, &events, frames, commands, sizes, &mut canceled).await;
+        let result = session::run(
+            connection,
+            &events,
+            frames,
+            commands,
+            sizes,
+            options,
+            &mut canceled,
+        )
+        .await;
         finish(&events, result).await;
     }
 }
@@ -259,6 +306,7 @@ async fn finish(
 fn open_pane(
     access: SessionAccess,
     size: TerminalSize,
+    options: TerminalOptions,
 ) -> (SessionControl, SessionEvents, PendingPane) {
     let (events, messages) = mpsc::channel(24);
     let (frames, frame_receiver) = watch::channel(None);
@@ -281,6 +329,7 @@ fn open_pane(
             frames,
             commands: command_receiver,
             sizes,
+            options,
             canceled,
         },
     )
@@ -296,10 +345,12 @@ impl SshClient {
         let access = SessionAccess {
             runtime: self.handle.clone(),
             live: receiver,
+            terminal_options: self.terminal_options.clone(),
         };
-        let (control, events, mut pane) = open_pane(access, initial_size);
+        let options = self.current_terminal_options();
+        let (control, events, mut pane) = open_pane(access, initial_size, options);
         let vault = self.vault.clone();
-        let keepalive = self.keepalive;
+        let keepalive = self.current_keepalive();
         self.handle.spawn(async move {
             let probe = request.probe;
             let _ = pane.events.send(SessionEvent::State(ConnectionState::Connecting)).await;

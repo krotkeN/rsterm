@@ -1,9 +1,10 @@
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, IndexPath, Sizable as _,
     input::{Input, InputState, Textarea, TextareaState},
+    menu::ContextMenuExt as _,
     select::{Select, SelectState},
     tooltip::Tooltip,
 };
@@ -13,6 +14,7 @@ use rsterm::{
     domain::{
         forward::{Destination, ForwardKind, ForwardRule},
         host::{AuthMethod, HostRecord, KnownHostKey, RecordId, Saved},
+        settings::SidebarSection,
         snippet::Snippet,
     },
     ssh::{
@@ -24,10 +26,15 @@ use rsterm::{
 };
 
 use crate::app::CloseOverlay;
+use crate::theme::metrics::{
+    CONTROL_HEIGHT, CONTROL_PADDING_X, CONTROL_RADIUS, TOOLBAR_CONTROL_HEIGHT,
+};
 use crate::theme::tokens::{RADIUS_MD, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
 use crate::ui::{
-    HAIRLINE, WorkspaceMain, column, components::ActionButton, dot, icon, icon_button, mono, row,
-    separator, tag, vault_worker::VaultWorker,
+    HAIRLINE, WorkspaceMain, column,
+    components::{ActionButton, ButtonVariant},
+    dot, icon, icon_button, menu_item, mono, row, separator, tag,
+    vault_worker::VaultWorker,
 };
 
 use super::{Overlay, SessionTab, TabTarget};
@@ -42,6 +49,24 @@ pub(in crate::ui) enum SidebarView {
 }
 
 impl SidebarView {
+    pub fn from_section(section: SidebarSection) -> Self {
+        match section {
+            SidebarSection::Hosts => Self::Hosts,
+            SidebarSection::Keychain => Self::Keychain,
+            SidebarSection::Snippets => Self::Snippets,
+            SidebarSection::Forwards => Self::Forwards,
+        }
+    }
+
+    pub fn to_section(self) -> SidebarSection {
+        match self {
+            Self::Hosts => SidebarSection::Hosts,
+            Self::Keychain => SidebarSection::Keychain,
+            Self::Snippets => SidebarSection::Snippets,
+            Self::Forwards => SidebarSection::Forwards,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Hosts => "Hosts",
@@ -58,6 +83,14 @@ pub(super) enum RecordAction {
     RevokeKnownKey(RecordId),
     DeleteSnippet(RecordId),
     DeleteForward(RecordId),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum ManagementRow {
+    Credential(RecordId),
+    KnownKey(RecordId),
+    Snippet(RecordId),
+    Forward(RecordId),
 }
 
 pub(super) struct LiveTunnel {
@@ -449,10 +482,10 @@ impl ManagementEditor {
 
     fn control(cx: &App) -> Div {
         row()
-            .h(px(30.0))
+            .h(CONTROL_HEIGHT)
             .gap(SPACE_XS)
-            .px(SPACE_SM)
-            .rounded(RADIUS_SM)
+            .px(CONTROL_PADDING_X)
+            .rounded(CONTROL_RADIUS)
             .bg(cx.theme().background)
             .border(HAIRLINE)
             .border_color(cx.theme().border)
@@ -573,10 +606,10 @@ impl Render for ManagementEditor {
                     .child(Self::field(
                         "Type",
                         row()
-                            .h(px(30.0))
+                            .h(CONTROL_HEIGHT)
                             .p(px(2.0))
                             .gap(px(2.0))
-                            .rounded(RADIUS_SM)
+                            .rounded(CONTROL_RADIUS)
                             .bg(theme.background)
                             .border(HAIRLINE)
                             .border_color(theme.border)
@@ -680,6 +713,7 @@ impl Render for ManagementEditor {
                             theme.secondary_foreground,
                             cx,
                         )
+                        .tooltip(|window, cx| Tooltip::new("Close (Esc)").build(window, cx))
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(CloseOverlay), cx)
                         }),
@@ -809,7 +843,43 @@ impl WorkspaceMain {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.sidebar_history.visit(&self.sidebar_view, &view);
+        self.show_sidebar_view(view, window, cx);
+    }
+
+    pub(in crate::ui) fn navigate_sidebar_history(
+        &mut self,
+        direction: rsterm::domain::navigation::HistoryDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.confirm_record.take().is_some() {
+            cx.notify();
+            return;
+        }
+        self.sidebar_history.retain(|view| {
+            self.settings
+                .workspace
+                .sidebar_modules
+                .allows(view.to_section())
+        });
+        if let Some(view) = self.sidebar_history.step(&self.sidebar_view, direction) {
+            self.show_sidebar_view(view, window, cx);
+        }
+    }
+
+    fn show_sidebar_view(
+        &mut self,
+        view: SidebarView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sidebar_view = view;
+        let section = view.to_section();
+        if self.settings.workspace.active_sidebar_view != section {
+            self.settings.workspace.active_sidebar_view = section;
+            self.persist_settings(cx);
+        }
         self.confirm_record = None;
         if view == SidebarView::Keychain && !self.states_preview {
             self.load_vault(cx);
@@ -839,6 +909,17 @@ impl WorkspaceMain {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.insert_snippet_with(id, self.run_snippets, self.broadcast_snippets, window, cx);
+    }
+
+    fn insert_snippet_with(
+        &mut self,
+        id: RecordId,
+        execute: bool,
+        broadcast: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(command) = self
             .vault
             .snippets
@@ -851,8 +932,6 @@ impl WorkspaceMain {
         if !matches!(self.overlay, Overlay::None) {
             self.overlay = Overlay::None;
         }
-        let execute = self.run_snippets;
-        let broadcast = self.broadcast_snippets;
         let sent = if let Some(tab) = self.active_ssh_tab() {
             let controls: Vec<_> = if broadcast {
                 tab.panes
@@ -999,7 +1078,12 @@ impl WorkspaceMain {
         else {
             return;
         };
-        let session_host = match tab.target {
+        let Some(pane) = tab.forwarding_pane() else {
+            self.terminal_feedback = Some("Connect to a host before starting a tunnel.");
+            cx.notify();
+            return;
+        };
+        let session_host = match pane.target {
             TabTarget::Saved(id) => Some(id),
             TabTarget::AdHoc(_) => None,
         };
@@ -1015,13 +1099,7 @@ impl WorkspaceMain {
         {
             return;
         }
-        let Some(access) = tab
-            .panes
-            .iter()
-            .find(|pane| matches!(pane.state, ConnectionState::Connected(_)))
-            .and_then(|pane| pane.control.as_ref())
-            .map(|control| control.access())
-        else {
+        let Some(access) = pane.control.as_ref().map(|control| control.access()) else {
             self.terminal_feedback = Some("Connect to a host before starting a tunnel.");
             cx.notify();
             return;
@@ -1090,6 +1168,96 @@ impl WorkspaceMain {
             SidebarView::Forwards => self.forwards_view(cx),
             SidebarView::Hosts => column().id("HostsPlaceholder").flex_1().min_h_0(),
         }
+    }
+
+    fn edit_host_auth(&mut self, id: RecordId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(record) = self.saved_host(id).cloned() {
+            self.show_editor_for(Some(record), None, None, true, window, cx);
+        }
+    }
+
+    fn toggle_known_key_details(&mut self, id: RecordId, cx: &mut Context<Self>) {
+        self.expanded_known_key = (self.expanded_known_key != Some(id)).then_some(id);
+        cx.notify();
+    }
+
+    fn toggle_forward(&mut self, id: RecordId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(saved) = self.vault.forwards.iter().find(|entry| entry.id == id) else {
+            return;
+        };
+        if let Some(tab) = self.active_ssh_tab() {
+            if tab
+                .tunnels
+                .iter()
+                .any(|tunnel| tunnel.rule_id == id && tunnel.running())
+            {
+                self.stop_tunnel(id, cx);
+                return;
+            }
+            if tab.forwarding_pane().is_some() {
+                self.start_tunnel(id, cx);
+                return;
+            }
+        }
+        self.open_forward_editor(Some(saved.clone()), window, cx);
+    }
+
+    fn select_management_row(
+        &mut self,
+        row: ManagementRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.management_selection != Some(row) {
+            self.management_selection = Some(row);
+            self.confirm_record = None;
+        }
+        self.sidebar_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn management_card(
+        &self,
+        id: (&'static str, usize),
+        key: ManagementRow,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        card(id, cx)
+            .hover(move |style| style.bg(theme.popover))
+            .when(self.management_selection == Some(key), |card| {
+                card.bg(theme.popover)
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    this.select_management_row(key, window, cx);
+                }),
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                let selected = this.management_selection == Some(key);
+                this.select_management_row(key, window, cx);
+                if event.click_count() == 2 && selected {
+                    match key {
+                        ManagementRow::Credential(id) => this.edit_host_auth(id, window, cx),
+                        ManagementRow::KnownKey(id) => this.toggle_known_key_details(id, cx),
+                        ManagementRow::Snippet(id) => this.insert_snippet(id, window, cx),
+                        ManagementRow::Forward(id) => this.toggle_forward(id, window, cx),
+                    }
+                }
+            }))
+    }
+
+    fn ask_record_confirmation(
+        &mut self,
+        row: ManagementRow,
+        action: RecordAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_management_row(row, window, cx);
+        self.confirm_record = Some(action);
+        cx.notify();
     }
 
     fn keychain_view(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -1188,7 +1356,11 @@ impl WorkspaceMain {
             )
     }
 
-    fn keychain_host_card(&self, saved: &Saved<HostRecord>, cx: &Context<Self>) -> Stateful<Div> {
+    fn keychain_host_card(
+        &self,
+        saved: &Saved<HostRecord>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
         let id = saved.id;
         let host = &saved.value.host;
@@ -1217,8 +1389,11 @@ impl WorkspaceMain {
             .map(|path| path.display().to_string())
             .collect::<Vec<_>>()
             .join("\n");
+        let paths_to_copy = full_paths.clone();
+        let owner = cx.entity().downgrade();
+        let key = ManagementRow::Credential(id);
 
-        card(("KeychainHost", id as usize), cx)
+        self.management_card(("KeychainHost", id as usize), key, cx)
             .child(
                 row()
                     .gap(SPACE_XS)
@@ -1244,9 +1419,8 @@ impl WorkspaceMain {
                         })
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
-                                if let Some(record) = this.saved_host(id).cloned() {
-                                    this.show_editor_for(Some(record), None, true, window, cx);
-                                }
+                                cx.stop_propagation();
+                                this.edit_host_auth(id, window, cx);
                             },
                         )),
                     )
@@ -1262,9 +1436,14 @@ impl WorkspaceMain {
                                 Tooltip::new("Clear OS-keychain secret").build(window, cx)
                             })
                             .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.confirm_record = Some(RecordAction::ClearSecret(id));
-                                    cx.notify();
+                                move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.ask_record_confirmation(
+                                        key,
+                                        RecordAction::ClearSecret(id),
+                                        window,
+                                        cx,
+                                    );
                                 },
                             )),
                         )
@@ -1291,17 +1470,64 @@ impl WorkspaceMain {
                     cx,
                 ))
             })
+            .context_menu(move |menu, _, _| {
+                let paths = paths_to_copy.clone();
+                menu.item(menu_item(
+                    "Edit Auth",
+                    &owner,
+                    move |workspace, window, cx| workspace.edit_host_auth(id, window, cx),
+                ))
+                .item(
+                    menu_item("Copy Key Path", &owner, move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(paths.clone()));
+                    })
+                    .disabled(paths_to_copy.is_empty()),
+                )
+                .item(
+                    menu_item(
+                        "Clear Saved Secret",
+                        &owner,
+                        move |workspace, window, cx| {
+                            workspace.ask_record_confirmation(
+                                key,
+                                RecordAction::ClearSecret(id),
+                                window,
+                                cx,
+                            );
+                        },
+                    )
+                    .danger()
+                    .disabled(!has_secret),
+                )
+            })
     }
 
-    fn known_key_card(&self, saved: &Saved<KnownHostKey>, cx: &Context<Self>) -> Stateful<Div> {
+    fn known_key_card(&self, saved: &Saved<KnownHostKey>, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let id = saved.id;
         let key = &saved.value;
         let confirming = self.confirm_record == Some(RecordAction::RevokeKnownKey(id));
         let endpoint = format!("{}:{}", key.address, key.port);
         let full_fp = key.fingerprint.clone();
+        let fingerprint = key.fingerprint.clone();
+        let saved_host = self
+            .vault
+            .hosts
+            .iter()
+            .find(|saved| {
+                let host = &saved.value.host;
+                host.port == key.port
+                    && host
+                        .address
+                        .trim_end_matches('.')
+                        .eq_ignore_ascii_case(key.address.trim_end_matches('.'))
+            })
+            .map(|saved| saved.id);
+        let row_key = ManagementRow::KnownKey(id);
+        let expanded = self.expanded_known_key == Some(id);
+        let owner = cx.entity().downgrade();
 
-        card(("KnownHostKey", id as usize), cx)
+        self.management_card(("KnownHostKey", id as usize), row_key, cx)
             .child(
                 row()
                     .gap(SPACE_XS)
@@ -1317,10 +1543,17 @@ impl WorkspaceMain {
                         .tooltip(|window, cx| {
                             Tooltip::new("Revoke trusted host key").build(window, cx)
                         })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.confirm_record = Some(RecordAction::RevokeKnownKey(id));
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.ask_record_confirmation(
+                                    row_key,
+                                    RecordAction::RevokeKnownKey(id),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )),
                     ),
             )
             .child(
@@ -1331,10 +1564,20 @@ impl WorkspaceMain {
             .child(
                 mono(cx)
                     .id(("KnownHostFp", id as usize))
-                    .truncate()
+                    .when(!expanded, |fp| fp.truncate())
                     .text_color(theme.secondary_foreground)
                     .tooltip(move |window, cx| Tooltip::new(full_fp.clone()).build(window, cx))
-                    .child(key.fingerprint.clone()),
+                    .child(if expanded {
+                        key.fingerprint
+                            .chars()
+                            .collect::<Vec<_>>()
+                            .chunks(24)
+                            .map(|part| part.iter().collect::<String>())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    } else {
+                        key.fingerprint.clone()
+                    }),
             )
             .when(confirming, |card| {
                 card.child(self.confirm_strip(
@@ -1344,6 +1587,43 @@ impl WorkspaceMain {
                     RecordAction::RevokeKnownKey(id),
                     cx,
                 ))
+            })
+            .context_menu(move |menu, _, _| {
+                let fingerprint = fingerprint.clone();
+                let menu = if let Some(host) = saved_host {
+                    menu.item(menu_item(
+                        "Edit Auth",
+                        &owner,
+                        move |workspace, window, cx| {
+                            workspace.edit_host_auth(host, window, cx);
+                        },
+                    ))
+                } else {
+                    menu
+                };
+                menu.item(menu_item(
+                    if expanded {
+                        "Hide Details"
+                    } else {
+                        "Show Details"
+                    },
+                    &owner,
+                    move |workspace, _, cx| workspace.toggle_known_key_details(id, cx),
+                ))
+                .item(menu_item("Copy Fingerprint", &owner, move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(fingerprint.clone()));
+                }))
+                .item(
+                    menu_item("Revoke Host Key", &owner, move |workspace, window, cx| {
+                        workspace.ask_record_confirmation(
+                            row_key,
+                            RecordAction::RevokeKnownKey(id),
+                            window,
+                            cx,
+                        );
+                    })
+                    .danger(),
+                )
             })
     }
 
@@ -1454,7 +1734,7 @@ impl WorkspaceMain {
             )
     }
 
-    fn snippet_card(&self, saved: &Saved<Snippet>, cx: &Context<Self>) -> Stateful<Div> {
+    fn snippet_card(&self, saved: &Saved<Snippet>, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let id = saved.id;
         let snippet = &saved.value;
@@ -1465,8 +1745,13 @@ impl WorkspaceMain {
             "Insert into terminal"
         };
         let snippet_clone = saved.clone();
+        let snippet_for_menu = saved.clone();
+        let owner = cx.entity().downgrade();
+        let key = ManagementRow::Snippet(id);
+        let selected = self.management_selection == Some(key);
 
-        card(("SnippetCard", id as usize), cx)
+        self.management_card(("SnippetCard", id as usize), key, cx)
+            .group("SnippetCard")
             .child(
                 row()
                     .gap(SPACE_XS)
@@ -1490,9 +1775,15 @@ impl WorkspaceMain {
                             theme.primary,
                             cx,
                         )
+                        .when(!selected, |button| {
+                            button
+                                .opacity(0.0)
+                                .group_hover("SnippetCard", |style| style.opacity(1.0))
+                        })
                         .tooltip(move |window, cx| Tooltip::new(action_label).build(window, cx))
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
+                                cx.stop_propagation();
                                 this.insert_snippet(id, window, cx);
                             },
                         )),
@@ -1507,6 +1798,7 @@ impl WorkspaceMain {
                         .tooltip(|window, cx| Tooltip::new("Edit snippet").build(window, cx))
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
+                                cx.stop_propagation();
                                 this.open_snippet_editor(Some(snippet_clone.clone()), window, cx);
                             },
                         )),
@@ -1519,10 +1811,17 @@ impl WorkspaceMain {
                             cx,
                         )
                         .tooltip(|window, cx| Tooltip::new("Delete snippet").build(window, cx))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.confirm_record = Some(RecordAction::DeleteSnippet(id));
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.ask_record_confirmation(
+                                    key,
+                                    RecordAction::DeleteSnippet(id),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )),
                     ),
             )
             .child(
@@ -1566,18 +1865,62 @@ impl WorkspaceMain {
                     cx,
                 ))
             })
+            .context_menu(move |menu, _, _| {
+                let original = snippet_for_menu.clone();
+                menu.item(menu_item(
+                    "Execute in Active Pane",
+                    &owner,
+                    move |workspace, window, cx| {
+                        workspace.insert_snippet_with(id, true, false, window, cx)
+                    },
+                ))
+                .item(menu_item(
+                    "Paste Without Running",
+                    &owner,
+                    move |workspace, window, cx| {
+                        workspace.insert_snippet_with(id, false, false, window, cx)
+                    },
+                ))
+                .item(menu_item(
+                    "Broadcast to All Panes",
+                    &owner,
+                    move |workspace, window, cx| {
+                        workspace.insert_snippet_with(id, workspace.run_snippets, true, window, cx);
+                    },
+                ))
+                .separator()
+                .item(menu_item(
+                    "Edit Snippet",
+                    &owner,
+                    move |workspace, window, cx| {
+                        workspace.open_snippet_editor(Some(original.clone()), window, cx)
+                    },
+                ))
+                .item(
+                    menu_item("Delete Snippet", &owner, move |workspace, window, cx| {
+                        workspace.ask_record_confirmation(
+                            key,
+                            RecordAction::DeleteSnippet(id),
+                            window,
+                            cx,
+                        );
+                    })
+                    .danger(),
+                )
+            })
     }
 
     fn forwards_view(&self, cx: &Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
         let active_tab = self.active_ssh_tab();
-        let active_connected = active_tab.is_some_and(SessionTab::is_connected);
-        let session_host = active_tab.and_then(|tab| match tab.target {
+        let pane = active_tab.and_then(SessionTab::forwarding_pane);
+        let active_connected = pane.is_some();
+        let session_host = pane.and_then(|pane| match pane.target {
             TabTarget::Saved(id) => Some(id),
             TabTarget::AdHoc(_) => None,
         });
-        let session_label = active_tab
-            .and_then(|tab| self.tab_host(tab))
+        let session_label = pane
+            .and_then(|pane| self.host_for_target(&pane.target))
             .map(|host| host.alias.clone());
 
         column()
@@ -1660,7 +2003,7 @@ impl WorkspaceMain {
         active_connected: bool,
         session_host: Option<RecordId>,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> impl IntoElement {
         let theme = cx.theme();
         let id = saved.id;
         let rule = &saved.value;
@@ -1678,13 +2021,13 @@ impl WorkspaceMain {
         };
         let bound = match live {
             Some(TunnelState::Active(addr)) => addr.to_string(),
-            _ => format!("{}:{}", rule.bind_ip, rule.bind_port),
+            _ => SocketAddr::new(rule.bind_ip, rule.bind_port).to_string(),
         };
         let summary = match (&rule.kind, &rule.destination) {
             (ForwardKind::Local, Some(dest)) => format!("{bound} → {}:{}", dest.host, dest.port),
             (ForwardKind::Remote, Some(dest)) => format!("{bound} ← {}:{}", dest.host, dest.port),
             (ForwardKind::Dynamic, _) => format!("SOCKS5 {bound}"),
-            _ => bound,
+            _ => bound.clone(),
         };
         let kind_short = match rule.kind {
             ForwardKind::Local => "-L",
@@ -1699,8 +2042,21 @@ impl WorkspaceMain {
                 |entry| entry.value.host.alias.clone(),
             );
         let saved_clone = saved.clone();
+        let saved_menu = saved.clone();
+        let owner = cx.entity().downgrade();
+        let key = ManagementRow::Forward(id);
+        let local_address = if rule.kind == ForwardKind::Remote {
+            rule.destination.as_ref().map(|destination| {
+                destination.host.parse::<IpAddr>().map_or_else(
+                    |_| format!("{}:{}", destination.host, destination.port),
+                    |ip| SocketAddr::new(ip, destination.port).to_string(),
+                )
+            })
+        } else {
+            Some(bound)
+        };
 
-        card(("ForwardCard", id as usize), cx)
+        self.management_card(("ForwardCard", id as usize), key, cx)
             .child(
                 row()
                     .gap(SPACE_XS)
@@ -1724,6 +2080,7 @@ impl WorkspaceMain {
                         .tooltip(|window, cx| Tooltip::new("Edit forward rule").build(window, cx))
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
+                                cx.stop_propagation();
                                 this.open_forward_editor(Some(saved_clone.clone()), window, cx);
                             },
                         )),
@@ -1736,10 +2093,17 @@ impl WorkspaceMain {
                             cx,
                         )
                         .tooltip(|window, cx| Tooltip::new("Delete forward rule").build(window, cx))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.confirm_record = Some(RecordAction::DeleteForward(id));
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.ask_record_confirmation(
+                                    key,
+                                    RecordAction::DeleteForward(id),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )),
                     ),
             )
             .child(
@@ -1761,34 +2125,53 @@ impl WorkspaceMain {
                             .child(scope),
                     )
                     .child(if running {
-                        ActionButton::with_icon(
+                        ActionButton::compact(
                             ("StopForward", id as usize),
                             "Stop",
-                            IconName::Square,
-                            false,
+                            Some(IconName::Square),
+                            ButtonVariant::Secondary,
                             cx,
                         )
-                        .h(px(24.0))
-                        .px(SPACE_SM)
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
                             this.stop_tunnel(id, cx);
                         }))
-                    } else {
-                        ActionButton::with_icon(
+                    } else if can_start {
+                        ActionButton::compact(
                             ("StartForward", id as usize),
                             "Start",
-                            IconName::Play,
-                            can_start,
+                            Some(IconName::Play),
+                            ButtonVariant::Primary,
                             cx,
                         )
-                        .h(px(24.0))
-                        .px(SPACE_SM)
-                        .when(!can_start, |button| button.opacity(0.5))
-                        .when(can_start, |button| {
-                            button.on_click(cx.listener(move |this, _, _, cx| {
-                                this.start_tunnel(id, cx);
-                            }))
-                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.start_tunnel(id, cx);
+                        }))
+                    } else {
+                        let reason = if rule.host.is_some() {
+                            "Connect to the scoped SSH host first"
+                        } else {
+                            "Connect to an active SSH session first"
+                        };
+                        row()
+                            .id(("StartForwardDisabled", id as usize))
+                            .h(TOOLBAR_CONTROL_HEIGHT)
+                            .px(SPACE_SM)
+                            .gap(SPACE_XS)
+                            .flex_shrink_0()
+                            .justify_center()
+                            .rounded(RADIUS_SM)
+                            .border(HAIRLINE)
+                            .border_color(theme.border)
+                            .bg(theme.popover)
+                            .text_color(theme.muted_foreground)
+                            .font_weight(FontWeight::MEDIUM)
+                            .whitespace_nowrap()
+                            .opacity(0.5)
+                            .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
+                            .child(icon(IconName::Play, theme.muted_foreground))
+                            .child("Start")
                     }),
             )
             .children(match live {
@@ -1805,6 +2188,50 @@ impl WorkspaceMain {
                     RecordAction::DeleteForward(id),
                     cx,
                 ))
+            })
+            .context_menu(move |menu, _, _| {
+                let address = local_address.clone();
+                let original = saved_menu.clone();
+                menu.item(
+                    menu_item(
+                        if running {
+                            "Stop Tunnel"
+                        } else {
+                            "Start Tunnel"
+                        },
+                        &owner,
+                        move |workspace, window, cx| {
+                            workspace.toggle_forward(id, window, cx);
+                        },
+                    )
+                    .disabled(!running && !can_start),
+                )
+                .item(
+                    menu_item("Copy Local Address", &owner, move |_, _, cx| {
+                        if let Some(address) = &address {
+                            cx.write_to_clipboard(ClipboardItem::new_string(address.clone()));
+                        }
+                    })
+                    .disabled(local_address.is_none()),
+                )
+                .item(menu_item(
+                    "Edit Rule",
+                    &owner,
+                    move |workspace, window, cx| {
+                        workspace.open_forward_editor(Some(original.clone()), window, cx)
+                    },
+                ))
+                .item(
+                    menu_item("Delete Rule", &owner, move |workspace, window, cx| {
+                        workspace.ask_record_confirmation(
+                            key,
+                            RecordAction::DeleteForward(id),
+                            window,
+                            cx,
+                        );
+                    })
+                    .danger(),
+                )
             })
     }
 
@@ -1835,23 +2262,33 @@ impl WorkspaceMain {
             .child(
                 row()
                     .gap(SPACE_XS)
+                    .flex_shrink_0()
                     .child(
-                        ActionButton::element(("CancelConfirm", id.1), "Cancel", false, cx)
-                            .h(px(22.0))
-                            .px(SPACE_XS)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirm_record = None;
-                                cx.notify();
-                            })),
+                        ActionButton::compact(
+                            ("CancelConfirm", id.1),
+                            "Cancel",
+                            None,
+                            ButtonVariant::Secondary,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.confirm_record = None;
+                            cx.notify();
+                        })),
                     )
                     .child(
-                        ActionButton::element(("ApplyConfirm", id.1), confirm_label, true, cx)
-                            .h(px(22.0))
-                            .px(SPACE_XS)
-                            .bg(theme.danger)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm_record_action(action, cx);
-                            })),
+                        ActionButton::compact(
+                            ("ApplyConfirm", id.1),
+                            confirm_label,
+                            None,
+                            ButtonVariant::Danger,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.confirm_record_action(action, cx);
+                        })),
                     ),
             )
     }
@@ -1889,7 +2326,9 @@ fn mode_pill(id: &'static str, label: &'static str, active: bool, cx: &App) -> S
     row()
         .id(id)
         .flex_1()
-        .h(px(26.0))
+        .min_w_0()
+        .overflow_hidden()
+        .h(TOOLBAR_CONTROL_HEIGHT)
         .px(SPACE_SM)
         .justify_center()
         .rounded(RADIUS_SM)
@@ -1908,5 +2347,5 @@ fn mode_pill(id: &'static str, label: &'static str, active: bool, cx: &App) -> S
                     .text_color(theme.secondary_foreground)
             },
         )
-        .child(div().truncate().child(label))
+        .child(div().min_w_0().truncate().child(label))
 }

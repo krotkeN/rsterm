@@ -28,11 +28,16 @@ impl HostRow {
         let selected = state == HostRowState::Selected;
         let background = theme.popover;
         let endpoint = host.endpoint();
-        let description = format!("{}\n{endpoint}", host.alias);
+        let description = format!(
+            "{}\n{endpoint}\nDouble-click to connect • Right-click for actions",
+            host.alias
+        );
         row()
             .id(("HostRow", id as usize))
             .h(px(52.0))
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .flex_shrink_0()
             .gap(SPACE_SM)
             .p(SPACE_SM)
@@ -54,9 +59,12 @@ impl HostRow {
             .child(
                 column()
                     .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
                     .gap(SPACE_XS)
                     .child(
                         mono(cx)
+                            .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if selected {
@@ -68,6 +76,7 @@ impl HostRow {
                     )
                     .child(
                         mono(cx)
+                            .min_w_0()
                             .truncate()
                             .text_color(theme.secondary_foreground)
                             .child(endpoint),

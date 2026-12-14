@@ -1,6 +1,6 @@
 use std::{cmp::Ordering, time::Duration};
 
-use remote_path::RemotePath;
+pub use remote_path::RemotePath;
 
 pub mod remote_path;
 

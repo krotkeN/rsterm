@@ -1,5 +1,5 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 use gpui_kit::*;
 use rsterm::ssh::runtime::HostKeyChallenge;
 
@@ -44,7 +44,9 @@ impl HostKeyVerifyDialog {
                     )
                     .child(
                         icon_button("CloseHostKey", IconName::X, theme.secondary_foreground, cx)
-                            .size(px(16.0))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Reject & Close (Esc)").build(window, cx)
+                            })
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(CloseOverlay), cx)
                             }),

@@ -4,11 +4,11 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rsterm::domain::{
-    host::Host,
+    host::RecordId,
     panes::{Direction, PaneId, PaneTree, SplitAxis},
 };
 use rsterm::ssh::{
-    runtime::{ConnectionState, SessionControl},
+    runtime::{ConnectionRequest, ConnectionState, SessionControl},
     terminal::{TerminalCommand, TerminalFrame, TerminalSize},
 };
 
@@ -18,25 +18,35 @@ use crate::ui::{
     terminal_pane::{TerminalPane, TerminalPresentation, TerminalSearchBar, TerminalViewport},
 };
 
-use super::{Overlay, SessionTab, WorkspaceMain, ssh::Owner};
+use super::{Overlay, SessionTab, TabTarget, WorkspaceMain, ssh::Owner};
 
 pub(super) struct SessionPane {
     pub id: PaneId,
+    pub target: TabTarget,
     pub state: ConnectionState,
     pub control: Option<SessionControl>,
     pub frame: Option<Arc<TerminalFrame>>,
+    pub title: Option<String>,
     pub size: TerminalSize,
     pub focus: FocusHandle,
     viewport: TerminalViewport,
 }
 
 impl SessionPane {
-    pub fn new(id: PaneId, control: SessionControl, size: TerminalSize, cx: &mut App) -> Self {
+    pub fn new(
+        id: PaneId,
+        target: TabTarget,
+        control: SessionControl,
+        size: TerminalSize,
+        cx: &mut App,
+    ) -> Self {
         Self {
             id,
+            target,
             state: ConnectionState::Connecting,
             control: Some(control),
             frame: None,
+            title: None,
             size,
             focus: cx.focus_handle(),
             viewport: TerminalViewport::default(),
@@ -56,6 +66,23 @@ impl SessionTab {
         self.panes
             .iter()
             .any(|pane| matches!(pane.state, ConnectionState::Connected(_)))
+    }
+
+    pub fn is_sftp_connected(&self) -> bool {
+        self.panes.iter().any(|pane| {
+            pane.target == self.target && matches!(pane.state, ConnectionState::Connected(_))
+        })
+    }
+
+    pub fn forwarding_pane(&self) -> Option<&SessionPane> {
+        let active = self.pane();
+        if matches!(active.state, ConnectionState::Connected(_)) {
+            Some(active)
+        } else {
+            self.panes
+                .iter()
+                .find(|pane| matches!(pane.state, ConnectionState::Connected(_)))
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -132,31 +159,17 @@ impl WorkspaceMain {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(self.overlay, Overlay::None) || !self.prompts.is_empty() {
+        if !matches!(self.overlay, Overlay::None)
+            || !self.prompts.is_empty()
+            || !self.split_fits(axis, cx)
+        {
             return;
         }
-        let split_bounds = self.split_bounds.get();
-        let Some(tab) = self
-            .tabs
-            .iter_mut()
-            .find(|tab| Some(tab.id) == self.active_tab)
-        else {
+        let Some(tab) = self.active_ssh_tab() else {
             return;
         };
         let pane = tab.pane();
         if !matches!(pane.state, ConnectionState::Connected(_)) {
-            return;
-        }
-        if let Some(bounds) = split_bounds
-            && !tab.tree.can_split(
-                tab.active_pane,
-                axis,
-                f32::from(bounds.width),
-                f32::from(bounds.height),
-            )
-        {
-            self.terminal_feedback = Some("Not enough space to split this pane further.");
-            cx.notify();
             return;
         }
         let size = pane.size;
@@ -167,14 +180,109 @@ impl WorkspaceMain {
         else {
             return;
         };
+        let target = pane.target.clone();
+        if let Some((tab_id, id)) = self.add_split(axis, target, control, size, window, cx) {
+            self.listen(Owner::Pane(tab_id, id), events, window, cx);
+        }
+    }
+
+    pub(in crate::ui) fn connect_host_in_split(
+        &mut self,
+        host_id: RecordId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.states_preview || !matches!(self.overlay, Overlay::None) || !self.prompts.is_empty()
+        {
+            return;
+        }
+        let Some(tab) = self.active_ssh_tab() else {
+            self.connect_saved_host(host_id, window, cx);
+            return;
+        };
+        let target = TabTarget::Saved(host_id);
+        let pane = tab.pane();
+        if pane.target == target && matches!(pane.state, ConnectionState::Connected(_)) {
+            self.split_active(SplitAxis::Horizontal, window, cx);
+            return;
+        }
+        if !self.split_fits(SplitAxis::Horizontal, cx) {
+            return;
+        }
+        let Some(host) = self
+            .saved_host(host_id)
+            .map(|saved| saved.value.host.clone())
+        else {
+            return;
+        };
+        let size = self.active_ssh_tab().expect("active split tab").pane().size;
+        let (control, events) = self.ssh.start(
+            ConnectionRequest {
+                host,
+                saved_id: Some(host_id),
+                inline_secret: None,
+                probe: false,
+            },
+            size,
+        );
+        if let Some((tab_id, id)) =
+            self.add_split(SplitAxis::Horizontal, target, control, size, window, cx)
+        {
+            self.remember_host(host_id, cx);
+            self.listen(Owner::Pane(tab_id, id), events, window, cx);
+        }
+    }
+
+    fn split_fits(&mut self, axis: SplitAxis, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.active_ssh_tab() else {
+            return false;
+        };
+        if let Some(bounds) = self.split_bounds.get()
+            && !tab.tree.can_split(
+                tab.active_pane,
+                axis,
+                f32::from(bounds.width),
+                f32::from(bounds.height),
+            )
+        {
+            self.terminal_feedback = Some("Not enough space to split this pane further.");
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
+    fn add_split(
+        &mut self,
+        axis: SplitAxis,
+        target: TabTarget,
+        control: SessionControl,
+        size: TerminalSize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(usize, usize)> {
+        let tab = self
+            .tabs
+            .iter_mut()
+            .find(|tab| Some(tab.id) == self.active_tab)?;
         let id = self.next_tab;
         self.next_tab += 1;
         let tab_id = tab.id;
+        let reconnect_browser = tab.target == target
+            && !tab
+                .panes
+                .iter()
+                .any(|pane| pane.target == target && pane.state.is_open());
+        if reconnect_browser {
+            tab.sftp
+                .update(cx, |pane, cx| pane.reattach(control.sftp(), cx));
+        }
         tab.tree.split(tab.active_pane, id, axis);
-        tab.panes.push(SessionPane::new(id, control, size, cx));
+        tab.panes
+            .push(SessionPane::new(id, target, control, size, cx));
         self.terminal_feedback = None;
         self.focus_pane(id, window, cx);
-        self.listen(Owner::Pane(tab_id, id), events, window, cx);
+        Some((tab_id, id))
     }
 
     pub(super) fn close_pane_in_tab(
@@ -184,15 +292,34 @@ impl WorkspaceMain {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_pane_in_tab_with_confirm(tab_id, pane, false, window, cx);
+    }
+
+    pub(super) fn close_pane_in_tab_with_confirm(
+        &mut self,
+        tab_id: usize,
+        pane: PaneId,
+        confirm_last_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
             return;
         };
         let is_active_tab = self.active_tab == Some(tab_id);
         let closing_active = tab.active_pane == pane;
         let surviving_active = tab.active_pane;
+        if tab.panes.len() <= 1 {
+            if confirm_last_tab {
+                self.request_close_session(tab_id, window, cx);
+            } else {
+                self.close_session(tab_id, window, cx);
+            }
+            return;
+        }
         if let Some(next) = tab.tree.remove(pane) {
             tab.panes.retain(|pane_state| pane_state.id != pane);
-            let connected = tab.is_connected();
+            let connected = tab.is_sftp_connected();
             if !tab.is_open() {
                 tab.tunnels.clear();
             }
@@ -209,6 +336,8 @@ impl WorkspaceMain {
             }
             self.prune_prompts(window, cx);
             cx.notify();
+        } else if confirm_last_tab {
+            self.request_close_session(tab_id, window, cx);
         } else {
             self.close_session(tab_id, window, cx);
         }
@@ -221,7 +350,7 @@ impl WorkspaceMain {
         cx: &mut Context<Self>,
     ) {
         if let Some(tab_id) = self.active_tab {
-            self.close_pane_in_tab(tab_id, pane, window, cx);
+            self.close_pane_in_tab_with_confirm(tab_id, pane, true, window, cx);
         }
     }
 
@@ -234,7 +363,6 @@ impl WorkspaceMain {
 
     pub(super) fn render_panes(
         &self,
-        host: Option<&Host>,
         tab: &SessionTab,
         tree: &PaneTree,
         window: &Window,
@@ -247,7 +375,31 @@ impl WorkspaceMain {
                     .iter()
                     .find(|pane| pane.id == *id)
                     .expect("layout has a pane");
+                let host = self.host_for_target(&pane.target);
                 let focused = tab.active_pane == *id && pane.focus.is_focused(window);
+                let host_overrides = host.map(|entry| &entry.overrides);
+                let palette = self
+                    .settings
+                    .resolved_terminal_theme(
+                        host_overrides.and_then(|ov| ov.terminal_theme.as_deref()),
+                    )
+                    .terminal;
+                let requested_font = host_overrides
+                    .and_then(|ov| ov.terminal_font_family.as_deref())
+                    .unwrap_or(&self.settings.terminal_font_family);
+                let resolved_font = rsterm::domain::settings::resolve_font_family(
+                    requested_font,
+                    &self.system_fonts,
+                    rsterm::domain::settings::DEFAULT_TERMINAL_FONT_FAMILY,
+                );
+                let effective_font_size = host_overrides
+                    .and_then(|ov| ov.terminal_font_size)
+                    .unwrap_or(self.settings.font_size);
+                let accent_color = host_overrides.and_then(|ov| ov.accent_color);
+                let cursor_visible =
+                    !self.settings.cursor_blink || !focused || self.cursor_blink_on;
+                let bell_flash = self.bell_pane == Some(*id);
+                let scrollbar_active = self.scrollbar_active_pane == Some(*id);
                 column()
                     .id(("SplitPane", *id))
                     .size_full()
@@ -266,8 +418,28 @@ impl WorkspaceMain {
                             id: *id,
                             state: &pane.state,
                             frame: pane.frame.as_ref(),
+                            title: pane.title.as_deref(),
                             can_close_split: tab.panes.len() > 1,
-                            font_size: px(self.terminal_font_size),
+                            show_header: self.settings.workspace.show_pane_header,
+                            show_split_buttons: self.settings.workspace.toolbar.show_split_buttons,
+                            show_snippets_button: self
+                                .settings
+                                .workspace
+                                .toolbar
+                                .show_snippets_button
+                                && self.settings.workspace.sidebar_modules.show_snippets,
+                            font_family: resolved_font.into(),
+                            font_size: px(effective_font_size),
+                            line_height: self.settings.terminal_line_height,
+                            ligatures: self.settings.terminal_ligatures,
+                            palette,
+                            accent_color,
+                            focused,
+                            cursor_visible,
+                            copy_on_select: self.settings.copy_on_select,
+                            right_click_paste: self.settings.right_click_paste,
+                            bell_flash,
+                            scrollbar_active,
                             search: (self.search_open && tab.active_pane == *id).then(|| {
                                 TerminalSearchBar {
                                     input: &self.search_input,
@@ -307,8 +479,23 @@ impl WorkspaceMain {
                         |handle| handle.w(SPACE_SM).h_full().cursor_col_resize(),
                         |handle| handle.h(SPACE_SM).w_full().cursor_row_resize(),
                     )
-                    .hover(move |style| style.bg(border))
+                    .hover(move |style| style.bg(focus.opacity(0.35)))
                     .drag_over::<ResizePane>(move |style, _, _, _| style.bg(focus))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |workspace, event: &MouseDownEvent, _, cx| {
+                            if event.click_count >= 2
+                                && let Some(tab) = workspace
+                                    .tabs
+                                    .iter_mut()
+                                    .find(|tab| Some(tab.id) == workspace.active_tab)
+                            {
+                                cx.stop_propagation();
+                                tab.tree.resize(branch, 0.5);
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .on_drag(ResizePane(branch), |_, _, _, cx| cx.new(|_| ResizePreview))
                     .child(div().bg(border).when_else(
                         horizontal,
@@ -365,7 +552,7 @@ impl WorkspaceMain {
                                 |first| first.w(relative(*fraction)).h_full(),
                                 |first| first.h(relative(*fraction)).w_full(),
                             )
-                            .child(self.render_panes(host, tab, first, window, cx)),
+                            .child(self.render_panes(tab, first, window, cx)),
                     )
                     .child(divider)
                     .child(
@@ -374,7 +561,7 @@ impl WorkspaceMain {
                             .min_w_0()
                             .min_h_0()
                             .overflow_hidden()
-                            .child(self.render_panes(host, tab, second, window, cx)),
+                            .child(self.render_panes(tab, second, window, cx)),
                     )
                     .into_any_element()
             }

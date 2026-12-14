@@ -486,6 +486,93 @@ fn terminal_font_size_persists_across_reopen_and_clamps_out_of_range() {
     assert_eq!(vault.terminal_font_size().unwrap(), Some(15.0));
 }
 
+#[test]
+fn app_settings_migrates_legacy_font_size_and_persists_across_reopen() {
+    use crate::domain::settings::{
+        AppSettings, AppThemePreference, CtrlDBehavior, Osc52Mode, SftpDockSide, SidebarModules,
+        SidebarSection, TerminalColorScheme, TerminalCursorStyle, ToolbarVisibility,
+        WorkspaceLayoutSettings,
+    };
+
+    let file = TestDatabase::new();
+    let secrets = Arc::new(MemorySecretStore::default());
+    {
+        let mut vault = Vault::open(&file.0, secrets.clone()).unwrap();
+        // Pre-Pass-1 vault only had standalone terminal_font_size saved.
+        vault.save_terminal_font_size(16.0).unwrap();
+        let migrated = vault.app_settings().unwrap();
+        assert_eq!(migrated.font_size, 16.0);
+        assert_eq!(migrated.theme, AppThemePreference::Dark);
+
+        let updated = AppSettings {
+            theme: AppThemePreference::Light,
+            terminal_color_scheme: TerminalColorScheme::RstermDark,
+            font_size: 14.0,
+            cursor_style: TerminalCursorStyle::Beam,
+            cursor_blink: true,
+            scrollback_lines: 25_000,
+            copy_on_select: true,
+            right_click_paste: false,
+            ctrl_d_behavior: CtrlDBehavior::SendShellEof,
+            keepalive_seconds: 45,
+            default_ssh_port: 2222,
+            sftp_show_hidden: true,
+            confirm_close_active_tab: true,
+            osc52_clipboard: Osc52Mode::AllowWrite,
+            osc7_follow_sftp: false,
+            visual_bell: false,
+            audible_bell: true,
+            sidebar_width: 312.0,
+            sidebar_open: false,
+            sftp_pane_size: 440.0,
+            sftp_open: false,
+            workspace: WorkspaceLayoutSettings {
+                show_status_bar: false,
+                show_pane_header: false,
+                sftp_dock: SftpDockSide::Bottom,
+                active_sidebar_view: SidebarSection::Forwards,
+                toolbar: ToolbarVisibility {
+                    show_quick_connect: false,
+                    show_split_buttons: false,
+                    show_sftp_toggle: true,
+                    show_snippets_button: false,
+                    show_theme_toggle: false,
+                    show_status_tunnels_pill: false,
+                },
+                sidebar_modules: SidebarModules {
+                    show_keychain: false,
+                    show_snippets: false,
+                    show_forwards: true,
+                },
+            },
+            ..AppSettings::default()
+        };
+        vault.save_app_settings(&updated).unwrap();
+    }
+    let vault = Vault::open(&file.0, secrets).unwrap();
+    let loaded = vault.app_settings().unwrap();
+    assert_eq!(loaded.theme, AppThemePreference::Light);
+    assert_eq!(
+        loaded.terminal_color_scheme,
+        TerminalColorScheme::RstermDark
+    );
+    assert_eq!(loaded.font_size, 14.0);
+    assert_eq!(loaded.cursor_style, TerminalCursorStyle::Beam);
+    assert!(loaded.cursor_blink);
+    assert_eq!(loaded.scrollback_lines, 25_000);
+    assert!(loaded.copy_on_select);
+    assert!(!loaded.right_click_paste);
+    assert_eq!(loaded.ctrl_d_behavior, CtrlDBehavior::SendShellEof);
+    assert_eq!(loaded.keepalive_seconds, 45);
+    assert_eq!(loaded.default_ssh_port, 2222);
+    assert!(loaded.sftp_show_hidden);
+    assert!(loaded.confirm_close_active_tab);
+    assert_eq!(loaded.osc52_clipboard, Osc52Mode::AllowWrite);
+    assert!(!loaded.osc7_follow_sftp);
+    assert!(!loaded.visual_bell);
+    assert_eq!(vault.terminal_font_size().unwrap(), Some(14.0));
+}
+
 #[derive(Default)]
 struct FailingStore {
     memory: MemorySecretStore,
@@ -610,4 +697,108 @@ fn replacing_a_key_file_retires_its_old_passphrase() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn host_overrides_migrate_from_v3_and_persist_across_reopen() {
+    use crate::domain::host::HostOverrides;
+
+    let file = TestDatabase::new();
+    let secrets = Arc::new(MemorySecretStore::default());
+
+    // Simulate a pre-Migration #4 (schema v3) database containing an existing saved host
+    // without the `overrides` column, then reopen via `Vault::open` to exercise Migration #4.
+    let existing_id = {
+        let mut vault = Vault::open(&file.0, secrets.clone()).unwrap();
+        let id = vault
+            .save_host(
+                None,
+                host("legacy-prod"),
+                &HostPlacement::default(),
+                SecretChange::Keep,
+            )
+            .unwrap();
+        vault
+            .connection
+            .execute_batch(
+                "ALTER TABLE hosts DROP COLUMN overrides;
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        id
+    };
+
+    // Reopening applies Migration #4 cleanly and preserves the pre-existing host with empty overrides.
+    {
+        let mut vault = Vault::open(&file.0, secrets.clone()).unwrap();
+        let snapshot = vault.snapshot().unwrap();
+        assert_eq!(snapshot.hosts.len(), 1);
+        assert_eq!(snapshot.hosts[0].id, existing_id);
+        assert!(snapshot.hosts[0].value.host.overrides.is_empty());
+
+        // Save per-host overrides (theme, font, size, accent badge).
+        let mut updated = snapshot.hosts[0].value.host.clone();
+        updated.overrides = HostOverrides {
+            terminal_font_family: Some("Fira Code".into()),
+            terminal_font_size: Some(15.0),
+            terminal_theme: Some("tokyo-night".into()),
+            accent_color: Some(0xef4444),
+        };
+        vault
+            .save_host(
+                Some(existing_id),
+                updated,
+                &HostPlacement::default(),
+                SecretChange::Keep,
+            )
+            .unwrap();
+    }
+
+    // Reopen and verify encrypted overrides round-trip exactly, then clear them back to empty.
+    {
+        let mut vault = Vault::open(&file.0, secrets.clone()).unwrap();
+        let snapshot = vault.snapshot().unwrap();
+        let loaded = &snapshot.hosts[0].value.host;
+        assert_eq!(
+            loaded.overrides,
+            HostOverrides {
+                terminal_font_family: Some("Fira Code".into()),
+                terminal_font_size: Some(15.0),
+                terminal_theme: Some("tokyo-night".into()),
+                accent_color: Some(0xef4444),
+            }
+        );
+
+        // Verify raw SQLite column is encrypted (does not contain plaintext theme/font).
+        let raw_blob: Vec<u8> = vault
+            .connection
+            .query_row(
+                "SELECT overrides FROM hosts WHERE id = ?1",
+                [existing_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&raw_blob).contains("tokyo-night"));
+        assert!(!String::from_utf8_lossy(&raw_blob).contains("Fira Code"));
+
+        let mut cleared = loaded.clone();
+        cleared.overrides = HostOverrides::default();
+        vault
+            .save_host(
+                Some(existing_id),
+                cleared,
+                &HostPlacement::default(),
+                SecretChange::Keep,
+            )
+            .unwrap();
+        let cleared_blob: Option<Vec<u8>> = vault
+            .connection
+            .query_row(
+                "SELECT overrides FROM hosts WHERE id = ?1",
+                [existing_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(cleared_blob.is_none());
+    }
 }

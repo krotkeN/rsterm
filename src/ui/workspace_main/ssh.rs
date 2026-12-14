@@ -122,7 +122,7 @@ impl WorkspaceMain {
                 };
                 (host.value.host.clone(), Some(*id))
             }
-            TabTarget::AdHoc(host) => (host.clone(), None),
+            TabTarget::AdHoc(host) => ((**host).clone(), None),
         };
         let id = self.next_tab;
         self.next_tab += 1;
@@ -135,12 +135,18 @@ impl WorkspaceMain {
             },
             TerminalSize::default(),
         );
-        let sftp = cx.new(|_| SftpPane::new(control.sftp()));
+        let sftp = cx.new(|cx| SftpPane::new(control.sftp(), self.settings.sftp_show_hidden, cx));
         let tab = SessionTab {
             id,
-            target,
+            target: target.clone(),
             tree: PaneTree::Leaf(id),
-            panes: vec![SessionPane::new(id, control, TerminalSize::default(), cx)],
+            panes: vec![SessionPane::new(
+                id,
+                target,
+                control,
+                TerminalSize::default(),
+                cx,
+            )],
             active_pane: id,
             sftp,
             tunnels: Vec::new(),
@@ -287,7 +293,7 @@ impl WorkspaceMain {
                                 pane.control = None;
                             }
                             pane.state = state;
-                            let connected = tab.is_connected();
+                            let connected = tab.is_sftp_connected();
                             if !tab.is_open() {
                                 tab.tunnels.clear();
                             }
@@ -315,6 +321,16 @@ impl WorkspaceMain {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             }
+            SessionEvent::Title(title) => {
+                if let Owner::Pane(tab_id, pane_id) = owner
+                    && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id)
+                    && let Some(pane) = tab.panes.iter_mut().find(|pane| pane.id == pane_id)
+                    && pane.title != title
+                {
+                    pane.title = title;
+                    cx.notify();
+                }
+            }
             SessionEvent::InputWarning(message) => {
                 if matches!(owner, Owner::Pane(tab, _) if self.active_tab == Some(tab)) {
                     self.terminal_feedback = Some(message);
@@ -331,6 +347,33 @@ impl WorkspaceMain {
                     if Some(tab_id) == self.active_tab {
                         cx.notify();
                     }
+                }
+            }
+            SessionEvent::Bell => {
+                if let Owner::Pane(tab_id, pane_id) = owner {
+                    if self.settings.visual_bell {
+                        if self.active_tab == Some(tab_id) {
+                            self.trigger_visual_bell(pane_id, cx);
+                        } else if self.bell_tabs.insert(tab_id) {
+                            cx.notify();
+                        }
+                    }
+                    if self.settings.audible_bell {
+                        self.trigger_audible_bell(cx);
+                    }
+                }
+            }
+            SessionEvent::RemoteCwd(path) => {
+                if let Owner::Pane(tab_id, pane_id) = owner
+                    && self.settings.osc7_follow_sftp
+                    && let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id)
+                    && tab.active_pane == pane_id
+                    && tab.panes.first().is_some_and(|primary| {
+                        primary.id == pane_id && primary.target == tab.target
+                    })
+                {
+                    let sftp = tab.sftp.clone();
+                    sftp.update(cx, |browser, cx| browser.follow_cwd(path, cx));
                 }
             }
         }
@@ -494,15 +537,50 @@ impl WorkspaceMain {
         command: TerminalCommand,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(control) = self
+        let Some(pane) = self
             .active_ssh_tab()
             .map(SessionTab::pane)
             .filter(|pane| pane_id.is_none_or(|id| pane.id == id))
-            .filter(|pane| matches!(pane.state, ConnectionState::Connected(_)))
-            .and_then(|pane| pane.control.as_ref())
         else {
             return false;
         };
+        let local_command = matches!(
+            command,
+            TerminalCommand::Copy
+                | TerminalCommand::Scroll(_)
+                | TerminalCommand::ScrollTo(_)
+                | TerminalCommand::PageScroll { .. }
+                | TerminalCommand::ClearScrollback
+                | TerminalCommand::SelectStart { .. }
+                | TerminalCommand::SelectUpdate(_)
+                | TerminalCommand::SelectClear
+                | TerminalCommand::SearchSet(_)
+                | TerminalCommand::SearchStep { .. }
+                | TerminalCommand::SearchClear
+        );
+        let Some(control) = pane
+            .control
+            .as_ref()
+            .filter(|_| local_command || matches!(pane.state, ConnectionState::Connected(_)))
+        else {
+            return false;
+        };
+        let is_local_page = matches!(
+            &command,
+            TerminalCommand::Key(key)
+                if pane.frame.as_ref().is_some_and(|frame| {
+                    rsterm::ssh::terminal::local_scrollback_page(key, frame.mode).is_some()
+                })
+        );
+        let resets_blink = !is_local_page
+            && matches!(
+                command,
+                TerminalCommand::Key(_)
+                    | TerminalCommand::Text(_)
+                    | TerminalCommand::Paste(_)
+                    | TerminalCommand::Snippet { .. }
+            );
+        let target_pane_id = pane.id;
         let feedback = if matches!(&command, TerminalCommand::Paste(text) if text.len() > 1024 * 1024)
         {
             Some("The terminal accepts up to 1 MiB per paste.")
@@ -511,6 +589,12 @@ impl WorkspaceMain {
         } else {
             Some("Terminal input is busy. Try again.")
         };
+        if is_local_page {
+            self.flash_scrollbar(target_pane_id, cx);
+        }
+        if resets_blink {
+            self.reset_cursor_blink(cx);
+        }
         if std::mem::replace(&mut self.terminal_feedback, feedback) != feedback {
             cx.notify();
         }
@@ -540,13 +624,18 @@ impl WorkspaceMain {
         }
     }
 
-    pub(in crate::ui) fn disconnect_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn disconnect_pane(
+        &mut self,
+        pane_id: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(tab) = self
             .tabs
             .iter_mut()
             .find(|tab| Some(tab.id) == self.active_tab)
         {
-            if let Some(pane) = tab.panes.iter_mut().find(|pane| pane.id == tab.active_pane) {
+            if let Some(pane) = tab.panes.iter_mut().find(|pane| pane.id == pane_id) {
                 pane.control = None;
                 pane.state = ConnectionState::Disconnected;
             }
@@ -559,6 +648,12 @@ impl WorkspaceMain {
         }
         self.prune_prompts(window, cx);
         cx.notify();
+    }
+
+    pub(in crate::ui) fn disconnect_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane_id) = self.active_ssh_tab().map(|tab| tab.active_pane) {
+            self.disconnect_pane(pane_id, window, cx);
+        }
     }
 
     pub(in crate::ui) fn reconnect_pane(
@@ -589,26 +684,31 @@ impl WorkspaceMain {
         }
         let tab_id = self.tabs[tab_index].id;
         let pane_size = self.tabs[tab_index].panes[pane_index].size;
+        let target = self.tabs[tab_index].panes[pane_index].target.clone();
 
         // If a sibling pane in the same tab is still connected, open a new PTY on its connection.
         let sibling_split = self.tabs[tab_index]
             .panes
             .iter()
-            .find(|pane| pane.id != pane_id && matches!(pane.state, ConnectionState::Connected(_)))
+            .find(|pane| {
+                pane.id != pane_id
+                    && pane.target == target
+                    && matches!(pane.state, ConnectionState::Connected(_))
+            })
             .and_then(|pane| pane.control.as_ref())
             .and_then(|control| control.split(pane_size));
 
         let (control, events) = if let Some(opened) = sibling_split {
             opened
         } else {
-            let (host, saved_id) = match &self.tabs[tab_index].target {
+            let (host, saved_id) = match &target {
                 TabTarget::Saved(id) => {
                     let Some(saved) = self.saved_host(*id) else {
                         return;
                     };
                     (saved.value.host.clone(), Some(*id))
                 }
-                TabTarget::AdHoc(host) => (host.clone(), None),
+                TabTarget::AdHoc(host) => ((**host).clone(), None),
             };
             let (control, events) = self.ssh.start(
                 ConnectionRequest {
@@ -619,10 +719,12 @@ impl WorkspaceMain {
                 },
                 pane_size,
             );
-            let sftp_access = control.sftp();
-            self.tabs[tab_index]
-                .sftp
-                .update(cx, |sftp, cx| sftp.reattach(sftp_access, cx));
+            if self.tabs[tab_index].target == target {
+                let sftp_access = control.sftp();
+                self.tabs[tab_index]
+                    .sftp
+                    .update(cx, |sftp, cx| sftp.reattach(sftp_access, cx));
+            }
             (control, events)
         };
 
@@ -630,6 +732,7 @@ impl WorkspaceMain {
         pane.state = ConnectionState::Connecting;
         pane.control = Some(control);
         pane.frame = None;
+        pane.title = None;
         self.terminal_feedback = None;
         self.focus_pane(pane_id, window, cx);
         self.listen(Owner::Pane(tab_id, pane_id), events, window, cx);
@@ -649,14 +752,14 @@ impl WorkspaceMain {
         let Some(tab) = self.active_ssh_tab() else {
             return;
         };
-        match &tab.target {
+        match &tab.pane().target {
             TabTarget::Saved(id) => {
                 if let Some(host) = self.saved_host(*id).cloned() {
-                    self.show_editor_for(Some(host), None, true, window, cx);
+                    self.show_editor_for(Some(host), None, None, true, window, cx);
                 }
             }
             TabTarget::AdHoc(host) => {
-                self.show_editor_for(None, Some(host.clone()), true, window, cx)
+                self.show_editor_for(None, Some((**host).clone()), None, true, window, cx)
             }
         }
     }

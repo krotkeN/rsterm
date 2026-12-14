@@ -9,7 +9,7 @@ use tokio::{
 use super::{
     client::{Connection, SshError, emit},
     runtime::{ConnectionState, SessionEvent},
-    terminal::{Terminal, TerminalCommand, TerminalFrame, TerminalSize},
+    terminal::{Terminal, TerminalCommand, TerminalFrame, TerminalOptions, TerminalSize},
 };
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(8);
@@ -27,6 +27,7 @@ pub(super) async fn run(
     frames: watch::Sender<Option<Arc<TerminalFrame>>>,
     commands: mpsc::Receiver<TerminalCommand>,
     mut sizes: watch::Receiver<TerminalSize>,
+    options: TerminalOptions,
     canceled: &mut oneshot::Receiver<()>,
 ) -> Result<ExitReason, SshError> {
     let size = *sizes.borrow_and_update();
@@ -40,11 +41,9 @@ pub(super) async fn run(
     )
     .await?;
 
-    let mut terminal = Terminal::new(size);
+    let mut terminal = Terminal::new_with_options(size, options);
     terminal.feed(&initial_output);
-    for reply in terminal.replies() {
-        write(&channel, reply.into_bytes()).await?;
-    }
+    dispatch_effects(&channel, events, terminal.drain_effects()).await?;
     frames.send_replace(Some(Arc::new(terminal.frame())));
     let result = tokio::select! {
         result = transport(channel, events, &frames, commands, sizes, &mut terminal) => result,
@@ -98,9 +97,7 @@ async fn transport(
                 Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
                     terminal.feed(&data);
                     dirty = true;
-                    for reply in terminal.replies() {
-                        write(&channel, reply.into_bytes()).await?;
-                    }
+                    dispatch_effects(&channel, events, terminal.drain_effects()).await?;
                 }
                 Some(ChannelMsg::ExitStatus { .. }) => {
                     saw_exit_status = true;
@@ -118,6 +115,18 @@ async fn transport(
                     }
                     Some(TerminalCommand::Scroll(delta)) => {
                         terminal.scroll(delta);
+                        dirty = true;
+                    }
+                    Some(TerminalCommand::ScrollTo(offset)) => {
+                        terminal.scroll_to(offset);
+                        dirty = true;
+                    }
+                    Some(TerminalCommand::PageScroll { up }) => {
+                        terminal.scroll_page(up);
+                        dirty = true;
+                    }
+                    Some(TerminalCommand::ClearScrollback) => {
+                        terminal.clear_scrollback();
                         dirty = true;
                     }
                     Some(TerminalCommand::Wheel {
@@ -139,12 +148,16 @@ async fn transport(
                             write(&channel, bytes).await?;
                         }
                     }
-                    Some(TerminalCommand::SelectStart(point)) => {
-                        terminal.select(point, true);
+                    Some(TerminalCommand::SelectStart { pos, mode }) => {
+                        terminal.select_start(pos, mode);
                         dirty = true;
                     }
                     Some(TerminalCommand::SelectUpdate(point)) => {
-                        terminal.select(point, false);
+                        terminal.select_update(point);
+                        dirty = true;
+                    }
+                    Some(TerminalCommand::SelectClear) => {
+                        terminal.select_clear();
                         dirty = true;
                     }
                     Some(TerminalCommand::SearchSet(query)) => {
@@ -159,13 +172,26 @@ async fn transport(
                         terminal.search_clear();
                         dirty = true;
                     }
+                    Some(TerminalCommand::ApplyOptions(options)) => {
+                        terminal.apply_options(options);
+                        dirty = true;
+                    }
                     Some(input) => {
+                        let is_local_page = matches!(
+                            &input,
+                            TerminalCommand::Key(key)
+                                if super::terminal::local_scrollback_page(key, *terminal.mode()).is_some()
+                        );
                         match terminal.input(input) {
                             Ok(bytes) if !bytes.is_empty() => {
                                 write(&channel, bytes).await?;
                                 dirty = true;
                             }
-                            Ok(_) => {}
+                            Ok(_) => {
+                                if is_local_page {
+                                    dirty = true;
+                                }
+                            }
                             Err(message) => emit(events, SessionEvent::InputWarning(message)).await?,
                         }
                     }
@@ -189,6 +215,29 @@ async fn transport(
     };
     let _ = timeout(Duration::from_secs(1), channel.close()).await;
     Ok(reason)
+}
+
+async fn dispatch_effects(
+    channel: &Channel<client::Msg>,
+    events: &mpsc::Sender<SessionEvent>,
+    effects: super::terminal::TerminalEffects,
+) -> Result<(), SshError> {
+    for reply in effects.replies {
+        write(channel, reply.into_bytes()).await?;
+    }
+    if let Some(text) = effects.clipboard_store {
+        emit(events, SessionEvent::Clipboard(text)).await?;
+    }
+    if let Some(title) = effects.title {
+        let _ = events.try_send(SessionEvent::Title(title));
+    }
+    if effects.bell {
+        let _ = events.try_send(SessionEvent::Bell);
+    }
+    if let Some(path) = effects.remote_cwd {
+        let _ = events.try_send(SessionEvent::RemoteCwd(path));
+    }
+    Ok(())
 }
 
 async fn write(channel: &Channel<client::Msg>, bytes: Vec<u8>) -> Result<(), SshError> {

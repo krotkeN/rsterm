@@ -1,4 +1,13 @@
 use gpui_kit::*;
+use rsterm::domain::navigation::HistoryDirection;
+
+pub fn mouse_history(button: MouseButton) -> Option<HistoryDirection> {
+    match button {
+        MouseButton::Navigate(NavigationDirection::Back) => Some(HistoryDirection::Back),
+        MouseButton::Navigate(NavigationDirection::Forward) => Some(HistoryDirection::Forward),
+        _ => None,
+    }
+}
 
 pub const WORKSPACE_CONTEXT: &str = "WorkspaceMain";
 pub const QUICK_CONNECT_CONTEXT: &str = "QuickConnectPalette";
@@ -47,6 +56,17 @@ actions!(
         TerminalZoomOut,
         TerminalZoomReset,
         ReconnectActivePane,
+        OpenSettings,
+        TerminalCtrlD,
+        NavigateBack,
+        NavigateForward,
+        SftpPreviousRow,
+        SftpNextRow,
+        SftpOpenRow,
+        SftpParent,
+        SftpRename,
+        SftpDelete,
+        SftpCancelEdit,
     ]
 );
 
@@ -69,6 +89,23 @@ pub fn bind_keys(cx: &mut App) {
     };
     let palette_input = Some("QuickConnectPalette > Input");
     cx.bind_keys([
+        KeyBinding::new(
+            "alt-left",
+            NavigateBack,
+            Some("(WorkspaceMain || WorkspaceOverlay) && !SshTerminal"),
+        ),
+        KeyBinding::new(
+            "alt-right",
+            NavigateForward,
+            Some("(WorkspaceMain || WorkspaceOverlay) && !SshTerminal"),
+        ),
+        KeyBinding::new("up", SftpPreviousRow, Some("SftpPane && !Input")),
+        KeyBinding::new("down", SftpNextRow, Some("SftpPane && !Input")),
+        KeyBinding::new("enter", SftpOpenRow, Some("SftpPane && !Input")),
+        KeyBinding::new("backspace", SftpParent, Some("SftpPane && !Input")),
+        KeyBinding::new("f2", SftpRename, Some("SftpPane && !Input")),
+        KeyBinding::new("delete", SftpDelete, Some("SftpPane && !Input")),
+        KeyBinding::new("escape", SftpCancelEdit, Some("SftpPane")),
         KeyBinding::new(shortcut!("b"), ToggleHostSidebar, workspace_shortcut),
         KeyBinding::new(shortcut!("shift-e"), ToggleSftpPane, context),
         KeyBinding::new(shortcut!("k"), ToggleQuickConnect, workspace_shortcut),
@@ -76,8 +113,18 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(shortcut!("n"), AddHost, workspace_shortcut),
         KeyBinding::new(shortcut!("shift-l"), ToggleTheme, context),
         KeyBinding::new(shortcut!("shift-h"), EditHost, context),
+        KeyBinding::new(shortcut!(","), OpenSettings, context),
         KeyBinding::new(shortcut!("w"), CloseSession, context),
-        KeyBinding::new(shortcut!("d"), SplitHorizontal, Some(TERMINAL_CONTEXT)),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-d"
+            } else {
+                "ctrl-shift-h"
+            },
+            SplitHorizontal,
+            Some(TERMINAL_CONTEXT),
+        ),
+        KeyBinding::new("ctrl-d", TerminalCtrlD, Some(TERMINAL_CONTEXT)),
         KeyBinding::new(shortcut!("shift-d"), SplitVertical, Some(TERMINAL_CONTEXT)),
         KeyBinding::new("alt-shift-left", FocusPaneLeft, Some(TERMINAL_CONTEXT)),
         KeyBinding::new("alt-shift-right", FocusPaneRight, Some(TERMINAL_CONTEXT)),

@@ -158,6 +158,8 @@ impl StatesReference {
                                             host.alias.clone(),
                                             state,
                                             state != TabItemState::Disconnected,
+                                            false,
+                                            None,
                                             cx,
                                         )
                                         .child(TabItem::close_icon(index, cx)),

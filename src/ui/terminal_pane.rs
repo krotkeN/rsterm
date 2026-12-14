@@ -12,25 +12,36 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rsterm::domain::host::Host;
+use rsterm::domain::{
+    host::Host,
+    responsive::PaneHeaderLayout,
+    terminal_render::{
+        Rgb8, ScrollAccumulator, cell_quads, cell_span_cols, dim_rgb, resolve_cell_colors,
+        scrollbar_geometry, scrollbar_offset_for_thumb_top,
+    },
+    theme::TerminalPalette,
+};
 use rsterm::ssh::{
     runtime::ConnectionState,
     terminal::{
         CellPosition, Color, CursorShape, Flags, KeyStroke, LinkSpan, MouseButtonKind,
-        MouseEventKind, MouseModifiers, NamedColor, Rgb, SearchSummary, TermMode, TerminalCell,
-        TerminalCommand, TerminalFrame, TerminalMouseEvent, TerminalSize, link_at,
+        MouseEventKind, MouseModifiers, NamedColor, Rgb, SearchSummary, SelectionMode, TermMode,
+        TerminalCell, TerminalCommand, TerminalFrame, TerminalMouseEvent, TerminalSize,
+        is_printable_composed_text, is_special_key_name, link_at,
     },
 };
 
 use crate::app::{
     CloseTerminalSearch, SearchNext, SearchPrev, SplitHorizontal, SplitVertical, TERMINAL_CONTEXT,
-    TERMINAL_SEARCH_CONTEXT, TerminalBackTab, TerminalCopy, TerminalEof, TerminalInterrupt,
-    TerminalPaste, TerminalTab,
+    TERMINAL_SEARCH_CONTEXT, TerminalBackTab, TerminalCopy, TerminalCtrlD, TerminalEof,
+    TerminalInterrupt, TerminalPaste, TerminalTab, ToggleTerminalSearch,
 };
+use crate::theme::metrics::{FOCUS_RING_WIDTH, PANE_HEADER_HEIGHT, TOOLBAR_CONTROL_HEIGHT};
 use crate::theme::tokens::{RADIUS_MD, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
 use crate::ui::{
-    HAIRLINE, WorkspaceMain, column, icon, icon_button, icon_slot, mono, row, terminal_background,
-    terminal_text,
+    HAIRLINE, WorkspaceMain, column, disabled_icon_button, icon, icon_button, mono, row,
+    terminal_background_for, v_separator,
+    workspace_main::{PaneOverflowMenuState, management::SidebarView},
 };
 
 #[derive(Clone, Copy)]
@@ -43,13 +54,27 @@ struct CanvasLayout {
 
 type MouseCellKey = (usize, usize, Option<MouseButtonKind>);
 
+#[derive(Clone, Copy)]
+struct ScrollbarDrag {
+    grab_offset_y: f32,
+    track_top: f32,
+    track_height: f32,
+    thumb_height: f32,
+    history_size: usize,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct TerminalViewport {
     layout: Rc<Cell<Option<CanvasLayout>>>,
     reported: Rc<Cell<Option<(usize, TerminalSize)>>>,
-    scroll_remainder: Rc<Cell<f32>>,
+    scroll_accumulator: Rc<Cell<ScrollAccumulator>>,
     hovered_link: Rc<RefCell<Option<LinkSpan>>>,
+    hovered_content: Rc<Cell<bool>>,
     last_mouse_cell: Rc<Cell<Option<MouseCellKey>>>,
+    selecting: Rc<Cell<bool>>,
+    selection_copy_pending: Rc<Cell<bool>>,
+    scrollbar_drag: Rc<Cell<Option<ScrollbarDrag>>>,
+    pane_width: Rc<Cell<f32>>,
 }
 
 impl TerminalViewport {
@@ -67,19 +92,66 @@ impl TerminalViewport {
         })
     }
 
+    /// Clamps `position` inside the terminal grid for drag-selection and reports a non-zero
+    /// vertical scroll delta (`> 0` above top edge, `< 0` below bottom edge) when dragging
+    /// past the viewport boundary.
+    fn locate_clamped(&self, position: Point<Pixels>) -> Option<(CellPosition, i32)> {
+        let layout = self.layout.get()?;
+        let cols = usize::from(layout.size.cols);
+        let rows = usize::from(layout.size.rows);
+        if cols == 0 || rows == 0 {
+            return None;
+        }
+        let raw_col = f32::from(position.x - layout.origin.x) / f32::from(layout.width);
+        let raw_row = f32::from(position.y - layout.origin.y) / f32::from(layout.height);
+        let edge_scroll = if raw_row < 0.0 {
+            (-raw_row).ceil().clamp(1.0, 4.0) as i32
+        } else if raw_row >= rows as f32 {
+            -((raw_row - rows as f32 + 1.0).ceil().clamp(1.0, 4.0) as i32)
+        } else {
+            0
+        };
+        let col = if raw_col <= 0.0 {
+            0
+        } else {
+            (raw_col as usize).min(cols - 1)
+        };
+        let row = if raw_row <= 0.0 {
+            0
+        } else {
+            (raw_row as usize).min(rows - 1)
+        };
+        let right_half = if raw_col <= 0.0 {
+            false
+        } else if raw_col >= cols as f32 {
+            true
+        } else {
+            raw_col.fract() > 0.5
+        };
+        Some((
+            CellPosition {
+                row,
+                col,
+                right_half,
+            },
+            edge_scroll,
+        ))
+    }
+
     fn scroll(&self, delta: ScrollDelta) -> i32 {
-        match delta {
-            ScrollDelta::Lines(lines) => (lines.y * 3.0).round() as i32,
+        let mut acc = self.scroll_accumulator.get();
+        let lines = match delta {
+            ScrollDelta::Lines(lines) => acc.push_lines(lines.y * 3.0),
             ScrollDelta::Pixels(pixels) => {
                 let height = self
                     .layout
                     .get()
                     .map_or(18.0, |layout| f32::from(layout.height));
-                let lines = self.scroll_remainder.get() + f32::from(pixels.y) / height;
-                self.scroll_remainder.set(lines.fract());
-                lines.trunc() as i32
+                acc.push_pixels(f32::from(pixels.y), height)
             }
-        }
+        };
+        self.scroll_accumulator.set(acc);
+        lines
     }
 
     fn set_hovered_link(&self, link: Option<LinkSpan>) -> bool {
@@ -102,8 +174,23 @@ pub(super) struct TerminalPresentation<'a> {
     pub id: usize,
     pub state: &'a ConnectionState,
     pub frame: Option<&'a Arc<TerminalFrame>>,
+    pub title: Option<&'a str>,
     pub can_close_split: bool,
+    pub show_header: bool,
+    pub show_split_buttons: bool,
+    pub show_snippets_button: bool,
+    pub font_family: SharedString,
     pub font_size: Pixels,
+    pub line_height: f32,
+    pub ligatures: bool,
+    pub palette: TerminalPalette,
+    pub accent_color: Option<u32>,
+    pub focused: bool,
+    pub cursor_visible: bool,
+    pub copy_on_select: bool,
+    pub right_click_paste: bool,
+    pub bell_flash: bool,
+    pub scrollbar_active: bool,
     pub search: Option<TerminalSearchBar<'a>>,
 }
 
@@ -144,19 +231,51 @@ impl TerminalPane {
     ) -> impl IntoElement {
         let theme = cx.theme();
         let state = terminal.as_ref().map(|view| view.state);
-        let heading = match state {
-            Some(ConnectionState::Connected(info)) => {
-                format!("{} • SSH-2 • {}ms", info.endpoint, info.latency.as_millis())
+        let dynamic_title = terminal
+            .as_ref()
+            .and_then(|view| view.title)
+            .filter(|title| !title.is_empty());
+        let heading = match (dynamic_title, state) {
+            (Some(title), Some(ConnectionState::Connected(info))) => {
+                format!("{title} — {}", info.endpoint)
             }
-            _ => host.map_or_else(|| "No active session".into(), Host::endpoint),
+            (None, Some(ConnectionState::Connected(info))) => info.endpoint.clone(),
+            (Some(title), _) => title.to_owned(),
+            (None, _) => host.map_or_else(|| "No active session".into(), Host::endpoint),
         };
         let open = state.is_some_and(ConnectionState::is_open);
+        let connected = matches!(state, Some(ConnectionState::Connected(_)));
         let can_reconnect = state.is_some_and(|state| !state.is_open());
+        let canvas_bg: Hsla = terminal.as_ref().map_or_else(
+            || terminal_background_for(cx.theme().mode == gpui_kit::component::ThemeMode::Dark),
+            |view| rgb(view.palette.background).into(),
+        );
+        let accent_badge = terminal.as_ref().and_then(|view| view.accent_color);
+        let copy_on_select = terminal.as_ref().is_some_and(|view| view.copy_on_select);
+        let right_click_paste = terminal.as_ref().is_some_and(|view| view.right_click_paste);
+        let bell_flash = terminal.as_ref().is_some_and(|view| view.bell_flash);
+        let scrollbar_active = terminal.as_ref().is_some_and(|view| view.scrollbar_active);
         let waiting = state.filter(|state| !matches!(state, ConnectionState::Connected(_)));
         let mode = terminal
             .as_ref()
             .and_then(|view| view.frame)
             .map_or(TermMode::empty(), |frame| frame.mode);
+        let has_selection = terminal
+            .as_ref()
+            .and_then(|view| view.frame)
+            .is_some_and(|frame| frame.has_selection);
+        let history_size = terminal
+            .as_ref()
+            .and_then(|view| view.frame)
+            .map_or(0, |frame| frame.history_size);
+        let display_offset = terminal
+            .as_ref()
+            .and_then(|view| view.frame)
+            .map_or(0, |frame| frame.display_offset);
+        let screen_rows = terminal
+            .as_ref()
+            .and_then(|view| view.frame)
+            .map_or(0, |frame| usize::from(frame.size.rows));
         let mouse_reporting = mode.intersects(TermMode::MOUSE_MODE);
         let hovered_link = viewport.hovered_link.borrow().clone();
         let is_link_hovered = hovered_link.is_some();
@@ -177,15 +296,54 @@ impl TerminalPane {
         let up_right = viewport.clone();
         let drag = viewport.clone();
         let scroll = viewport.clone();
+        let hover_vp = viewport.clone();
         let mod_viewport = viewport.clone();
+        let scrollbar = terminal.as_ref().and_then(|view| {
+            Self::overlay_scrollbar(
+                view.id,
+                viewport,
+                screen_rows,
+                history_size,
+                display_offset,
+                scrollbar_active,
+                cx,
+            )
+        });
         let select_focus = focus.clone();
         let pane_focus = focus.clone();
         let keyboard_focus = focus.clone();
         let id = terminal.as_ref().map(|view| view.id);
         let can_close_split = terminal.as_ref().is_some_and(|view| view.can_close_split);
+        // Always show PaneHeader when multiple split panes exist so each pane retains its title & close button;
+        // honor the user's compact/minimal `show_header` toggle when only 1 pane is open.
+        let show_header = can_close_split || terminal.as_ref().is_none_or(|view| view.show_header);
+        let show_split_buttons = terminal.as_ref().is_none_or(|view| view.show_split_buttons);
+        let show_snippets_button = terminal
+            .as_ref()
+            .is_none_or(|view| view.show_snippets_button);
         let pane_key = id.unwrap_or(usize::MAX);
+        let header_layout = PaneHeaderLayout::for_width(viewport.pane_width.get());
+        let has_folded_actions = header_layout.has_overflow
+            && ((open && !header_layout.show_search_inline)
+                || (connected && show_snippets_button && !header_layout.show_snippets_inline)
+                || (show_split_buttons && !header_layout.show_splits_inline));
+        let pane_width_cell = viewport.pane_width.clone();
+        let workspace_weak = cx.entity().downgrade();
 
         column()
+            .on_children_prepainted(move |bounds, window, _| {
+                if let Some(first) = bounds.first() {
+                    let measured = f32::from(first.size.width);
+                    let prev = pane_width_cell.get();
+                    if measured > 0.0 && (measured - prev).abs() >= 2.0 {
+                        pane_width_cell.set(measured);
+                        let workspace_weak = workspace_weak.clone();
+                        window.on_next_frame(move |_, cx| {
+                            let _ = workspace_weak.update(cx, |_, cx| cx.notify());
+                        });
+                    }
+                }
+            })
             .id(("TerminalPane", pane_key))
             .when(terminal.is_some(), |pane| {
                 pane.key_context(TERMINAL_CONTEXT)
@@ -196,7 +354,10 @@ impl TerminalPane {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .bg(terminal_background(cx))
+            .bg(canvas_bg)
+            .when(bell_flash, |pane| {
+                pane.border(px(2.0)).border_color(theme.ring)
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |workspace, _, window, cx| {
@@ -205,6 +366,12 @@ impl TerminalPane {
                     } else {
                         pane_focus.focus(window, cx);
                     }
+                }),
+            )
+            .on_action(
+                cx.listener(move |workspace, _: &TerminalCtrlD, window, cx| {
+                    workspace.handle_terminal_ctrl_d(id, window, cx);
+                    cx.stop_propagation();
                 }),
             )
             .on_action(cx.listener(move |workspace, _: &TerminalEof, _, cx| {
@@ -239,12 +406,20 @@ impl TerminalPane {
                     if key.modifiers.platform || !keyboard_focus.is_focused(window) {
                         return;
                     }
-                    let text_input = event.prefer_character_input
-                        && key.key_char.is_some()
-                        && !matches!(
-                            key.key.as_str(),
-                            "tab" | "enter" | "escape" | "backspace" | "space"
-                        );
+                    // On Windows/Linux, AltGr produces Ctrl+Alt alongside a printable composed
+                    // character (`|`, `~`, `{`, `}`, `[`, `]`, `\`, `@`, `€`). Pass it through
+                    // verbatim even when `prefer_character_input` is false on a custom canvas.
+                    let alt_gr_composed = key.modifiers.control
+                        && key.modifiers.alt
+                        && !is_special_key_name(key.key.as_str())
+                        && key
+                            .key_char
+                            .as_deref()
+                            .is_some_and(is_printable_composed_text);
+                    let text_input = alt_gr_composed
+                        || (event.prefer_character_input
+                            && key.key_char.is_some()
+                            && !is_special_key_name(key.key.as_str()));
                     let stroke = KeyStroke {
                         key: key.key.clone(),
                         text: key
@@ -259,128 +434,291 @@ impl TerminalPane {
                     cx.stop_propagation();
                 }),
             )
-            .child(
-                row()
-                    .id(("TerminalPaneHeader", pane_key))
-                    .h(px(30.0))
-                    .w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .flex_shrink_0()
-                    .pl(SPACE_MD)
-                    .pr(SPACE_SM)
-                    .gap(SPACE_SM)
-                    .border_b(HAIRLINE)
-                    .border_color(theme.border)
-                    .bg(theme.group_box)
-                    .child(icon(IconName::Terminal, theme.primary))
-                    .child(
-                        mono(cx)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.secondary_foreground)
-                            .child(heading),
-                    )
-                    .child(
-                        icon_button(
-                            ("SplitHorizontal", pane_key),
-                            IconName::Columns2,
-                            theme.secondary_foreground,
-                            cx,
-                        )
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Split Pane Horizontally").build(window, cx)
+            .when(show_header, |pane| {
+                pane.child(
+                    row()
+                        .id(("TerminalPaneHeader", pane_key))
+                        .h(PANE_HEADER_HEIGHT)
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .flex_shrink_0()
+                        .pl(SPACE_MD)
+                        .pr(SPACE_SM)
+                        .gap(SPACE_XS)
+                        .border_b(HAIRLINE)
+                        .border_color(if bell_flash { theme.ring } else { theme.border })
+                        .bg(if bell_flash {
+                            theme.ring.opacity(0.12)
+                        } else {
+                            theme.group_box
                         })
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(SplitHorizontal), cx)
-                        }),
-                    )
-                    .child(
-                        icon_button(
-                            ("SplitVertical", pane_key),
-                            IconName::Rows2,
-                            theme.secondary_foreground,
-                            cx,
-                        )
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Split Pane Vertically").build(window, cx)
-                        })
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(SplitVertical), cx)
-                        }),
-                    )
-                    .when_else(
-                        open,
-                        |header| {
+                        .when_some(accent_badge, |header, hex| {
                             header.child(
-                                icon_button(
-                                    ("DisconnectSsh", pane_key),
-                                    IconName::Power,
-                                    theme.secondary_foreground,
-                                    cx,
-                                )
-                                .tooltip(|window, cx| {
-                                    Tooltip::new("Disconnect Pane").build(window, cx)
-                                })
-                                .on_click(cx.listener(
-                                    |workspace, _, window, cx| {
-                                        workspace.disconnect_active(window, cx)
-                                    },
-                                )),
+                                div()
+                                    .w(px(3.0))
+                                    .h(px(14.0))
+                                    .rounded_full()
+                                    .flex_shrink_0()
+                                    .bg(rgb(hex)),
                             )
-                        },
-                        |header| {
-                            if can_reconnect && let Some(pane_id) = id {
-                                header.child(
-                                    icon_button(
-                                        ("ReconnectPane", pane_key),
-                                        IconName::RefreshCw,
-                                        theme.primary,
-                                        cx,
-                                    )
-                                    .tooltip(|window, cx| {
-                                        Tooltip::new(if cfg!(target_os = "macos") {
-                                            "Reconnect Pane (Cmd+R)"
-                                        } else {
-                                            "Reconnect Pane (Ctrl+Shift+R)"
-                                        })
-                                        .build(window, cx)
-                                    })
-                                    .on_click(cx.listener(
-                                        move |workspace, _, window, cx| {
-                                            cx.stop_propagation();
-                                            workspace.reconnect_pane(pane_id, window, cx);
-                                        },
-                                    )),
-                                )
-                            } else {
-                                header.child(icon_slot(IconName::Power, theme.secondary_foreground))
-                            }
-                        },
-                    )
-                    .when(can_close_split, |header| {
-                        header.when_some(id, |header, pane_id| {
+                        })
+                        .child(icon(IconName::Terminal, theme.primary))
+                        .child(
+                            mono(cx)
+                                .flex_1()
+                                .min_w_0()
+                                .pl(SPACE_XS)
+                                .truncate()
+                                .text_color(theme.secondary_foreground)
+                                .child(heading),
+                        )
+                        .when(open && header_layout.show_search_inline, |header| {
                             header.child(
                                 icon_button(
-                                    ("CloseSplitPane", pane_key),
-                                    IconName::X,
+                                    ("TerminalHeaderSearch", pane_key),
+                                    IconName::Search,
                                     theme.secondary_foreground,
                                     cx,
                                 )
                                 .tooltip(|window, cx| {
-                                    Tooltip::new("Close Split Pane").build(window, cx)
+                                    Tooltip::new(if cfg!(target_os = "macos") {
+                                        "Search Scrollback (Cmd+F)"
+                                    } else {
+                                        "Search Scrollback (Ctrl+Shift+F)"
+                                    })
+                                    .build(window, cx)
                                 })
                                 .on_click(cx.listener(
                                     move |workspace, _, window, cx| {
                                         cx.stop_propagation();
-                                        workspace.close_pane(pane_id, window, cx);
+                                        if let Some(pane_id) = id {
+                                            workspace.focus_pane(pane_id, window, cx);
+                                        }
+                                        window.dispatch_action(Box::new(ToggleTerminalSearch), cx);
                                     },
                                 )),
                             )
                         })
-                    }),
-            )
+                        .when(
+                            connected && show_snippets_button && header_layout.show_snippets_inline,
+                            |header| {
+                                header.child(
+                                    icon_button(
+                                        ("TerminalHeaderSnippets", pane_key),
+                                        IconName::CodeXml,
+                                        theme.secondary_foreground,
+                                        cx,
+                                    )
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new("Snippets — run or insert saved commands")
+                                            .build(window, cx)
+                                    })
+                                    .on_click(cx.listener(
+                                        |workspace, _, window, cx| {
+                                            cx.stop_propagation();
+                                            workspace.open_sidebar_view(
+                                                SidebarView::Snippets,
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                                )
+                            },
+                        )
+                        .when(
+                            open && show_split_buttons
+                                && header_layout.show_splits_inline
+                                && (header_layout.show_search_inline
+                                    || header_layout.show_snippets_inline),
+                            |header| header.child(v_separator(cx)),
+                        )
+                        .when(
+                            show_split_buttons && header_layout.show_splits_inline,
+                            |header| {
+                                header
+                                    .child(if connected {
+                                        icon_button(
+                                            ("SplitHorizontal", pane_key),
+                                            IconName::Columns2,
+                                            theme.secondary_foreground,
+                                            cx,
+                                        )
+                                        .tooltip(|window, cx| {
+                                            Tooltip::new("Split Pane Horizontally")
+                                                .build(window, cx)
+                                        })
+                                        .on_click(
+                                            cx.listener(move |workspace, _, window, cx| {
+                                                cx.stop_propagation();
+                                                if let Some(pane_id) = id {
+                                                    workspace.focus_pane(pane_id, window, cx);
+                                                }
+                                                window
+                                                    .dispatch_action(Box::new(SplitHorizontal), cx);
+                                            }),
+                                        )
+                                    } else {
+                                        disabled_icon_button(
+                                            ("SplitHorizontal", pane_key),
+                                            IconName::Columns2,
+                                            cx,
+                                        )
+                                        .tooltip(
+                                            |window, cx| {
+                                                Tooltip::new("Connect to a host to split pane")
+                                                    .build(window, cx)
+                                            },
+                                        )
+                                    })
+                                    .child(if connected {
+                                        icon_button(
+                                            ("SplitVertical", pane_key),
+                                            IconName::Rows2,
+                                            theme.secondary_foreground,
+                                            cx,
+                                        )
+                                        .tooltip(|window, cx| {
+                                            Tooltip::new("Split Pane Vertically").build(window, cx)
+                                        })
+                                        .on_click(
+                                            cx.listener(move |workspace, _, window, cx| {
+                                                cx.stop_propagation();
+                                                if let Some(pane_id) = id {
+                                                    workspace.focus_pane(pane_id, window, cx);
+                                                }
+                                                window.dispatch_action(Box::new(SplitVertical), cx);
+                                            }),
+                                        )
+                                    } else {
+                                        disabled_icon_button(
+                                            ("SplitVertical", pane_key),
+                                            IconName::Rows2,
+                                            cx,
+                                        )
+                                        .tooltip(
+                                            |window, cx| {
+                                                Tooltip::new("Connect to a host to split pane")
+                                                    .build(window, cx)
+                                            },
+                                        )
+                                    })
+                            },
+                        )
+                        .when(has_folded_actions, |header| {
+                            header.child(
+                                icon_button(
+                                    ("TerminalHeaderOverflow", pane_key),
+                                    IconName::Ellipsis,
+                                    theme.secondary_foreground,
+                                    cx,
+                                )
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("More Pane Actions").build(window, cx)
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(
+                                    move |workspace, event: &ClickEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        workspace.open_pane_overflow_menu(
+                                            PaneOverflowMenuState {
+                                                pane_id: id,
+                                                position: event.position(),
+                                                open,
+                                                connected,
+                                                show_search: open
+                                                    && !header_layout.show_search_inline,
+                                                show_snippets: connected
+                                                    && show_snippets_button
+                                                    && !header_layout.show_snippets_inline,
+                                                show_splits: show_split_buttons
+                                                    && !header_layout.show_splits_inline,
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            )
+                        })
+                        .when_else(
+                            open,
+                            |header| {
+                                header.child(
+                                    icon_button(
+                                        ("DisconnectSsh", pane_key),
+                                        IconName::Power,
+                                        theme.secondary_foreground,
+                                        cx,
+                                    )
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new("Disconnect Pane").build(window, cx)
+                                    })
+                                    .on_click(cx.listener(
+                                        move |workspace, _, window, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(pane_id) = id {
+                                                workspace.disconnect_pane(pane_id, window, cx);
+                                            } else {
+                                                workspace.disconnect_active(window, cx);
+                                            }
+                                        },
+                                    )),
+                                )
+                            },
+                            |header| {
+                                if can_reconnect && let Some(pane_id) = id {
+                                    header.child(
+                                        icon_button(
+                                            ("ReconnectPane", pane_key),
+                                            IconName::RefreshCw,
+                                            theme.primary,
+                                            cx,
+                                        )
+                                        .tooltip(|window, cx| {
+                                            Tooltip::new(if cfg!(target_os = "macos") {
+                                                "Reconnect Pane (Cmd+R)"
+                                            } else {
+                                                "Reconnect Pane (Ctrl+Shift+R)"
+                                            })
+                                            .build(window, cx)
+                                        })
+                                        .on_click(
+                                            cx.listener(move |workspace, _, window, cx| {
+                                                cx.stop_propagation();
+                                                workspace.reconnect_pane(pane_id, window, cx);
+                                            }),
+                                        ),
+                                    )
+                                } else {
+                                    header
+                                }
+                            },
+                        )
+                        .when(can_close_split, |header| {
+                            header.when_some(id, |header, pane_id| {
+                                header.child(
+                                    icon_button(
+                                        ("CloseSplitPane", pane_key),
+                                        IconName::X,
+                                        theme.secondary_foreground,
+                                        cx,
+                                    )
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new("Close Split Pane").build(window, cx)
+                                    })
+                                    .on_click(cx.listener(
+                                        move |workspace, _, window, cx| {
+                                            cx.stop_propagation();
+                                            workspace.close_pane(pane_id, window, cx);
+                                        },
+                                    )),
+                                )
+                            })
+                        }),
+                )
+            })
             .child(
                 column()
                     .id(("TerminalContent", pane_key))
@@ -392,6 +730,11 @@ impl TerminalPane {
                     .px(SPACE_LG)
                     .py(SPACE_MD)
                     .when(is_link_hovered, |el| el.cursor_pointer())
+                    .on_hover(cx.listener(move |_, hovered: &bool, _, cx| {
+                        if hover_vp.hovered_content.replace(*hovered) != *hovered {
+                            cx.notify();
+                        }
+                    }))
                     .on_modifiers_changed(cx.listener(
                         move |_, event: &ModifiersChangedEvent, _, cx| {
                             if !link_modifier_held(event.modifiers)
@@ -436,12 +779,26 @@ impl TerminalPane {
                                         cx,
                                     );
                                 } else {
+                                    let sel_mode = match event.click_count {
+                                        0 | 1 => SelectionMode::Simple,
+                                        2 => SelectionMode::Semantic,
+                                        _ => SelectionMode::Lines,
+                                    };
+                                    down.selecting.set(true);
+                                    down.selection_copy_pending.set(event.click_count >= 2);
                                     workspace.terminal_input_for(
                                         id,
-                                        TerminalCommand::SelectStart(point),
+                                        TerminalCommand::SelectStart {
+                                            pos: point,
+                                            mode: sel_mode,
+                                        },
                                         cx,
                                     );
                                 }
+                            } else {
+                                down.selecting.set(false);
+                                down.selection_copy_pending.set(false);
+                                workspace.terminal_input_for(id, TerminalCommand::SelectClear, cx);
                             }
                         }),
                     )
@@ -451,20 +808,23 @@ impl TerminalPane {
                             if let Some(id) = id {
                                 workspace.focus_pane(id, window, cx);
                             }
-                            if mouse_reporting
-                                && !event.modifiers.shift
-                                && let Some(point) = down_mid.locate(event.position)
+                            if mouse_reporting && !event.modifiers.shift {
+                                if let Some(point) = down_mid.locate(event.position) {
+                                    workspace.terminal_input_for(
+                                        id,
+                                        TerminalCommand::Mouse(TerminalMouseEvent {
+                                            kind: MouseEventKind::Press(MouseButtonKind::Middle),
+                                            row: point.row,
+                                            col: point.col,
+                                            modifiers: mouse_modifiers(event.modifiers),
+                                        }),
+                                        cx,
+                                    );
+                                }
+                            } else if let Some(text) =
+                                cx.read_from_clipboard().and_then(|item| item.text())
                             {
-                                workspace.terminal_input_for(
-                                    id,
-                                    TerminalCommand::Mouse(TerminalMouseEvent {
-                                        kind: MouseEventKind::Press(MouseButtonKind::Middle),
-                                        row: point.row,
-                                        col: point.col,
-                                        modifiers: mouse_modifiers(event.modifiers),
-                                    }),
-                                    cx,
-                                );
+                                workspace.terminal_input_for(id, TerminalCommand::Paste(text), cx);
                             }
                         }),
                     )
@@ -474,20 +834,42 @@ impl TerminalPane {
                             if let Some(id) = id {
                                 workspace.focus_pane(id, window, cx);
                             }
-                            if mouse_reporting
-                                && !event.modifiers.shift
-                                && let Some(point) = down_right.locate(event.position)
-                            {
-                                workspace.terminal_input_for(
-                                    id,
-                                    TerminalCommand::Mouse(TerminalMouseEvent {
-                                        kind: MouseEventKind::Press(MouseButtonKind::Right),
-                                        row: point.row,
-                                        col: point.col,
-                                        modifiers: mouse_modifiers(event.modifiers),
-                                    }),
+                            if mouse_reporting && !event.modifiers.shift {
+                                if let Some(point) = down_right.locate(event.position) {
+                                    workspace.terminal_input_for(
+                                        id,
+                                        TerminalCommand::Mouse(TerminalMouseEvent {
+                                            kind: MouseEventKind::Press(MouseButtonKind::Right),
+                                            row: point.row,
+                                            col: point.col,
+                                            modifiers: mouse_modifiers(event.modifiers),
+                                        }),
+                                        cx,
+                                    );
+                                }
+                            } else if right_click_paste {
+                                if let Some(text) =
+                                    cx.read_from_clipboard().and_then(|item| item.text())
+                                {
+                                    workspace.terminal_input_for(
+                                        id,
+                                        TerminalCommand::Paste(text),
+                                        cx,
+                                    );
+                                }
+                            } else if let Some(pane_id) = id {
+                                workspace.open_terminal_context_menu(
+                                    crate::ui::workspace_main::TerminalContextMenuState {
+                                        pane_id,
+                                        position: event.position,
+                                        has_selection,
+                                        connected,
+                                        can_clear_scrollback: history_size > 0 || connected,
+                                    },
+                                    window,
                                     cx,
                                 );
+                                cx.stop_propagation();
                             }
                         }),
                     )
@@ -495,8 +877,15 @@ impl TerminalPane {
                         MouseButton::Left,
                         cx.listener(move |workspace, event: &MouseUpEvent, _, cx| {
                             up_left.last_mouse_cell.set(None);
+                            workspace.stop_drag_autoscroll();
+                            if up_left.scrollbar_drag.take().is_some() {
+                                cx.notify();
+                                return;
+                            }
+                            let was_selecting = up_left.selecting.replace(false);
                             if mouse_reporting
                                 && !event.modifiers.shift
+                                && !was_selecting
                                 && let Some(point) = up_left.locate(event.position)
                             {
                                 workspace.terminal_input_for(
@@ -509,6 +898,10 @@ impl TerminalPane {
                                     }),
                                     cx,
                                 );
+                            } else if up_left.selection_copy_pending.replace(false)
+                                && copy_on_select
+                            {
+                                workspace.terminal_input_for(id, TerminalCommand::Copy, cx);
                             }
                         }),
                     )
@@ -556,6 +949,28 @@ impl TerminalPane {
                     )
                     .on_mouse_move(
                         cx.listener(move |workspace, event: &MouseMoveEvent, _, cx| {
+                            if let Some(sb) = drag.scrollbar_drag.get() {
+                                if event.pressed_button == Some(MouseButton::Left) {
+                                    let thumb_top = f32::from(event.position.y)
+                                        - sb.track_top
+                                        - sb.grab_offset_y;
+                                    let offset = scrollbar_offset_for_thumb_top(
+                                        thumb_top,
+                                        sb.track_height,
+                                        sb.thumb_height,
+                                        sb.history_size,
+                                    );
+                                    workspace.terminal_input_for(
+                                        id,
+                                        TerminalCommand::ScrollTo(offset),
+                                        cx,
+                                    );
+                                } else {
+                                    drag.scrollbar_drag.set(None);
+                                    cx.notify();
+                                }
+                                return;
+                            }
                             let point = drag.locate(event.position);
                             let next_link = if link_modifier_held(event.modifiers) {
                                 point.and_then(|pt| {
@@ -569,6 +984,43 @@ impl TerminalPane {
                             };
                             if drag.set_hovered_link(next_link) {
                                 cx.notify();
+                            }
+                            if drag.selecting.get()
+                                && event.dragging()
+                                && event.pressed_button == Some(MouseButton::Left)
+                            {
+                                if let Some((clamped, edge_scroll)) =
+                                    drag.locate_clamped(event.position)
+                                {
+                                    drag.selection_copy_pending.set(true);
+                                    if edge_scroll != 0 {
+                                        workspace.terminal_input_for(
+                                            id,
+                                            TerminalCommand::Scroll(edge_scroll),
+                                            cx,
+                                        );
+                                        workspace.start_drag_autoscroll(
+                                            id,
+                                            edge_scroll,
+                                            clamped,
+                                            cx,
+                                        );
+                                    } else {
+                                        workspace.stop_drag_autoscroll();
+                                    }
+                                    workspace.terminal_input_for(
+                                        id,
+                                        TerminalCommand::SelectUpdate(clamped),
+                                        cx,
+                                    );
+                                }
+                                return;
+                            }
+                            if drag.selecting.get()
+                                && event.pressed_button != Some(MouseButton::Left)
+                            {
+                                drag.selecting.set(false);
+                                workspace.stop_drag_autoscroll();
                             }
                             let Some(point) = point else {
                                 return;
@@ -603,14 +1055,6 @@ impl TerminalPane {
                                         );
                                     }
                                 }
-                            } else if event.dragging()
-                                && event.pressed_button == Some(MouseButton::Left)
-                            {
-                                workspace.terminal_input_for(
-                                    id,
-                                    TerminalCommand::SelectUpdate(point),
-                                    cx,
-                                );
                             }
                         }),
                     )
@@ -630,6 +1074,9 @@ impl TerminalPane {
                                 },
                                 cx,
                             ) {
+                                if let Some(pane_id) = id {
+                                    workspace.flash_scrollbar(pane_id, cx);
+                                }
                                 cx.stop_propagation();
                             }
                         }
@@ -644,8 +1091,92 @@ impl TerminalPane {
                             }),
                     )
                     .children(canvas)
+                    .children(scrollbar)
                     .children(search_bar),
             )
+    }
+
+    fn overlay_scrollbar(
+        pane_id: usize,
+        viewport: &TerminalViewport,
+        screen_rows: usize,
+        history_size: usize,
+        display_offset: usize,
+        scrollbar_active: bool,
+        cx: &Context<WorkspaceMain>,
+    ) -> Option<Stateful<Div>> {
+        let layout = viewport.layout.get()?;
+        let track_top = f32::from(layout.origin.y);
+        let track_height = f32::from(layout.height) * f32::from(layout.size.rows);
+        let geom = scrollbar_geometry(track_height, screen_rows, history_size, display_offset)?;
+        let dragging = viewport.scrollbar_drag.get().is_some();
+        let visible =
+            dragging || scrollbar_active || viewport.hovered_content.get() || display_offset > 0;
+        let theme = cx.theme();
+        let thumb_color = if dragging {
+            theme.secondary_foreground.opacity(0.9)
+        } else if visible {
+            theme.muted_foreground.opacity(0.6)
+        } else {
+            theme.muted_foreground.opacity(0.0)
+        };
+        let drag_vp = viewport.clone();
+        Some(
+            div()
+                .id(("TerminalScrollbar", pane_id))
+                .absolute()
+                .top(SPACE_MD)
+                .right(px(2.0))
+                .w(px(10.0))
+                .h(px(track_height))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        workspace.focus_pane(pane_id, window, cx);
+                        let local_y = f32::from(event.position.y) - track_top;
+                        let hit_thumb = local_y >= geom.thumb_top
+                            && local_y <= geom.thumb_top + geom.thumb_height;
+                        let grab_offset_y = if hit_thumb {
+                            local_y - geom.thumb_top
+                        } else {
+                            let target_top = (local_y - geom.thumb_height / 2.0)
+                                .clamp(0.0, (track_height - geom.thumb_height).max(0.0));
+                            let offset = scrollbar_offset_for_thumb_top(
+                                target_top,
+                                track_height,
+                                geom.thumb_height,
+                                history_size,
+                            );
+                            workspace.terminal_input_for(
+                                Some(pane_id),
+                                TerminalCommand::ScrollTo(offset),
+                                cx,
+                            );
+                            geom.thumb_height / 2.0
+                        };
+                        drag_vp.scrollbar_drag.set(Some(ScrollbarDrag {
+                            grab_offset_y,
+                            track_top,
+                            track_height,
+                            thumb_height: geom.thumb_height,
+                            history_size,
+                        }));
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(2.0))
+                        .top(px(geom.thumb_top))
+                        .w(px(6.0))
+                        .h(px(geom.thumb_height))
+                        .rounded_full()
+                        .bg(thumb_color),
+                ),
+        )
     }
 
     fn search_bar(search: &TerminalSearchBar<'_>, cx: &Context<WorkspaceMain>) -> Stateful<Div> {
@@ -715,8 +1246,10 @@ impl TerminalPane {
             .child(
                 row()
                     .id("TerminalSearchCase")
-                    .h(px(24.0))
+                    .h(TOOLBAR_CONTROL_HEIGHT)
+                    .min_w(TOOLBAR_CONTROL_HEIGHT)
                     .px(SPACE_XS)
+                    .flex_shrink_0()
                     .justify_center()
                     .rounded(RADIUS_SM)
                     .cursor_pointer()
@@ -733,6 +1266,10 @@ impl TerminalPane {
                                 .text_color(theme.secondary_foreground)
                         },
                     )
+                    .focus_visible({
+                        let focus = theme.ring;
+                        move |s| s.border(FOCUS_RING_WIDTH).border_color(focus)
+                    })
                     .tooltip(|window, cx| Tooltip::new("Match Case").build(window, cx))
                     .child("Aa")
                     .on_click(cx.listener(|workspace, _, _, cx| {
@@ -788,15 +1325,25 @@ impl TerminalPane {
         let id = terminal.id;
         let frame = terminal.frame.cloned();
         let weak = cx.entity().downgrade();
-        let font = font(cx.theme().mono_font_family.clone());
+        let font = terminal_font(terminal.font_family.clone(), terminal.ligatures);
         let font_size = terminal.font_size;
+        let line_height_mult = terminal.line_height;
+        let palette = terminal.palette;
+        let focused = terminal.focused;
+        let cursor_visible = terminal.cursor_visible;
+        let selection_base: Hsla = rgb(palette.selection).into();
         let colors = CanvasColors {
-            background: terminal_background(cx),
-            foreground: terminal_text(),
-            accent: cx.theme().primary,
-            selection: cx.theme().primary.opacity(0.35),
+            background: rgb(palette.background).into(),
+            foreground: rgb(palette.foreground).into(),
+            cursor: rgb(palette.cursor).into(),
+            background_rgb: Rgb8::from_hex(palette.background),
+            foreground_rgb: Rgb8::from_hex(palette.foreground),
+            cursor_rgb: Rgb8::from_hex(palette.cursor),
+            accent: rgb(palette.cursor).into(),
+            selection: selection_base.opacity(0.35),
             match_inactive: cx.theme().warning.opacity(0.28),
             match_active: cx.theme().warning.opacity(0.70),
+            palette,
         };
         canvas(
             {
@@ -807,11 +1354,11 @@ impl TerminalPane {
                     let width = text
                         .advance(font_id, font_size, 'M')
                         .map_or(font_size, |advance| advance.width)
+                        .round()
                         .max(HAIRLINE);
-                    let height = (text.ascent(font_id, font_size)
-                        + text.descent(font_id, font_size))
-                    .ceil()
-                    .max((font_size * 1.25).ceil());
+                    let natural =
+                        (text.ascent(font_id, font_size) + text.descent(font_id, font_size)).ceil();
+                    let height = (font_size * line_height_mult).ceil().max(natural);
                     let size = TerminalSize::measured(
                         bounds.size.width.into(),
                         bounds.size.height.into(),
@@ -819,7 +1366,7 @@ impl TerminalPane {
                         height.into(),
                     );
                     let layout = CanvasLayout {
-                        origin: bounds.origin,
+                        origin: point(bounds.origin.x.round(), bounds.origin.y.round()),
                         width,
                         height,
                         size,
@@ -843,6 +1390,8 @@ impl TerminalPane {
                         &font,
                         font_size,
                         colors,
+                        focused,
+                        cursor_visible,
                         hovered_link.as_ref(),
                         window,
                         cx,
@@ -856,93 +1405,137 @@ impl TerminalPane {
     }
 }
 
+fn terminal_font(family: SharedString, ligatures: bool) -> Font {
+    let mut base = font(family);
+    base.features = if ligatures {
+        FontFeatures::default()
+    } else {
+        FontFeatures::disable_ligatures()
+    };
+    let fallbacks: Vec<String> = {
+        #[cfg(target_os = "windows")]
+        {
+            vec![
+                "JetBrains Mono".into(),
+                "Cascadia Mono".into(),
+                "Segoe UI Emoji".into(),
+                "Segoe UI Symbol".into(),
+                "Yu Gothic UI".into(),
+                "Microsoft YaHei UI".into(),
+            ]
+        }
+        #[cfg(target_os = "macos")]
+        {
+            vec![
+                "JetBrains Mono".into(),
+                "Menlo".into(),
+                "Apple Color Emoji".into(),
+                "Apple Symbols".into(),
+                "PingFang SC".into(),
+                "Hiragino Sans".into(),
+            ]
+        }
+        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+        {
+            vec![
+                "JetBrains Mono".into(),
+                "DejaVu Sans Mono".into(),
+                "Noto Color Emoji".into(),
+                "Noto Sans Symbols 2".into(),
+                "Noto Sans CJK SC".into(),
+            ]
+        }
+    };
+    base.fallbacks = Some(FontFallbacks::from_fonts(fallbacks));
+    base
+}
+
 #[derive(Clone, Copy)]
 struct CanvasColors {
     background: Hsla,
     foreground: Hsla,
+    cursor: Hsla,
+    background_rgb: Rgb8,
+    foreground_rgb: Rgb8,
+    cursor_rgb: Rgb8,
     accent: Hsla,
     selection: Hsla,
     match_inactive: Hsla,
     match_active: Hsla,
+    palette: TerminalPalette,
 }
 
 impl CanvasColors {
-    fn get(self, frame: &TerminalFrame, color: Color) -> Hsla {
+    fn resolve_rgb(self, frame: &TerminalFrame, color: Color) -> Rgb8 {
         let index = match color {
-            Color::Spec(rgb) => return from_rgb(rgb),
+            Color::Spec(Rgb { r, g, b }) => return Rgb8::new(r, g, b),
             Color::Indexed(index) => usize::from(index),
             Color::Named(color) => color as usize,
         };
-        if let Some(value) = frame.colors[index] {
-            return from_rgb(value);
+        if let Some(Rgb { r, g, b }) = frame.colors[index] {
+            return Rgb8::new(r, g, b);
         }
         match color {
-            Color::Named(NamedColor::Foreground | NamedColor::BrightForeground) => self.foreground,
-            Color::Named(NamedColor::DimForeground) => self.foreground.opacity(0.68),
-            Color::Named(NamedColor::Background) => self.background,
-            Color::Named(NamedColor::Cursor) => self.accent,
-            _ if index >= NamedColor::DimBlack as usize => {
-                indexed_color(index - NamedColor::DimBlack as usize).opacity(0.68)
+            Color::Named(NamedColor::Foreground | NamedColor::BrightForeground) => {
+                self.foreground_rgb
             }
-            _ => indexed_color(index),
+            Color::Named(NamedColor::DimForeground) => {
+                dim_rgb(self.foreground_rgb, self.background_rgb)
+            }
+            Color::Named(NamedColor::Background) => self.background_rgb,
+            Color::Named(NamedColor::Cursor) => self.cursor_rgb,
+            _ if index >= NamedColor::DimBlack as usize => dim_rgb(
+                self.palette
+                    .resolve_indexed_rgb(index - NamedColor::DimBlack as usize),
+                self.background_rgb,
+            ),
+            _ => self.palette.resolve_indexed_rgb(index),
+        }
+    }
+
+    fn get(self, frame: &TerminalFrame, color: Color) -> Hsla {
+        match color {
+            Color::Named(NamedColor::Foreground | NamedColor::BrightForeground)
+                if frame.colors[NamedColor::Foreground as usize].is_none() =>
+            {
+                self.foreground
+            }
+            Color::Named(NamedColor::Background)
+                if frame.colors[NamedColor::Background as usize].is_none() =>
+            {
+                self.background
+            }
+            Color::Named(NamedColor::Cursor)
+                if frame.colors[NamedColor::Cursor as usize].is_none() =>
+            {
+                self.cursor
+            }
+            _ => hsla_from_rgb8(self.resolve_rgb(frame, color)),
         }
     }
 
     fn cell(self, frame: &TerminalFrame, cell: &TerminalCell) -> (Hsla, Hsla) {
-        let mut fg = self.get(frame, cell.foreground);
-        let mut bg = self.get(frame, cell.background);
-        if cell.flags.contains(Flags::INVERSE) {
-            std::mem::swap(&mut fg, &mut bg);
-        }
-        if cell.flags.contains(Flags::DIM) {
-            fg = fg.opacity(0.68);
-        }
-        if cell.flags.contains(Flags::HIDDEN) {
-            fg = bg;
-        }
-        (fg, bg)
+        let raw_fg = self.resolve_rgb(frame, cell.foreground);
+        let raw_bg = self.resolve_rgb(frame, cell.background);
+        let (fg, bg) = resolve_cell_colors(
+            raw_fg,
+            raw_bg,
+            cell.flags.contains(Flags::INVERSE),
+            cell.flags.contains(Flags::DIM),
+            cell.flags.contains(Flags::HIDDEN),
+        );
+        (hsla_from_rgb8(fg), hsla_from_rgb8(bg))
     }
 }
 
-fn from_rgb(value: Rgb) -> Hsla {
-    let Rgb { r, g, b } = value;
-    rgb((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)).into()
-}
-
-fn indexed_color(index: usize) -> Hsla {
-    // The xterm 16-color defaults, followed by its 6×6×6 cube and grayscale ramp.
-    const BASIC: [u32; 16] = [
-        0x000000, 0xcd0000, 0x00cd00, 0xcdcd00, 0x0000ee, 0xcd00cd, 0x00cdcd, 0xe5e5e5, 0x7f7f7f,
-        0xff0000, 0x00ff00, 0xffff00, 0x5c5cff, 0xff00ff, 0x00ffff, 0xffffff,
-    ];
-    if let Some(value) = BASIC.get(index) {
-        return rgb(*value).into();
-    }
-    if index < 232 {
-        let cube = index - 16;
-        let step = |component: usize| {
-            if component == 0 {
-                0
-            } else {
-                (55 + component * 40) as u8
-            }
-        };
-        return from_rgb(Rgb {
-            r: step(cube / 36),
-            g: step(cube / 6 % 6),
-            b: step(cube % 6),
-        });
-    }
-    let gray = (8 + (index.min(255) - 232) * 10) as u8;
-    from_rgb(Rgb {
-        r: gray,
-        g: gray,
-        b: gray,
-    })
+fn hsla_from_rgb8(value: Rgb8) -> Hsla {
+    rgb(value.to_hex()).into()
 }
 
 struct TextBatch {
     start: usize,
+    cols: usize,
+    ascii_monospaced: bool,
     text: String,
     color: Hsla,
     flags: Flags,
@@ -965,14 +1558,18 @@ impl TextBatch {
         if self.flags.contains(Flags::ITALIC) {
             font.style = FontStyle::Italic;
         }
-        let underline = self
-            .flags
-            .intersects(Flags::ALL_UNDERLINES)
-            .then_some(UnderlineStyle {
-                thickness: HAIRLINE,
-                color: None,
-                wavy: self.flags.contains(Flags::UNDERCURL),
-            });
+        // Handle single underline and wavy undercurl via GPUI's native text decoration,
+        // and draw double/dotted/dashed underlines as crisp pixel-snapped quads below.
+        let custom_underline = self.flags.intersects(
+            Flags::DOUBLE_UNDERLINE | Flags::DOTTED_UNDERLINE | Flags::DASHED_UNDERLINE,
+        );
+        let underline = (!custom_underline
+            && self.flags.intersects(Flags::UNDERLINE | Flags::UNDERCURL))
+        .then_some(UnderlineStyle {
+            thickness: HAIRLINE,
+            color: None,
+            wavy: self.flags.contains(Flags::UNDERCURL),
+        });
         let strike = self
             .flags
             .contains(Flags::STRIKEOUT)
@@ -988,17 +1585,90 @@ impl TextBatch {
             strikethrough: strike,
             background_color: None,
         };
-        let line = window
-            .text_system()
-            .shape_line(self.text.into(), font_size, &[run], None);
-        let _ = line.paint(
-            cell_origin(layout, row, self.start),
-            layout.height,
-            TextAlign::Left,
-            None,
-            window,
-            cx,
-        );
+        let force_width = self.ascii_monospaced.then_some(layout.width);
+        let line =
+            window
+                .text_system()
+                .shape_line(self.text.into(), font_size, &[run], force_width);
+        let origin = cell_origin(layout, row, self.start);
+        let span_width = layout.width * self.cols as f32;
+        if self.ascii_monospaced {
+            let _ = line.paint(origin, layout.height, TextAlign::Left, None, window, cx);
+        } else {
+            let clip = Bounds::new(origin, size(span_width, layout.height));
+            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                let _ = line.paint(origin, layout.height, TextAlign::Left, None, window, cx);
+            });
+        }
+        if custom_underline {
+            paint_custom_underline(
+                origin,
+                span_width,
+                layout.height,
+                self.flags,
+                self.color,
+                window,
+            );
+        }
+    }
+}
+
+fn paint_custom_underline(
+    origin: Point<Pixels>,
+    span_width: Pixels,
+    cell_height: Pixels,
+    flags: Flags,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let bottom = (f32::from(cell_height) - 1.0).max(0.0);
+    if flags.contains(Flags::DOUBLE_UNDERLINE) {
+        let upper = (bottom - 2.0).max(0.0);
+        for y in [upper, bottom] {
+            let bounds = Bounds::new(origin + point(px(0.0), px(y)), size(span_width, HAIRLINE));
+            window.paint_quad(fill(bounds, color));
+        }
+    } else if flags.contains(Flags::DOTTED_UNDERLINE) {
+        let total = f32::from(span_width).round().max(1.0);
+        let mut x = 0.0;
+        while x < total {
+            let w = (total - x).min(1.0);
+            let bounds = Bounds::new(origin + point(px(x), px(bottom)), size(px(w), HAIRLINE));
+            window.paint_quad(fill(bounds, color));
+            x += 2.0;
+        }
+    } else if flags.contains(Flags::DASHED_UNDERLINE) {
+        let total = f32::from(span_width).round().max(1.0);
+        let mut x = 0.0;
+        while x < total {
+            let w = (total - x).min(3.0);
+            let bounds = Bounds::new(origin + point(px(x), px(bottom)), size(px(w), HAIRLINE));
+            window.paint_quad(fill(bounds, color));
+            x += 5.0;
+        }
+    }
+}
+
+fn paint_geometric_decorations(
+    origin: Point<Pixels>,
+    span_width: Pixels,
+    cell_height: Pixels,
+    flags: Flags,
+    color: Hsla,
+    window: &mut Window,
+) {
+    if flags.intersects(Flags::DOUBLE_UNDERLINE | Flags::DOTTED_UNDERLINE | Flags::DASHED_UNDERLINE)
+    {
+        paint_custom_underline(origin, span_width, cell_height, flags, color, window);
+    } else if flags.intersects(Flags::UNDERLINE | Flags::UNDERCURL) {
+        let y = (f32::from(cell_height) - 1.0).max(0.0);
+        let bounds = Bounds::new(origin + point(px(0.0), px(y)), size(span_width, HAIRLINE));
+        window.paint_quad(fill(bounds, color));
+    }
+    if flags.contains(Flags::STRIKEOUT) {
+        let y = (f32::from(cell_height) / 2.0).floor();
+        let bounds = Bounds::new(origin + point(px(0.0), px(y)), size(span_width, HAIRLINE));
+        window.paint_quad(fill(bounds, color));
     }
 }
 
@@ -1013,29 +1683,57 @@ fn paint_frame(
     font: &Font,
     font_size: Pixels,
     colors: CanvasColors,
+    focused: bool,
+    cursor_visible: bool,
     hovered_link: Option<&LinkSpan>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let caret = frame.cursor.as_ref();
+    // Unfocused panes always render a crisp 1px hollow outline box (non-blinking);
+    // focused panes honor DECSCUSR / AppSettings cursor shape and cursor blink state.
+    let active_cursor = frame
+        .cursor
+        .as_ref()
+        .filter(|_| !focused || cursor_visible)
+        .map(|cursor| {
+            let shape = if focused {
+                cursor.shape
+            } else {
+                CursorShape::HollowBlock
+            };
+            (cursor.row, cursor.col, shape)
+        });
     let cursor_color = colors.get(frame, Color::Named(NamedColor::Cursor));
     let cols = usize::from(layout.size.cols);
     let rows = usize::from(layout.size.rows);
+    let mut cursor_span_cols = 1usize;
+
     for line in frame.cells.chunk_by(|a, b| a.row == b.row).take(rows) {
         let row = line[0].row;
         let line = &line[..line.len().min(cols)];
-        let block = caret
-            .filter(|cursor| cursor.row == row && cursor.shape == CursorShape::Block)
-            .map(|cursor| cursor.col);
+        if let Some((_, ccol, _)) = active_cursor.filter(|(crow, _, _)| *crow == row)
+            && let Some(cell) = line.iter().find(|cell| cell.col == ccol)
+        {
+            cursor_span_cols =
+                cell_span_cols(cell.col, cols, cell.flags.contains(Flags::WIDE_CHAR), false).max(1);
+        }
+        let block_range = active_cursor
+            .filter(|(crow, _, shape)| *crow == row && *shape == CursorShape::Block)
+            .map(|(_, ccol, _)| ccol..ccol + cursor_span_cols);
+        let in_block = |col: usize| {
+            block_range
+                .as_ref()
+                .is_some_and(|range| range.contains(&col))
+        };
         let background = |cell: &TerminalCell| {
             let (_, base) = colors.cell(frame, cell);
-            if block == Some(cell.col) {
+            if in_block(cell.col) {
                 cursor_color
             } else {
                 base
             }
         };
-        let selection = |cell: &TerminalCell| cell.selected && block != Some(cell.col);
+        let selection = |cell: &TerminalCell| cell.selected && !in_block(cell.col);
         for span in
             line.chunk_by(|a, b| background(a) == background(b) && selection(a) == selection(b))
         {
@@ -1071,46 +1769,97 @@ fn paint_frame(
         }
         let mut pending: Option<TextBatch> = None;
         for cell in line {
+            let is_spacer = cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
+            let span_cols = cell_span_cols(
+                cell.col,
+                cols,
+                cell.flags.contains(Flags::WIDE_CHAR),
+                is_spacer,
+            );
             let (mut color, _) = colors.cell(frame, cell);
-            if block == Some(cell.col) {
+            if in_block(cell.col) {
                 color = colors.background;
             }
             let flags = cell.flags
                 & (Flags::BOLD | Flags::ITALIC | Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
-            let shape = cell.ch.is_ascii()
-                && cell.combining.is_none()
-                && !cell.flags.contains(Flags::WIDE_CHAR);
+
+            if span_cols == 0 || cell.flags.contains(Flags::HIDDEN) {
+                if let Some(batch) = pending.take() {
+                    batch.paint(row, layout, font, font_size, window, cx);
+                }
+                continue;
+            }
+
+            if cell.combining.is_none()
+                && let Some(quads) = cell_quads(
+                    cell.ch,
+                    f32::from(layout.width) * span_cols as f32,
+                    layout.height.into(),
+                )
+            {
+                if let Some(batch) = pending.take() {
+                    batch.paint(row, layout, font, font_size, window, cx);
+                }
+                let origin = cell_origin(layout, row, cell.col);
+                for q in quads {
+                    let bounds = Bounds::new(
+                        origin + point(px(q.x), px(q.y)),
+                        size(px(q.width), px(q.height)),
+                    );
+                    let quad_color = if q.alpha < 1.0 {
+                        color.opacity(q.alpha)
+                    } else {
+                        color
+                    };
+                    window.paint_quad(fill(bounds, quad_color));
+                }
+                if flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT) {
+                    paint_geometric_decorations(
+                        origin,
+                        layout.width * span_cols as f32,
+                        layout.height,
+                        flags,
+                        color,
+                        window,
+                    );
+                }
+                continue;
+            }
+
+            let ascii_monospaced = cell.ch.is_ascii() && cell.combining.is_none() && span_cols == 1;
             let can_join = pending.as_ref().is_some_and(|batch| {
-                shape
-                    && batch.start + batch.text.len() == cell.col
+                ascii_monospaced
+                    && batch.ascii_monospaced
+                    && batch.start + batch.cols == cell.col
                     && batch.color == color
                     && batch.flags == flags
             });
             if !can_join && let Some(batch) = pending.take() {
                 batch.paint(row, layout, font, font_size, window, cx);
             }
-            if cell.flags.intersects(
-                Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER | Flags::HIDDEN,
-            ) {
-                continue;
-            }
             if cell.ch == ' ' && flags.is_empty() && cell.combining.is_none() {
                 if can_join && let Some(batch) = &mut pending {
                     batch.text.push(' ');
+                    batch.cols += 1;
                 }
                 continue;
             }
             let batch = pending.get_or_insert_with(|| TextBatch {
                 start: cell.col,
+                cols: 0,
+                ascii_monospaced,
                 text: String::new(),
                 color,
                 flags,
             });
             batch.text.push(cell.ch);
+            batch.cols += span_cols;
             if let Some(extra) = &cell.combining {
                 batch.text.extend(extra.iter());
             }
-            if !shape && let Some(batch) = pending.take() {
+            if !ascii_monospaced && let Some(batch) = pending.take() {
                 batch.paint(row, layout, font, font_size, window, cx);
             }
         }
@@ -1128,21 +1877,37 @@ fn paint_frame(
         );
         window.paint_quad(fill(underline, colors.accent));
     }
-    if let Some(cursor) = caret.filter(|cursor| cursor.col < cols && cursor.row < rows) {
-        let origin = cell_origin(layout, cursor.row, cursor.col);
-        let beam = Bounds::new(origin, size(HAIRLINE, layout.height));
-        let underline = Bounds::new(
-            origin + point(px(0.0), layout.height - HAIRLINE),
-            size(layout.width, HAIRLINE),
-        );
-        match cursor.shape {
-            CursorShape::Beam => window.paint_quad(fill(beam, cursor_color)),
-            CursorShape::Underline => window.paint_quad(fill(underline, cursor_color)),
+    if let Some((crow, ccol, shape)) =
+        active_cursor.filter(|(crow, ccol, _)| *ccol < cols && *crow < rows)
+    {
+        let origin = cell_origin(layout, crow, ccol);
+        let cursor_width = layout.width * cursor_span_cols as f32;
+        let beam_width = px(2.0).min(layout.width);
+        let underline_height = px(2.0).min(layout.height);
+        match shape {
+            CursorShape::Beam => {
+                let beam = Bounds::new(origin, size(beam_width, layout.height));
+                window.paint_quad(fill(beam, cursor_color));
+            }
+            CursorShape::Underline => {
+                let underline = Bounds::new(
+                    origin + point(px(0.0), layout.height - underline_height),
+                    size(cursor_width, underline_height),
+                );
+                window.paint_quad(fill(underline, cursor_color));
+            }
             CursorShape::HollowBlock => {
-                let top = Bounds::new(origin, underline.size);
-                let right =
-                    Bounds::new(origin + point(layout.width - HAIRLINE, px(0.0)), beam.size);
-                for edge in [beam, top, underline, right] {
+                let left = Bounds::new(origin, size(HAIRLINE, layout.height));
+                let top = Bounds::new(origin, size(cursor_width, HAIRLINE));
+                let bottom = Bounds::new(
+                    origin + point(px(0.0), layout.height - HAIRLINE),
+                    size(cursor_width, HAIRLINE),
+                );
+                let right = Bounds::new(
+                    origin + point(cursor_width - HAIRLINE, px(0.0)),
+                    size(HAIRLINE, layout.height),
+                );
+                for edge in [left, top, bottom, right] {
                     window.paint_quad(fill(edge, cursor_color));
                 }
             }

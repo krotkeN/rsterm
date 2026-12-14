@@ -2,8 +2,9 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rsterm::domain::transfer::{
-    SftpEntry, SftpKind, format_permissions, format_size, remote_path::display_name,
+use rsterm::domain::{
+    responsive::SftpToolbarLayout,
+    transfer::{SftpEntry, SftpKind, format_permissions, format_size, remote_path::display_name},
 };
 
 use crate::theme::tokens::{SPACE_SM, SPACE_XS};
@@ -12,7 +13,12 @@ use crate::ui::{HAIRLINE, icon, row};
 pub(in crate::ui) struct FileRow;
 
 impl FileRow {
-    pub fn element(entry: &SftpEntry, selected: bool, cx: &App) -> Stateful<Div> {
+    pub fn element(
+        entry: &SftpEntry,
+        selected: bool,
+        layout: SftpToolbarLayout,
+        cx: &App,
+    ) -> Stateful<Div> {
         let theme = cx.theme();
         let name = display_name(&entry.name);
         let description = match &entry.kind {
@@ -47,30 +53,33 @@ impl FileRow {
             .hover(move |style| style.bg(theme.popover))
             .when(selected, |row| row.bg(theme.popover))
             .child(Self::name(name, description, glyph, entry.directory(), cx))
-            .children(Self::metadata([
-                div().truncate().child(size).into_any_element(),
-                div()
-                    .id("FilePermissions")
-                    .truncate()
-                    .child(permissions)
-                    .when_some(entry.permissions, |cell, mode| {
-                        cell.tooltip(move |window, cx| {
-                            Tooltip::new(format_permissions(mode)).build(window, cx)
+            .children(Self::metadata(
+                [
+                    div().truncate().child(size).into_any_element(),
+                    div()
+                        .id("FilePermissions")
+                        .truncate()
+                        .child(permissions)
+                        .when_some(entry.permissions, |cell, mode| {
+                            cell.tooltip(move |window, cx| {
+                                Tooltip::new(format_permissions(mode)).build(window, cx)
+                            })
                         })
-                    })
-                    .into_any_element(),
-                div()
-                    .id("FileModified")
-                    .truncate()
-                    .child(modified)
-                    .when_some(timestamp, |cell, timestamp| {
-                        cell.tooltip(move |window, cx| {
-                            Tooltip::new(timestamp.strftime("%F %T UTC").to_string())
-                                .build(window, cx)
+                        .into_any_element(),
+                    div()
+                        .id("FileModified")
+                        .truncate()
+                        .child(modified)
+                        .when_some(timestamp, |cell, timestamp| {
+                            cell.tooltip(move |window, cx| {
+                                Tooltip::new(timestamp.strftime("%F %T UTC").to_string())
+                                    .build(window, cx)
+                            })
                         })
-                    })
-                    .into_any_element(),
-            ]))
+                        .into_any_element(),
+                ],
+                layout,
+            ))
     }
 
     pub fn parent(cx: &App) -> Stateful<Div> {
@@ -90,14 +99,14 @@ impl FileRow {
             ))
     }
 
-    pub fn header(cells: [AnyElement; 4], cx: &App) -> impl IntoElement {
+    pub fn header(cells: [AnyElement; 4], layout: SftpToolbarLayout, cx: &App) -> impl IntoElement {
         let [name, size, perms, modified] = cells;
         Self::columns(cx)
             .id("FileTableHeader")
-            .h(px(28.0))
+            .h(px(30.0))
             .bg(cx.theme().popover)
-            .child(div().flex_1().min_w_0().child(name))
-            .children(Self::metadata([size, perms, modified]))
+            .child(div().flex_1().min_w_0().overflow_hidden().child(name))
+            .children(Self::metadata([size, perms, modified], layout))
     }
 
     fn name(
@@ -136,6 +145,8 @@ impl FileRow {
     fn columns(cx: &App) -> Div {
         row()
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .flex_shrink_0()
             .gap(SPACE_XS)
             .px(SPACE_SM)
@@ -144,11 +155,17 @@ impl FileRow {
             .text_color(cx.theme().secondary_foreground)
     }
 
-    fn metadata([size, perms, modified]: [AnyElement; 3]) -> [Div; 3] {
-        [
-            div().w(px(44.0)).flex_shrink_0().text_right().child(size),
-            div().w(px(48.0)).flex_shrink_0().child(perms),
-            div().w(px(54.0)).flex_shrink_0().child(modified),
-        ]
+    fn metadata([size, perms, modified]: [AnyElement; 3], layout: SftpToolbarLayout) -> Vec<Div> {
+        let mut cells = Vec::with_capacity(3);
+        if layout.show_size_column {
+            cells.push(div().w(px(48.0)).flex_shrink_0().text_right().child(size));
+        }
+        if layout.show_perms_column {
+            cells.push(div().w(px(48.0)).flex_shrink_0().child(perms));
+        }
+        if layout.show_modified_column {
+            cells.push(div().w(px(56.0)).flex_shrink_0().child(modified));
+        }
+        cells
     }
 }

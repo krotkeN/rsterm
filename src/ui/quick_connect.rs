@@ -2,12 +2,13 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _,
     input::{Input, InputState},
+    tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rsterm::domain::{
     host::{Host, RecordId},
-    quick_connect::{fuzzy_score, parse_destination},
+    quick_connect::{fuzzy_score, parse_destination_with_default_port},
 };
 use rsterm::storage::vault::VaultSnapshot;
 
@@ -15,13 +16,14 @@ use crate::app::{
     CloseOverlay, CompleteQuickConnect, NextQuickConnectResult, PreviousQuickConnectResult,
     QUICK_CONNECT_CONTEXT,
 };
+use crate::theme::metrics::TOOLBAR_CONTROL_HEIGHT;
 use crate::theme::tokens::{RADIUS_LG, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
 use crate::ui::{HAIRLINE, WorkspaceMain, column, icon, mono, row, tag};
 
 #[derive(Clone)]
 pub(super) enum PaletteChoice {
     SavedHost(RecordId),
-    AdHoc(Host),
+    AdHoc(Box<Host>),
     Snippet(RecordId),
 }
 
@@ -56,9 +58,9 @@ pub(super) struct PaletteResult {
 pub(super) struct QuickConnectPalette;
 
 impl QuickConnectPalette {
-    pub fn results(query: &str, vault: &VaultSnapshot) -> Vec<PaletteResult> {
+    pub fn results(query: &str, vault: &VaultSnapshot, default_port: u16) -> Vec<PaletteResult> {
         let mut results = Vec::new();
-        if let Some(host) = parse_destination(query) {
+        if let Some(host) = parse_destination_with_default_port(query, default_port) {
             results.push((
                 (0, 0),
                 0,
@@ -68,7 +70,7 @@ impl QuickConnectPalette {
                     label: host.alias.clone(),
                     detail: host.endpoint(),
                     tag: None,
-                    choice: PaletteChoice::AdHoc(host),
+                    choice: PaletteChoice::AdHoc(Box::new(host)),
                 },
             ));
         }
@@ -238,7 +240,12 @@ impl QuickConnectPalette {
                     .child(
                         Self::key("Esc", cx)
                             .id("ClosePalette")
+                            .h(TOOLBAR_CONTROL_HEIGHT)
+                            .px(SPACE_SM)
+                            .flex_shrink_0()
                             .cursor_pointer()
+                            .hover(|style| style.bg(theme.popover).border_color(theme.ring))
+                            .tooltip(|window, cx| Tooltip::new("Close (Esc)").build(window, cx))
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(CloseOverlay), cx)
                             }),

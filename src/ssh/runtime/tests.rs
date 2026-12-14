@@ -170,7 +170,8 @@ fn test_client(runtime: &SshRuntime) -> (SshClient, TestFile) {
         SshClient {
             handle: runtime.runtime.handle().clone(),
             vault: VaultAccess(Arc::new(move || Vault::open(&path, secrets.clone()))),
-            keepalive: None,
+            keepalive_seconds: Arc::new(AtomicU64::new(0)),
+            terminal_options: Arc::new(Mutex::new(TerminalOptions::default())),
         },
         file,
     )

@@ -4,20 +4,28 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _,
     input::{Input, InputState},
+    menu::ContextMenuExt as _,
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rsterm::domain::host::{Folder, HostRecord, RecordId, Saved};
+use rsterm::domain::{
+    host::{Folder, HostRecord, RecordId, Saved},
+    responsive::HostSidebarToolbarLayout,
+    settings::SidebarModules,
+};
 use rsterm::storage::vault::VaultSnapshot;
 
-use crate::app::{AddHost, HOST_SIDEBAR_CONTEXT, ImportSshConfig};
+use crate::app::{AddHost, HOST_SIDEBAR_CONTEXT, ImportSshConfig, mouse_history};
+use crate::theme::metrics::{
+    CHROME_BAR_HEIGHT, CONTROL_HEIGHT, CONTROL_RADIUS, TOOLBAR_CONTROL_HEIGHT,
+};
 use crate::theme::tokens::{RADIUS_SM, SPACE_MD, SPACE_SM, SPACE_XS};
 use crate::ui::workspace_main::management::SidebarView;
 use crate::ui::{
     HAIRLINE, WorkspaceMain, column,
-    components::{ActionButton, HostRow, HostRowState},
-    icon, row,
+    components::{ActionButton, ButtonSize, ButtonVariant, HostRow, HostRowState},
+    icon, icon_button, menu_item, row,
 };
 
 pub(super) struct HostSidebar;
@@ -27,38 +35,51 @@ impl HostSidebar {
         vault: &VaultSnapshot,
         selected: Option<RecordId>,
         collapsed: &HashSet<RecordId>,
+        ungrouped_collapsed: bool,
         filter: &Entity<InputState>,
+        sidebar_width: f32,
         cx: &Context<WorkspaceMain>,
     ) -> impl IntoElement {
         let theme = cx.theme();
         let query = filter.read(cx).value().trim().to_lowercase();
-        let tree = HostTree::new(vault, collapsed, &query, selected);
+        let has_query = !query.is_empty();
+        let tree = HostTree::new(vault, collapsed, ungrouped_collapsed, &query, selected);
         let mut groups = tree.groups(None, cx);
         if let Some(hosts) = tree.hosts.get(&None) {
             groups.push(tree.group(None, "Ungrouped", hosts, Vec::new(), cx));
         }
-        let no_matches = groups.is_empty() && !query.is_empty() && !vault.hosts.is_empty();
+        let no_matches = groups.is_empty() && has_query && !vault.hosts.is_empty();
+        let filter_for_clear = filter.clone();
         column()
             .id("HostsView")
-            .key_context(HOST_SIDEBAR_CONTEXT)
             .flex_1()
+            .min_w_0()
             .min_h_0()
+            .overflow_hidden()
             .child(
                 column()
                     .pt(SPACE_MD)
                     .pb(SPACE_SM)
                     .px(SPACE_SM)
                     .gap(SPACE_SM)
-                    .child(div().text_color(theme.secondary_foreground).child("HOSTS"))
-                    .child(Self::toolbar(cx))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.secondary_foreground)
+                            .child("HOSTS"),
+                    )
+                    .child(Self::toolbar(sidebar_width, cx))
                     .child(
                         row()
                             .id("HostFilter")
-                            .h(px(30.0))
-                            .px(SPACE_SM)
+                            .h(CONTROL_HEIGHT)
+                            .min_w_0()
+                            .pl(SPACE_SM)
+                            .pr(SPACE_XS)
                             .gap(SPACE_SM)
                             .bg(theme.background)
-                            .rounded(RADIUS_SM)
+                            .rounded(CONTROL_RADIUS)
                             .border(HAIRLINE)
                             .border_color(theme.border)
                             .child(icon(IconName::Search, theme.secondary_foreground))
@@ -70,7 +91,25 @@ impl HostSidebar {
                                         .text_size(theme.font_size)
                                         .p_0(),
                                 ),
-                            ),
+                            )
+                            .children(has_query.then(|| {
+                                icon_button(
+                                    "ClearHostFilter",
+                                    IconName::X,
+                                    theme.secondary_foreground,
+                                    cx,
+                                )
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("Clear filter").build(window, cx)
+                                })
+                                .on_click(cx.listener(
+                                    move |_, _, window, cx| {
+                                        filter_for_clear.update(cx, |input, cx| {
+                                            input.set_value("", window, cx);
+                                        });
+                                    },
+                                ))
+                            })),
                     ),
             )
             .child(
@@ -94,97 +133,160 @@ impl HostSidebar {
     pub fn frame(
         body: AnyElement,
         active: SidebarView,
+        modules: &SidebarModules,
+        width: Pixels,
         focus: &FocusHandle,
         cx: &Context<WorkspaceMain>,
     ) -> impl IntoElement {
         let theme = cx.theme();
+        let show_nav = modules.show_keychain || modules.show_snippets || modules.show_forwards;
         column()
             .id("HostSidebar")
+            .when(active == SidebarView::Hosts, |sidebar| {
+                sidebar.key_context(HOST_SIDEBAR_CONTEXT)
+            })
             .track_focus(focus)
-            .w(px(240.0))
+            .w(width)
             .h_full()
             .flex_shrink_0()
+            .overflow_hidden()
             .bg(theme.sidebar)
-            .border_r(HAIRLINE)
-            .border_color(theme.border)
+            .on_any_mouse_down(
+                cx.listener(|workspace, event: &MouseDownEvent, window, cx| {
+                    if let Some(direction) = mouse_history(event.button) {
+                        cx.stop_propagation();
+                        workspace.navigate_sidebar_history(direction, window, cx);
+                    }
+                }),
+            )
             .child(body)
-            .child(Self::bottom_nav(active, cx))
+            .when(show_nav, |sidebar| {
+                sidebar.child(Self::bottom_nav(active, modules, cx))
+            })
     }
 
-    fn toolbar(cx: &App) -> impl IntoElement {
+    fn toolbar(sidebar_width: f32, cx: &App) -> impl IntoElement {
+        let layout = HostSidebarToolbarLayout::for_width(sidebar_width);
+        let new_label = if layout.show_new_host_label {
+            "New Host"
+        } else {
+            ""
+        };
+        let import_label = if layout.show_import_label {
+            "Import"
+        } else {
+            ""
+        };
         row()
             .id("HostSidebarToolbar")
+            .min_w_0()
             .gap(SPACE_SM)
             .flex_shrink_0()
             .child(
-                ActionButton::with_icon("NewHost", "New Host", IconName::Plus, true, cx)
-                    .flex_1()
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(AddHost), cx)),
+                ActionButton::styled(
+                    "NewHost",
+                    new_label,
+                    Some(IconName::Plus),
+                    ButtonVariant::Primary,
+                    ButtonSize::Standard,
+                    cx,
+                )
+                .flex_1()
+                .min_w(CONTROL_HEIGHT)
+                .tooltip(|window, cx| Tooltip::new("Add a new SSH host").build(window, cx))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(AddHost), cx)),
             )
             .child(
-                ActionButton::with_icon("ImportSshConfig", "Import", IconName::Download, false, cx)
-                    .flex_shrink_0()
-                    .tooltip(|window, cx| Tooltip::new("Import ~/.ssh/config").build(window, cx))
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(ImportSshConfig), cx)
-                    }),
+                ActionButton::styled(
+                    "ImportSshConfig",
+                    import_label,
+                    Some(IconName::Download),
+                    ButtonVariant::Secondary,
+                    ButtonSize::Standard,
+                    cx,
+                )
+                .when(!layout.show_import_label, |btn| {
+                    btn.px_0().w(CONTROL_HEIGHT)
+                })
+                .tooltip(|window, cx| Tooltip::new("Import ~/.ssh/config").build(window, cx))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ImportSshConfig), cx)),
             )
     }
 
-    fn bottom_nav(active: SidebarView, cx: &Context<WorkspaceMain>) -> impl IntoElement {
+    fn bottom_nav(
+        active: SidebarView,
+        modules: &SidebarModules,
+        cx: &Context<WorkspaceMain>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
+        let items: Vec<(SidebarView, IconName)> = [
+            (SidebarView::Hosts, IconName::Server, true),
+            (
+                SidebarView::Keychain,
+                IconName::KeyRound,
+                modules.show_keychain,
+            ),
+            (
+                SidebarView::Snippets,
+                IconName::CodeXml,
+                modules.show_snippets,
+            ),
+            (
+                SidebarView::Forwards,
+                IconName::ArrowRightLeft,
+                modules.show_forwards,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(view, glyph, enabled)| enabled.then_some((view, glyph)))
+        .collect();
         row()
             .id("BottomNavStrip")
-            .h(px(36.0))
+            .h(CHROME_BAR_HEIGHT)
+            .min_w_0()
+            .overflow_hidden()
             .flex_shrink_0()
             .px(SPACE_XS)
             .gap(SPACE_XS)
             .border_t(HAIRLINE)
             .border_color(theme.border)
-            .children(
-                [
-                    (SidebarView::Hosts, IconName::Server),
-                    (SidebarView::Keychain, IconName::KeyRound),
-                    (SidebarView::Snippets, IconName::CodeXml),
-                    (SidebarView::Forwards, IconName::ArrowRightLeft),
-                ]
-                .map(|(view, glyph)| {
-                    let selected = active == view;
-                    let label = view.label();
-                    let color = if selected {
-                        theme.primary
-                    } else {
-                        theme.secondary_foreground
-                    };
-                    row()
-                        .id((ElementId::from("SidebarView"), label))
-                        .h(px(28.0))
-                        .justify_center()
-                        .gap(SPACE_XS)
-                        .px(SPACE_XS)
-                        .rounded(RADIUS_SM)
-                        .cursor_pointer()
-                        .text_color(color)
-                        .when_else(
-                            selected,
-                            |item| item.flex_1().min_w_0().bg(theme.popover),
-                            |item| item.w(px(36.0)).flex_shrink_0(),
-                        )
-                        .hover(move |style| style.bg(theme.popover))
-                        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
-                        .child(icon(glyph, color))
-                        .children(selected.then(|| div().truncate().child(label)))
-                        .on_click(cx.listener(move |workspace, _, window, cx| {
-                            workspace.switch_sidebar(view, window, cx)
-                        }))
-                }),
-            )
+            .children(items.into_iter().map(|(view, glyph)| {
+                let selected = active == view;
+                let label = view.label();
+                let color = if selected {
+                    theme.primary
+                } else {
+                    theme.secondary_foreground
+                };
+                row()
+                    .id((ElementId::from("SidebarView"), label))
+                    .h(TOOLBAR_CONTROL_HEIGHT)
+                    .justify_center()
+                    .gap(SPACE_XS)
+                    .px(SPACE_XS)
+                    .rounded(RADIUS_SM)
+                    .cursor_pointer()
+                    .text_color(color)
+                    .when_else(
+                        selected,
+                        |item| item.flex_1().min_w_0().overflow_hidden().bg(theme.popover),
+                        |item| item.w(px(34.0)).flex_shrink_0(),
+                    )
+                    .hover(move |style| style.bg(theme.popover))
+                    .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                    .child(icon(glyph, color))
+                    .children(selected.then(|| div().min_w_0().truncate().child(label)))
+                    .on_click(cx.listener(move |workspace, _, window, cx| {
+                        workspace.switch_sidebar(view, window, cx)
+                    }))
+            }))
     }
 }
 
 struct HostTree<'a> {
     vault: &'a VaultSnapshot,
     collapsed: &'a HashSet<RecordId>,
+    ungrouped_collapsed: bool,
     filtering: bool,
     selected: Option<RecordId>,
     folders: HashMap<Option<RecordId>, Vec<&'a Saved<Folder>>>,
@@ -196,6 +298,7 @@ impl<'a> HostTree<'a> {
     fn new(
         vault: &'a VaultSnapshot,
         collapsed: &'a HashSet<RecordId>,
+        ungrouped_collapsed: bool,
         query: &str,
         selected: Option<RecordId>,
     ) -> Self {
@@ -233,6 +336,7 @@ impl<'a> HostTree<'a> {
         Self {
             vault,
             collapsed,
+            ungrouped_collapsed,
             filtering: !query.is_empty(),
             selected,
             folders,
@@ -270,17 +374,24 @@ impl<'a> HostTree<'a> {
         let count = id
             .and_then(|id| self.counts.get(&id).copied())
             .unwrap_or(hosts.len());
-        let expanded = self.filtering || id.is_none_or(|id| !self.collapsed.contains(&id));
+        let expanded = self.filtering
+            || match id {
+                Some(folder_id) => !self.collapsed.contains(&folder_id),
+                None => !self.ungrouped_collapsed,
+            };
         let glyph = if expanded {
             IconName::ChevronDown
         } else {
             IconName::ChevronRight
         };
+        let folder_tooltip = SharedString::from(name.to_owned());
         let mut header = row()
-            .id("FolderDisclosure")
+            .id(("FolderDisclosure", id.unwrap_or_default() as usize))
             .h(px(28.0))
             .gap(SPACE_XS)
             .px(SPACE_XS)
+            .rounded(RADIUS_SM)
+            .tooltip(move |window, cx| Tooltip::new(folder_tooltip.clone()).build(window, cx))
             .child(icon(glyph, theme.secondary_foreground))
             .child(
                 div()
@@ -295,24 +406,39 @@ impl<'a> HostTree<'a> {
                     .text_color(theme.muted_foreground)
                     .child(count.to_string()),
             );
-        if let Some(id) = id.filter(|_| !self.filtering) {
+        if !self.filtering {
+            let hover_bg = theme.popover;
             header = header
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_folder(id, cx);
+                .hover(move |style| style.bg(hover_bg))
+                .on_click(cx.listener(move |this, _, _, cx| match id {
+                    Some(folder_id) => this.toggle_folder(folder_id, cx),
+                    None => this.toggle_ungrouped(cx),
                 }));
         }
+        let owner = cx.entity().downgrade();
         let group = column()
             .id(("HostGroup", id.unwrap_or_default() as usize))
             .flex_shrink_0()
-            .child(header);
+            .child(header.context_menu(move |menu, _, _| match id {
+                Some(id) => menu.item(menu_item(
+                    "New Host in Folder",
+                    &owner,
+                    move |workspace, window, cx| {
+                        workspace.open_editor_in_folder(id, window, cx);
+                    },
+                )),
+                None => menu,
+            }));
         if !expanded {
             return group;
         }
         group
             .children(hosts.iter().map(|saved| {
                 let id = saved.id;
-                let state = if self.selected == Some(id) {
+                let owner = cx.entity().downgrade();
+                let selected_row = self.selected == Some(id);
+                let state = if selected_row {
                     HostRowState::Selected
                 } else {
                     HostRowState::Default
@@ -320,13 +446,54 @@ impl<'a> HostTree<'a> {
                 HostRow::element(
                     id,
                     &saved.value.host,
-                    self.vault.tag_names(&saved.value.tags).next(),
+                    if selected_row {
+                        None
+                    } else {
+                        self.vault.tag_names(&saved.value.tags).next()
+                    },
                     state,
                     true,
                     cx,
                 )
+                .children(selected_row.then(|| {
+                    row()
+                        .flex_shrink_0()
+                        .gap(px(2.0))
+                        .child(
+                            icon_button(
+                                ("ConnectHostRow", id as usize),
+                                IconName::Play,
+                                theme.primary,
+                                cx,
+                            )
+                            .tooltip(|window, cx| Tooltip::new("Connect").build(window, cx))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.connect_saved_host(id, window, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            icon_button(
+                                ("EditHostRow", id as usize),
+                                IconName::Pencil,
+                                theme.secondary_foreground,
+                                cx,
+                            )
+                            .tooltip(|window, cx| Tooltip::new("Edit host").build(window, cx))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.edit_saved_host(id, window, cx);
+                                },
+                            )),
+                        )
+                }))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    if event.click_count() == 2 {
+                    if event.click_count() == 2 && this.sidebar_host_is_selected(id) {
                         this.connect_saved_host(id, window, cx);
                     } else {
                         this.highlight_saved_host(id, window, cx);
@@ -335,9 +502,58 @@ impl<'a> HostTree<'a> {
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, _, window, cx| {
-                        this.edit_saved_host(id, window, cx);
+                        this.highlight_saved_host(id, window, cx);
                     }),
                 )
+                .context_menu(move |menu, _, _| {
+                    menu.item(menu_item(
+                        "Connect",
+                        &owner,
+                        move |workspace, window, cx| {
+                            workspace.connect_saved_host(id, window, cx);
+                        },
+                    ))
+                    .item(menu_item(
+                        "Connect in Split Pane",
+                        &owner,
+                        move |workspace, window, cx| {
+                            workspace.connect_host_in_split(id, window, cx);
+                        },
+                    ))
+                    .separator()
+                    .item(menu_item(
+                        "Edit Host",
+                        &owner,
+                        move |workspace, window, cx| {
+                            workspace.edit_saved_host(id, window, cx);
+                        },
+                    ))
+                    .item(menu_item(
+                        "Duplicate Host",
+                        &owner,
+                        move |workspace, _, cx| {
+                            workspace.duplicate_saved_host(id, cx);
+                        },
+                    ))
+                    .item(menu_item(
+                        "Copy SSH Command",
+                        &owner,
+                        move |workspace, _, cx| {
+                            if let Some(host) = workspace.saved_host(id) {
+                                let command =
+                                    host.value.host.ssh_command(cfg!(target_os = "windows"));
+                                cx.write_to_clipboard(ClipboardItem::new_string(command));
+                            }
+                        },
+                    ))
+                    .separator()
+                    .item(
+                        menu_item("Delete Host", &owner, move |workspace, window, cx| {
+                            workspace.request_delete_host(id, window, cx);
+                        })
+                        .danger(),
+                    )
+                })
             }))
             .children((!subfolders.is_empty()).then(|| column().pl(SPACE_SM).children(subfolders)))
     }

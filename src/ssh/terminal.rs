@@ -6,8 +6,13 @@ use alacritty_terminal::{
     grid::{Dimensions, Scroll},
     index::{Column, Line, Point, Side},
     selection::{Selection, SelectionType},
-    term::Config,
-    vte::ansi::Processor,
+    term::{Config, Osc52},
+    vte::ansi::{CursorStyle, Processor},
+};
+
+use crate::domain::{
+    settings::{AppSettings, Osc52Mode, TerminalCursorStyle},
+    transfer::RemotePath,
 };
 
 pub use alacritty_terminal::{
@@ -81,8 +86,73 @@ impl KeyStroke {
     }
 }
 
+/// Returns `true` when `text` contains printable (non-control) composed text,
+/// such as characters produced by `AltGr` (`Ctrl+Alt`) on Windows/Linux international layouts.
+pub fn is_printable_composed_text(text: &str) -> bool {
+    !text.is_empty() && !text.chars().any(char::is_control)
+}
+
+/// Returns `true` for named navigation, editing, and function keys that should never be
+/// treated as composed printable `AltGr` text.
+pub fn is_special_key_name(name: &str) -> bool {
+    matches!(
+        name,
+        "enter"
+            | "tab"
+            | "escape"
+            | "backspace"
+            | "space"
+            | "up"
+            | "down"
+            | "left"
+            | "right"
+            | "home"
+            | "end"
+            | "insert"
+            | "delete"
+            | "pageup"
+            | "pagedown"
+            | "f1"
+            | "f2"
+            | "f3"
+            | "f4"
+            | "f5"
+            | "f6"
+            | "f7"
+            | "f8"
+            | "f9"
+            | "f10"
+            | "f11"
+            | "f12"
+    )
+}
+
+/// Returns `Some(true)` for `Shift+PageUp` and `Some(false)` for `Shift+PageDown`
+/// when the terminal is on the primary screen so scrollback can be paged locally.
+pub fn local_scrollback_page(key: &KeyStroke, mode: TermMode) -> Option<bool> {
+    if mode.contains(TermMode::ALT_SCREEN) || !key.shift || key.ctrl || key.alt {
+        return None;
+    }
+    match key.key.as_str() {
+        "pageup" => Some(true),
+        "pagedown" => Some(false),
+        _ => None,
+    }
+}
+
 pub fn encode_key(key: &KeyStroke, mode: TermMode) -> Vec<u8> {
     let name = key.key.as_str();
+    // On Windows and Linux, AltGr is reported as Ctrl+Alt alongside a printable composed
+    // character (`|`, `~`, `{`, `}`, `[`, `]`, `\`, `@`, `€`, etc.). Pass the composed UTF-8
+    // directly to the PTY instead of applying Ctrl masking or an ESC Alt prefix.
+    if key.ctrl
+        && key.alt
+        && !is_special_key_name(name)
+        && let Some(text) = key.text.as_deref()
+        && is_printable_composed_text(text)
+    {
+        return text.as_bytes().to_vec();
+    }
     let modifier = 1 + u8::from(key.shift) + 2 * u8::from(key.alt) + 4 * u8::from(key.ctrl);
     let cursor = match name {
         "up" => Some('A'),
@@ -131,6 +201,19 @@ pub fn encode_key(key: &KeyStroke, mode: TermMode) -> Vec<u8> {
     }
     if name == "tab" && key.shift {
         return b"\x1b[Z".to_vec();
+    }
+    if name == "enter" {
+        if key.shift && !key.ctrl && !key.alt {
+            return if mode.intersects(TermMode::KITTY_KEYBOARD_PROTOCOL) {
+                b"\x1b[13;2u".to_vec()
+            } else {
+                b"\x1b\r".to_vec()
+            };
+        }
+        if key.ctrl && !key.alt && mode.intersects(TermMode::KITTY_KEYBOARD_PROTOCOL) {
+            let m = if key.shift { 6 } else { 5 };
+            return format!("\x1b[13;{m}u").into_bytes();
+        }
     }
     let control = if key.ctrl {
         match name.as_bytes() {
@@ -461,6 +544,72 @@ pub struct CellPosition {
     pub right_half: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TerminalOptions {
+    pub scrollback_lines: usize,
+    pub cursor_style: TerminalCursorStyle,
+    pub cursor_blink: bool,
+    pub osc52_clipboard: Osc52Mode,
+}
+
+impl Default for TerminalOptions {
+    fn default() -> Self {
+        Self::from(&AppSettings::default())
+    }
+}
+
+impl From<&AppSettings> for TerminalOptions {
+    fn from(settings: &AppSettings) -> Self {
+        let normalized = settings.clone().normalized();
+        Self {
+            scrollback_lines: normalized.scrollback_lines,
+            cursor_style: normalized.cursor_style,
+            cursor_blink: normalized.cursor_blink,
+            osc52_clipboard: normalized.osc52_clipboard,
+        }
+    }
+}
+
+impl TerminalOptions {
+    fn to_term_config(self) -> Config {
+        let shape = match self.cursor_style {
+            TerminalCursorStyle::Block => CursorShape::Block,
+            TerminalCursorStyle::Beam => CursorShape::Beam,
+            TerminalCursorStyle::Underline => CursorShape::Underline,
+        };
+        let osc52 = match self.osc52_clipboard {
+            Osc52Mode::Disabled => Osc52::Disabled,
+            Osc52Mode::AllowWrite => Osc52::OnlyCopy,
+        };
+        Config {
+            scrolling_history: self.scrollback_lines,
+            default_cursor_style: CursorStyle {
+                shape,
+                blinking: self.cursor_blink,
+            },
+            osc52,
+            ..Config::default()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SelectionMode {
+    Simple,
+    Semantic,
+    Lines,
+}
+
+impl From<SelectionMode> for SelectionType {
+    fn from(mode: SelectionMode) -> Self {
+        match mode {
+            SelectionMode::Simple => SelectionType::Simple,
+            SelectionMode::Semantic => SelectionType::Semantic,
+            SelectionMode::Lines => SelectionType::Lines,
+        }
+    }
+}
+
 pub enum TerminalCommand {
     Key(KeyStroke),
     Text(String),
@@ -471,6 +620,11 @@ pub enum TerminalCommand {
     },
     Copy,
     Scroll(i32),
+    ScrollTo(usize),
+    PageScroll {
+        up: bool,
+    },
+    ClearScrollback,
     Wheel {
         lines: i32,
         row: usize,
@@ -478,13 +632,18 @@ pub enum TerminalCommand {
         modifiers: MouseModifiers,
     },
     Mouse(TerminalMouseEvent),
-    SelectStart(CellPosition),
+    SelectStart {
+        pos: CellPosition,
+        mode: SelectionMode,
+    },
     SelectUpdate(CellPosition),
+    SelectClear,
     SearchSet(SearchQuery),
     SearchStep {
         forward: bool,
     },
     SearchClear,
+    ApplyOptions(TerminalOptions),
 }
 
 pub struct TerminalCell {
@@ -510,9 +669,39 @@ pub struct TerminalFrame {
     pub cursor: Option<TerminalCursor>,
     pub colors: alacritty_terminal::term::color::Colors,
     pub mode: TermMode,
+    pub display_offset: usize,
+    pub history_size: usize,
+    pub has_selection: bool,
     pub links: Vec<LinkSpan>,
     pub search: SearchSummary,
     pub search_highlights: Vec<SearchHighlight>,
+}
+
+/// Maximum decoded byte size accepted from an OSC 52 remote clipboard write (1 MiB).
+pub const MAX_OSC52_BYTES: usize = 1024 * 1024;
+
+/// Maximum visible characters retained for an OSC 0 / OSC 2 dynamic pane title.
+const MAX_TITLE_CHARS: usize = 160;
+
+/// Sanitizes an OSC 0 / OSC 2 terminal title: removes control characters, trims surrounding
+/// whitespace, caps length cleanly, and returns `None` when empty so callers fall back to
+/// `user@host`.
+pub fn sanitize_terminal_title(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect::<String>();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut chars = trimmed.chars();
+    let truncated: String = chars.by_ref().take(MAX_TITLE_CHARS).collect();
+    if chars.next().is_some() {
+        Some(format!("{truncated}…"))
+    } else {
+        Some(truncated)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -520,10 +709,150 @@ struct TerminalEvents(Arc<Mutex<Vec<Event>>>);
 
 impl EventListener for TerminalEvents {
     fn send_event(&self, event: Event) {
-        if matches!(event, Event::PtyWrite(_) | Event::TextAreaSizeRequest(_)) {
+        // Security: never forward `Event::ClipboardLoad` (OSC 52 `?` reads).
+        if matches!(
+            event,
+            Event::PtyWrite(_)
+                | Event::TextAreaSizeRequest(_)
+                | Event::ClipboardStore(_, _)
+                | Event::Title(_)
+                | Event::ResetTitle
+                | Event::Bell
+        ) {
             self.0.lock().unwrap().push(event);
         }
     }
+}
+
+#[derive(Default)]
+pub(super) struct TerminalEffects {
+    pub replies: Vec<String>,
+    pub clipboard_store: Option<String>,
+    pub title: Option<Option<String>>,
+    pub bell: bool,
+    pub remote_cwd: Option<RemotePath>,
+}
+
+#[derive(Default)]
+struct Osc7Scanner {
+    state: Osc7State,
+    buffer: Vec<u8>,
+    pending_cwd: Option<RemotePath>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Osc7State {
+    #[default]
+    Ground,
+    Esc,
+    OscCode,
+    Osc7Body,
+    Osc7Esc,
+}
+
+impl Osc7Scanner {
+    const MAX_LEN: usize = 4096;
+
+    fn advance(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            match self.state {
+                Osc7State::Ground => {
+                    if byte == 0x1b {
+                        self.state = Osc7State::Esc;
+                    }
+                }
+                Osc7State::Esc => {
+                    if byte == b']' {
+                        self.state = Osc7State::OscCode;
+                        self.buffer.clear();
+                    } else if byte != 0x1b {
+                        self.state = Osc7State::Ground;
+                    }
+                }
+                Osc7State::OscCode => {
+                    if byte == b'7' && self.buffer.is_empty() {
+                        self.buffer.push(byte);
+                    } else if byte == b';' && self.buffer.as_slice() == b"7" {
+                        self.buffer.clear();
+                        self.state = Osc7State::Osc7Body;
+                    } else if byte == 0x1b {
+                        self.state = Osc7State::Esc;
+                    } else {
+                        self.state = Osc7State::Ground;
+                    }
+                }
+                Osc7State::Osc7Body => {
+                    if byte == 0x07 {
+                        self.finish();
+                        self.state = Osc7State::Ground;
+                    } else if byte == 0x1b {
+                        self.state = Osc7State::Osc7Esc;
+                    } else if self.buffer.len() < Self::MAX_LEN {
+                        self.buffer.push(byte);
+                    } else {
+                        self.buffer.clear();
+                        self.state = Osc7State::Ground;
+                    }
+                }
+                Osc7State::Osc7Esc => {
+                    if byte == b'\\' {
+                        self.finish();
+                    }
+                    self.buffer.clear();
+                    self.state = if byte == 0x1b {
+                        Osc7State::Esc
+                    } else {
+                        Osc7State::Ground
+                    };
+                }
+            }
+        }
+    }
+
+    fn finish(&mut self) {
+        if let Ok(text) = std::str::from_utf8(&self.buffer)
+            && let Some(path) = parse_osc7_uri(text)
+        {
+            self.pending_cwd = Some(path);
+        }
+        self.buffer.clear();
+    }
+
+    fn take_cwd(&mut self) -> Option<RemotePath> {
+        self.pending_cwd.take()
+    }
+}
+
+pub fn parse_osc7_uri(uri: &str) -> Option<RemotePath> {
+    let trimmed = uri.trim();
+    let rest = trimmed
+        .strip_prefix("file://")
+        .or_else(|| trimmed.strip_prefix("FILE://"))?;
+    let slash = rest.find('/')?;
+    let raw_path = &rest[slash..];
+    let decoded = percent_decode_utf8(raw_path)?;
+    RemotePath::absolute(&decoded).ok()
+}
+
+fn percent_decode_utf8(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 pub(super) struct Terminal {
@@ -531,26 +860,41 @@ pub(super) struct Terminal {
     parser: Processor,
     events: TerminalEvents,
     size: TerminalSize,
+    options: TerminalOptions,
+    osc7: Osc7Scanner,
     search_query: SearchQuery,
     search_matches: Vec<GridMatch>,
     search_active: Option<usize>,
 }
 
 impl Terminal {
+    #[cfg(test)]
     pub fn new(size: TerminalSize) -> Self {
+        Self::new_with_options(size, TerminalOptions::default())
+    }
+
+    pub fn new_with_options(size: TerminalSize, options: TerminalOptions) -> Self {
         let events = TerminalEvents::default();
         Self {
-            term: Term::new(Config::default(), &size, events.clone()),
+            term: Term::new(options.to_term_config(), &size, events.clone()),
             parser: Processor::new(),
             events,
             size,
+            options,
+            osc7: Osc7Scanner::default(),
             search_query: SearchQuery::default(),
             search_matches: Vec::new(),
             search_active: None,
         }
     }
 
+    pub fn apply_options(&mut self, options: TerminalOptions) {
+        self.options = options;
+        self.term.set_options(options.to_term_config());
+    }
+
     pub fn feed(&mut self, data: &[u8]) {
+        self.osc7.advance(data);
         self.parser.advance(&mut self.term, data);
         if !self.search_query.pattern.is_empty() {
             self.recompute_search(false);
@@ -657,12 +1001,19 @@ impl Terminal {
             })
             .collect();
 
+        let history_size = self.term.grid().history_size();
+        let display_offset = content.display_offset;
+        let has_selection = content.selection.is_some();
+
         TerminalFrame {
             size: self.size,
             cells,
             cursor,
             colors: *content.colors,
             mode: content.mode,
+            display_offset,
+            history_size,
+            has_selection,
             links,
             search: SearchSummary {
                 total: self.search_matches.len(),
@@ -689,13 +1040,24 @@ impl Terminal {
         )
     }
 
-    pub fn select(&mut self, pos: CellPosition, start: bool) {
+    pub fn mode(&self) -> &TermMode {
+        self.term.mode()
+    }
+
+    pub fn select_start(&mut self, pos: CellPosition, mode: SelectionMode) {
         let (point, side) = self.location(pos);
-        if start {
-            self.term.selection = Some(Selection::new(SelectionType::Simple, point, side));
-        } else if let Some(selection) = &mut self.term.selection {
+        self.term.selection = Some(Selection::new(mode.into(), point, side));
+    }
+
+    pub fn select_update(&mut self, pos: CellPosition) {
+        let (point, side) = self.location(pos);
+        if let Some(selection) = &mut self.term.selection {
             selection.update(point, side);
         }
+    }
+
+    pub fn select_clear(&mut self) {
+        self.term.selection = None;
     }
 
     pub fn copy(&self) -> Option<String> {
@@ -704,6 +1066,30 @@ impl Terminal {
 
     pub fn scroll(&mut self, delta: i32) {
         self.term.scroll_display(Scroll::Delta(delta));
+    }
+
+    pub fn scroll_to(&mut self, offset: usize) {
+        let history = self.term.grid().history_size();
+        let target = offset.min(history) as i32;
+        let current = self.term.grid().display_offset() as i32;
+        let delta = target - current;
+        if delta != 0 {
+            self.term.scroll_display(Scroll::Delta(delta));
+        }
+    }
+
+    pub fn scroll_page(&mut self, up: bool) {
+        self.term
+            .scroll_display(if up { Scroll::PageUp } else { Scroll::PageDown });
+    }
+
+    pub fn clear_scrollback(&mut self) {
+        self.term.grid_mut().clear_history();
+        self.term.scroll_display(Scroll::Bottom);
+        self.term.selection = None;
+        if !self.search_query.pattern.is_empty() {
+            self.recompute_search(false);
+        }
     }
 
     pub fn wheel(
@@ -865,6 +1251,12 @@ impl Terminal {
 
     pub fn input(&mut self, command: TerminalCommand) -> Result<Vec<u8>, &'static str> {
         let mode = *self.term.mode();
+        if let TerminalCommand::Key(key) = &command
+            && let Some(up) = local_scrollback_page(key, mode)
+        {
+            self.scroll_page(up);
+            return Ok(Vec::new());
+        }
         let bytes = match command {
             TerminalCommand::Key(key) => encode_key(&key, mode),
             TerminalCommand::Text(text) => text.into_bytes(),
@@ -881,24 +1273,36 @@ impl Terminal {
         Ok(bytes)
     }
 
-    pub fn replies(&self) -> Vec<String> {
+    pub fn drain_effects(&mut self) -> TerminalEffects {
         let size = WindowSize {
             num_lines: self.size.rows,
             num_cols: self.size.cols,
             cell_width: self.size.width / self.size.cols,
             cell_height: self.size.height / self.size.rows,
         };
-        self.events
-            .0
-            .lock()
-            .unwrap()
-            .drain(..)
-            .filter_map(|event| match event {
-                Event::PtyWrite(text) => Some(text),
-                Event::TextAreaSizeRequest(format) => Some(format(size)),
-                _ => None,
-            })
-            .collect()
+        let mut effects = TerminalEffects {
+            remote_cwd: self.osc7.take_cwd(),
+            ..TerminalEffects::default()
+        };
+        let allow_osc52 = self.options.osc52_clipboard == Osc52Mode::AllowWrite;
+        for event in self.events.0.lock().unwrap().drain(..) {
+            match event {
+                Event::PtyWrite(text) => effects.replies.push(text),
+                Event::TextAreaSizeRequest(format) => effects.replies.push(format(size)),
+                Event::ClipboardStore(_, text) if allow_osc52 && text.len() <= MAX_OSC52_BYTES => {
+                    effects.clipboard_store = Some(text);
+                }
+                Event::Title(raw) => {
+                    effects.title = Some(sanitize_terminal_title(&raw));
+                }
+                Event::ResetTitle => {
+                    effects.title = Some(None);
+                }
+                Event::Bell => effects.bell = true,
+                _ => {}
+            }
+        }
+        effects
     }
 }
 
@@ -1063,22 +1467,19 @@ mod tests {
         let mut term = Terminal::new(TerminalSize::measured(80.0, 36.0, 8.0, 18.0));
         term.feed(b"first\r\nsecond\r\nthird");
         term.scroll(1);
-        term.select(
+        term.select_start(
             CellPosition {
                 row: 0,
                 col: 0,
                 right_half: false,
             },
-            true,
+            SelectionMode::Simple,
         );
-        term.select(
-            CellPosition {
-                row: 0,
-                col: 4,
-                right_half: true,
-            },
-            false,
-        );
+        term.select_update(CellPosition {
+            row: 0,
+            col: 4,
+            right_half: true,
+        });
         assert_eq!(term.copy().as_deref(), Some("first"));
     }
 
@@ -1317,5 +1718,465 @@ mod tests {
         let frame = term.frame();
         assert_eq!(frame.search, SearchSummary::default());
         assert!(frame.search_highlights.is_empty());
+    }
+
+    #[test]
+    fn parses_osc7_paths_and_gates_osc52_clipboard_writes() {
+        assert_eq!(
+            parse_osc7_uri("file://prod-01/var/log/my%20app").map(|p| p.as_bytes().to_vec()),
+            Some(b"/var/log/my app".to_vec())
+        );
+        assert!(parse_osc7_uri("https://example.com/nope").is_none());
+
+        // Disabled OSC 52 by default must drop clipboard writes while still capturing OSC 7 + bell.
+        let mut term = Terminal::new(TerminalSize::measured(160.0, 54.0, 8.0, 18.0));
+        term.feed(b"\x1b]52;c;aGVsbG8=\x07\x1b]7;file://box/srv/app\x1b\\\x07");
+        let effects = term.drain_effects();
+        assert_eq!(effects.clipboard_store, None);
+        assert!(effects.bell);
+        assert_eq!(
+            effects.remote_cwd.as_ref().map(RemotePath::as_bytes),
+            Some(b"/srv/app".as_slice())
+        );
+
+        // Enabling OSC 52 live via apply_options allows clipboard writes.
+        term.apply_options(TerminalOptions {
+            osc52_clipboard: Osc52Mode::AllowWrite,
+            ..TerminalOptions::default()
+        });
+        term.feed(b"\x1b]52;c;aGVsbG8=\x07");
+        let effects = term.drain_effects();
+        assert_eq!(effects.clipboard_store.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn decscusr_overrides_cursor_shape_and_falls_back_to_app_settings_default() {
+        let mut term = Terminal::new_with_options(
+            TerminalSize::measured(160.0, 54.0, 8.0, 18.0),
+            TerminalOptions {
+                cursor_style: TerminalCursorStyle::Underline,
+                ..TerminalOptions::default()
+            },
+        );
+        assert_eq!(
+            term.frame().cursor.as_ref().map(|c| c.shape),
+            Some(CursorShape::Underline)
+        );
+
+        // Remote DECSCUSR beam (\x1b[5 q) overrides default
+        term.feed(b"\x1b[5 q");
+        assert_eq!(
+            term.frame().cursor.as_ref().map(|c| c.shape),
+            Some(CursorShape::Beam)
+        );
+
+        // Remote DECSCUSR block (\x1b[2 q) overrides to block
+        term.feed(b"\x1b[2 q");
+        assert_eq!(
+            term.frame().cursor.as_ref().map(|c| c.shape),
+            Some(CursorShape::Block)
+        );
+
+        // DECSCUSR 0 (\x1b[0 q) restores the configured AppSettings default
+        term.feed(b"\x1b[0 q");
+        assert_eq!(
+            term.frame().cursor.as_ref().map(|c| c.shape),
+            Some(CursorShape::Underline)
+        );
+    }
+
+    #[test]
+    fn wide_glyphs_and_sgr_text_attributes_populate_cell_flags() {
+        use crate::domain::terminal_render::cell_span_cols;
+
+        let mut term = Terminal::new(TerminalSize::measured(160.0, 54.0, 8.0, 18.0));
+        // Wide CJK char followed by styled attributes: dim, inverse, strikeout, double underline, undercurl
+        term.feed(
+            "漢\x1b[2mD\x1b[0m\x1b[7mI\x1b[0m\x1b[9mS\x1b[0m\x1b[4:2mU\x1b[0m\x1b[4:3mC\x1b[0m"
+                .as_bytes(),
+        );
+        let frame = term.frame();
+        let row0: Vec<&TerminalCell> = frame.cells.iter().filter(|c| c.row == 0).collect();
+
+        assert_eq!(row0[0].ch, '漢');
+        assert!(row0[0].flags.contains(Flags::WIDE_CHAR));
+        assert_eq!(cell_span_cols(row0[0].col, 20, true, false), 2);
+        assert!(row0[1].flags.contains(Flags::WIDE_CHAR_SPACER));
+        assert_eq!(cell_span_cols(row0[1].col, 20, false, true), 0);
+
+        assert_eq!(row0[2].ch, 'D');
+        assert!(row0[2].flags.contains(Flags::DIM));
+        assert_eq!(row0[3].ch, 'I');
+        assert!(row0[3].flags.contains(Flags::INVERSE));
+        assert_eq!(row0[4].ch, 'S');
+        assert!(row0[4].flags.contains(Flags::STRIKEOUT));
+        assert_eq!(row0[5].ch, 'U');
+        assert!(row0[5].flags.contains(Flags::DOUBLE_UNDERLINE));
+        assert_eq!(row0[6].ch, 'C');
+        assert!(row0[6].flags.contains(Flags::UNDERCURL));
+    }
+
+    #[test]
+    fn altgr_composed_characters_pass_through_while_real_ctrl_alt_chords_remain_escaped() {
+        let mode = TermMode::empty();
+        for (raw_key, composed) in [
+            ("<", "|"),
+            ("+", "~"),
+            ("7", "{"),
+            ("0", "}"),
+            ("8", "["),
+            ("9", "]"),
+            ("ß", "\\"),
+            ("q", "@"),
+            ("e", "€"),
+        ] {
+            let key = KeyStroke {
+                key: raw_key.into(),
+                text: Some(composed.into()),
+                ctrl: true,
+                alt: true,
+                shift: false,
+            };
+            assert_eq!(
+                encode_key(&key, mode),
+                composed.as_bytes(),
+                "AltGr+{raw_key} should emit {composed:?}"
+            );
+        }
+
+        // Real Ctrl+Alt+C (no printable text or control char) still emits ESC + ETX
+        let ctrl_alt_c = KeyStroke {
+            key: "c".into(),
+            text: Some("\x03".into()),
+            ctrl: true,
+            alt: true,
+            shift: false,
+        };
+        assert_eq!(encode_key(&ctrl_alt_c, mode), vec![0x1b, 0x03]);
+
+        // Real Alt+b and Ctrl+Alt+Backspace still emit escape sequences
+        let alt_b = KeyStroke {
+            key: "b".into(),
+            text: Some("b".into()),
+            ctrl: false,
+            alt: true,
+            shift: false,
+        };
+        assert_eq!(encode_key(&alt_b, mode), b"\x1bb");
+
+        let ctrl_alt_bs = KeyStroke {
+            key: "backspace".into(),
+            text: Some("\x08".into()),
+            ctrl: true,
+            alt: true,
+            shift: false,
+        };
+        assert_eq!(encode_key(&ctrl_alt_bs, mode), vec![0x1b, 0x08]);
+    }
+
+    #[test]
+    fn encodes_shell_editing_chords_and_shift_enter() {
+        let normal = TermMode::empty();
+        let app_cursor = TermMode::APP_CURSOR;
+        let kitty = TermMode::DISAMBIGUATE_ESC_CODES;
+
+        let chord = |name: &str, ctrl: bool, alt: bool, shift: bool| KeyStroke {
+            key: name.into(),
+            text: None,
+            ctrl,
+            alt,
+            shift,
+        };
+
+        assert_eq!(
+            encode_key(&chord("backspace", true, false, false), normal),
+            b"\x08"
+        );
+        assert_eq!(
+            encode_key(&chord("backspace", false, true, false), normal),
+            b"\x1b\x7f"
+        );
+        assert_eq!(
+            encode_key(&chord("left", true, false, false), normal),
+            b"\x1b[1;5D"
+        );
+        assert_eq!(
+            encode_key(&chord("right", true, false, false), normal),
+            b"\x1b[1;5C"
+        );
+        assert_eq!(
+            encode_key(&chord("left", false, true, false), normal),
+            b"\x1b[1;3D"
+        );
+        assert_eq!(
+            encode_key(&chord("right", false, true, false), normal),
+            b"\x1b[1;3C"
+        );
+        assert_eq!(
+            encode_key(&chord("home", false, false, false), normal),
+            b"\x1b[H"
+        );
+        assert_eq!(
+            encode_key(&chord("end", false, false, false), normal),
+            b"\x1b[F"
+        );
+        assert_eq!(
+            encode_key(&chord("home", false, false, false), app_cursor),
+            b"\x1bOH"
+        );
+        assert_eq!(
+            encode_key(&chord("end", false, false, false), app_cursor),
+            b"\x1bOF"
+        );
+        assert_eq!(
+            encode_key(&chord("insert", false, false, false), normal),
+            b"\x1b[2~"
+        );
+        assert_eq!(
+            encode_key(&chord("enter", false, false, true), normal),
+            b"\x1b\r"
+        );
+        assert_eq!(
+            encode_key(&chord("enter", false, false, true), kitty),
+            b"\x1b[13;2u"
+        );
+    }
+
+    #[test]
+    fn semantic_word_line_selection_and_single_click_clear() {
+        // 20 cols × 5 rows so all 3 lines + the 2-row wrapped line remain visible
+        let mut term = Terminal::new(TerminalSize::measured(160.0, 90.0, 8.0, 18.0));
+        term.feed(b"cp /var/log/a.log\r\n");
+        term.feed(b"ssh 192.168.1.42\r\n");
+        term.feed(b"ls --max-depth\r\n");
+        term.feed(b"0123456789abcdefghijWRAP!!");
+
+        // Double-click inside path selects the entire path token
+        term.select_start(
+            CellPosition {
+                row: 0,
+                col: 6,
+                right_half: false,
+            },
+            SelectionMode::Semantic,
+        );
+        assert_eq!(term.copy().as_deref(), Some("/var/log/a.log"));
+        assert!(term.frame().has_selection);
+
+        // Double-click inside IPv4 address selects the full IP
+        term.select_start(
+            CellPosition {
+                row: 1,
+                col: 8,
+                right_half: false,
+            },
+            SelectionMode::Semantic,
+        );
+        assert_eq!(term.copy().as_deref(), Some("192.168.1.42"));
+
+        // Double-click inside CLI flag selects the full flag
+        term.select_start(
+            CellPosition {
+                row: 2,
+                col: 7,
+                right_half: false,
+            },
+            SelectionMode::Semantic,
+        );
+        assert_eq!(term.copy().as_deref(), Some("--max-depth"));
+
+        // Triple-click on a wrapped line selects both wrapped rows as one logical line
+        term.select_start(
+            CellPosition {
+                row: 3,
+                col: 2,
+                right_half: false,
+            },
+            SelectionMode::Lines,
+        );
+        // After the 26-char wrapped line scrolled row 0 off, the wrapped line occupies rows 2..=3
+        let wrapped = term.copy().unwrap_or_default();
+        assert!(
+            wrapped.contains("0123456789abcdefghijWRAP!!"),
+            "expected full wrapped line, got {wrapped:?}"
+        );
+
+        // Single-click (Simple without drag) clears visible selection
+        term.select_start(
+            CellPosition {
+                row: 0,
+                col: 0,
+                right_half: false,
+            },
+            SelectionMode::Simple,
+        );
+        assert_eq!(term.copy(), None);
+        assert!(!term.frame().has_selection);
+    }
+
+    #[test]
+    fn shift_page_scrolls_locally_pins_on_output_snaps_on_input_and_respects_scrollback_limit() {
+        let mut term = Terminal::new_with_options(
+            TerminalSize::measured(160.0, 72.0, 8.0, 18.0), // 20×4
+            TerminalOptions {
+                scrollback_lines: 25,
+                ..TerminalOptions::default()
+            },
+        );
+        for i in 0..40 {
+            term.feed(format!("line-{i:02}\r\n").as_bytes());
+        }
+        let frame = term.frame();
+        assert_eq!(frame.history_size, 25);
+        assert_eq!(frame.display_offset, 0);
+
+        // Shift+PgUp scrolls locally without emitting PTY bytes
+        let shift_pgup = KeyStroke {
+            key: "pageup".into(),
+            text: None,
+            ctrl: false,
+            alt: false,
+            shift: true,
+        };
+        let shift_pgdn = KeyStroke {
+            key: "pagedown".into(),
+            text: None,
+            ctrl: false,
+            alt: false,
+            shift: true,
+        };
+        assert!(
+            term.input(TerminalCommand::Key(shift_pgup.clone()))
+                .unwrap()
+                .is_empty()
+        );
+        let scrolled_offset = term.frame().display_offset;
+        assert!(scrolled_offset > 0);
+
+        // Live output while scrolled up keeps the viewport pinned (advances display_offset)
+        term.feed(b"live-1\r\nlive-2\r\n");
+        assert!(term.frame().display_offset >= scrolled_offset);
+
+        // Shift+PgDn scrolls back toward bottom
+        assert!(
+            term.input(TerminalCommand::Key(shift_pgdn))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(term.frame().display_offset < scrolled_offset + 2);
+
+        // Scroll up again, then keyboard input snaps viewport to bottom
+        term.scroll(10);
+        assert!(term.frame().display_offset > 0);
+        let bytes = term.input(TerminalCommand::Key(stroke("a"))).unwrap();
+        assert_eq!(bytes, b"a");
+        assert_eq!(term.frame().display_offset, 0);
+
+        // Clear scrollback empties history cleanly
+        term.clear_scrollback();
+        assert_eq!(term.frame().history_size, 0);
+        assert_eq!(term.frame().display_offset, 0);
+
+        // In ALT_SCREEN, Shift+PgUp forwards escape sequence to remote app instead of local scroll
+        term.feed(b"\x1b[?1049h");
+        assert_eq!(
+            term.input(TerminalCommand::Key(shift_pgup)).unwrap(),
+            b"\x1b[5;2~"
+        );
+    }
+
+    #[test]
+    fn osc52_decodes_base64_enforces_size_cap_and_never_allows_reads() {
+        let mut term = Terminal::new_with_options(
+            TerminalSize::measured(160.0, 54.0, 8.0, 18.0),
+            TerminalOptions {
+                osc52_clipboard: Osc52Mode::AllowWrite,
+                ..TerminalOptions::default()
+            },
+        );
+
+        // UTF-8 payload ("café") encoded as base64: "Y2Fmw6k="
+        term.feed(b"\x1b]52;c;Y2Fmw6k=\x07");
+        let effects = term.drain_effects();
+        assert_eq!(effects.clipboard_store.as_deref(), Some("café"));
+        assert!(effects.replies.is_empty());
+
+        // Remote clipboard read probes (`?`) MUST NEVER elicit a PTY reply
+        term.feed(b"\x1b]52;c;?\x07\x1b]52;p;?\x1b\\");
+        let effects = term.drain_effects();
+        assert_eq!(effects.clipboard_store, None);
+        assert!(effects.replies.is_empty());
+
+        // Oversized (> 1 MiB) decoded payload must be rejected safely
+        // 3 bytes ("AAA") -> 4 base64 chars ("QUFB"); repeat to exceed MAX_OSC52_BYTES
+        let blocks = (MAX_OSC52_BYTES / 3) + 2;
+        let mut huge = Vec::with_capacity(blocks * 4 + 16);
+        huge.extend_from_slice(b"\x1b]52;c;");
+        for _ in 0..blocks {
+            huge.extend_from_slice(b"QUFB");
+        }
+        huge.push(0x07);
+        term.feed(&huge);
+        let effects = term.drain_effects();
+        assert_eq!(effects.clipboard_store, None);
+    }
+
+    #[test]
+    fn osc7_validates_percent_decoding_posix_paths_and_terminators() {
+        // Empty hostname (`file:///...`), UTF-8 percent-decoding, and POSIX dot normalization
+        assert_eq!(
+            parse_osc7_uri("file:///home/user/caf%C3%A9/./logs/..").map(|p| p.as_bytes().to_vec()),
+            Some("/home/user/café".as_bytes().to_vec())
+        );
+        // Rejects non-file schemes, missing path, malformed percent escapes, invalid UTF-8, NUL
+        assert!(parse_osc7_uri("http://box/tmp").is_none());
+        assert!(parse_osc7_uri("file://box-only").is_none());
+        assert!(parse_osc7_uri("file://box/bad%2").is_none());
+        assert!(parse_osc7_uri("file://box/bad%ZZ").is_none());
+        assert!(parse_osc7_uri("file://box/bad%FF").is_none());
+        assert!(parse_osc7_uri("file://box/bad%00nul").is_none());
+
+        // OSC 7 terminated with BEL should report CWD without firing a spurious visual bell
+        let mut term = Terminal::new(TerminalSize::measured(160.0, 54.0, 8.0, 18.0));
+        term.feed(b"\x1b]7;file://web-01/var/www/my%20site\x07");
+        let effects = term.drain_effects();
+        assert_eq!(
+            effects.remote_cwd.as_ref().map(RemotePath::as_bytes),
+            Some(b"/var/www/my site".as_slice())
+        );
+        assert!(!effects.bell);
+    }
+
+    #[test]
+    fn osc0_and_osc2_titles_sanitize_and_fall_back_when_empty_or_reset() {
+        assert_eq!(sanitize_terminal_title("   "), None);
+        assert_eq!(
+            sanitize_terminal_title("  vim\x07\x1b main.rs  ").as_deref(),
+            Some("vim main.rs")
+        );
+        let long = "x".repeat(200);
+        let capped = sanitize_terminal_title(&long).unwrap();
+        assert!(capped.ends_with('…'));
+        assert!(capped.chars().count() == MAX_TITLE_CHARS + 1);
+
+        let mut term = Terminal::new(TerminalSize::measured(160.0, 54.0, 8.0, 18.0));
+        // OSC 0 sets icon+window title
+        term.feed(b"\x1b]0;nvim Cargo.toml\x07");
+        let effects = term.drain_effects();
+        assert_eq!(effects.title, Some(Some("nvim Cargo.toml".to_owned())));
+        assert!(!effects.bell);
+
+        // OSC 2 with ST terminator updates title
+        term.feed(b"\x1b]2;deploy@prod: /srv/app\x1b\\");
+        let effects = term.drain_effects();
+        assert_eq!(
+            effects.title,
+            Some(Some("deploy@prod: /srv/app".to_owned()))
+        );
+
+        // Empty OSC 2 resets to None (UI falls back to user@host)
+        term.feed(b"\x1b]2;\x07");
+        let effects = term.drain_effects();
+        assert_eq!(effects.title, Some(None));
     }
 }

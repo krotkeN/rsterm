@@ -103,6 +103,7 @@ pub fn parse_config(reader: &mut impl BufRead, home: &Path) -> Result<Vec<Host>,
                 proxy_jump,
                 forward_agent,
                 forward_agent_socket,
+                overrides: Default::default(),
             });
         }
     }
