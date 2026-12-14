@@ -4,10 +4,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::theme::metrics::{
-    CONTROL_FONT_SIZE, CONTROL_HEIGHT, CONTROL_PADDING_X, CONTROL_RADIUS, FOCUS_RING_WIDTH,
-    HAIRLINE, TOOLBAR_CONTROL_HEIGHT, TOOLBAR_CONTROL_PADDING_X,
+    CONTROL_MD_FONT_SIZE, CONTROL_MD_HEIGHT, CONTROL_MD_PADDING_X, CONTROL_RADIUS,
+    CONTROL_SM_FONT_SIZE, CONTROL_SM_HEIGHT, CONTROL_SM_PADDING_X, FOCUS_RING_WIDTH, HAIRLINE,
 };
-use crate::theme::tokens::{RADIUS_SM, SPACE_SM, SPACE_XS};
+use crate::theme::tokens::SPACE_SM;
 use crate::ui::{icon, row};
 
 /// Uniform visual hierarchy shared by every button across modals, drawers, and toolbars.
@@ -17,6 +17,7 @@ pub(in crate::ui) enum ButtonVariant {
     Secondary,
     Ghost,
     Danger,
+    Disabled,
 }
 
 /// Standardized button density tiers.
@@ -24,7 +25,7 @@ pub(in crate::ui) enum ButtonVariant {
 pub(in crate::ui) enum ButtonSize {
     /// Form, settings, and dialog buttons (`34px` height, `12px` x-padding, `13px` label).
     Standard,
-    /// Inline toolbar / row-action buttons (`28px` accessible height floor, `8px` x-padding).
+    /// Sidebar and inline actions (`30px` height, `10px` x-padding, `12px` label).
     Compact,
 }
 
@@ -133,21 +134,30 @@ impl ActionButton {
                     theme.danger.opacity(0.55),
                     theme.danger,
                 ),
+                ButtonVariant::Disabled => (
+                    theme.popover,
+                    theme.popover,
+                    theme.popover,
+                    theme.muted_foreground,
+                    theme.muted_foreground,
+                    theme.border,
+                    theme.border,
+                ),
             };
         let (height, pad_x, font_size, radius, gap) = match size {
             ButtonSize::Standard => (
-                CONTROL_HEIGHT,
-                CONTROL_PADDING_X,
-                CONTROL_FONT_SIZE,
+                CONTROL_MD_HEIGHT,
+                CONTROL_MD_PADDING_X,
+                CONTROL_MD_FONT_SIZE,
                 CONTROL_RADIUS,
                 SPACE_SM,
             ),
             ButtonSize::Compact => (
-                TOOLBAR_CONTROL_HEIGHT,
-                TOOLBAR_CONTROL_PADDING_X,
-                px(12.0),
-                RADIUS_SM,
-                SPACE_XS,
+                CONTROL_SM_HEIGHT,
+                CONTROL_SM_PADDING_X,
+                CONTROL_SM_FONT_SIZE,
+                CONTROL_RADIUS,
+                SPACE_SM,
             ),
         };
         let focus = theme.ring;
@@ -169,10 +179,13 @@ impl ActionButton {
             .text_color(foreground)
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap()
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover_bg).border_color(hover_border))
-            .active(move |style| style.bg(active_bg))
-            .focus_visible(move |style| style.border(FOCUS_RING_WIDTH).border_color(focus))
+            .when(variant != ButtonVariant::Disabled, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover_bg).border_color(hover_border))
+                    .active(move |style| style.bg(active_bg))
+                    .focus_visible(move |style| style.border(FOCUS_RING_WIDTH).border_color(focus))
+            })
             .children(glyph.map(|glyph| icon(glyph, icon_color)))
             .when(has_label, |btn| btn.child(label))
     }

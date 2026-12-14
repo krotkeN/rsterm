@@ -71,6 +71,7 @@ actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
+    crate::ui::bind_context_menu_keys(cx);
     macro_rules! shortcut {
         ($key:literal) => {
             if cfg!(target_os = "macos") {

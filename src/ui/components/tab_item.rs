@@ -3,9 +3,9 @@ use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::theme::metrics::{CHROME_BAR_HEIGHT, FOCUS_RING_WIDTH, ICON_BUTTON_SIZE};
-use crate::theme::tokens::{RADIUS_SM, SPACE_MD, SPACE_SM, SPACE_XS};
-use crate::ui::{HAIRLINE, dot, icon, mono, row};
+use crate::theme::metrics::CHROME_BAR_HEIGHT;
+use crate::theme::tokens::{SPACE_MD, SPACE_SM, SPACE_XS};
+use crate::ui::{HAIRLINE, dot, icon_button, mono, row};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui) enum TabItemState {
@@ -90,22 +90,12 @@ impl TabItem {
 
     pub fn close_icon(id: usize, cx: &App) -> Stateful<Div> {
         let theme = cx.theme();
-        let hover = theme.popover;
-        let active = theme.popover.opacity(0.75);
-        let focus = theme.ring;
-        row()
-            .id(("CloseTab", id))
-            .size(ICON_BUTTON_SIZE)
-            .justify_center()
-            .rounded(RADIUS_SM)
-            .border(HAIRLINE)
-            .border_color(Hsla::transparent_black())
-            .flex_shrink_0()
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .active(move |style| style.bg(active))
-            .focus_visible(move |style| style.border(FOCUS_RING_WIDTH).border_color(focus))
-            .tooltip(|window, cx| Tooltip::new("Close Tab").build(window, cx))
-            .child(icon(IconName::X, theme.secondary_foreground))
+        icon_button(
+            ("CloseTab", id),
+            IconName::X,
+            theme.secondary_foreground,
+            cx,
+        )
+        .tooltip(|window, cx| Tooltip::new("Close Tab").build(window, cx))
     }
 }

@@ -1,3 +1,4 @@
+use crate::ui::components::ControlStyle as _;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -36,8 +37,10 @@ use crate::app::{
     TERMINAL_SEARCH_CONTEXT, TerminalBackTab, TerminalCopy, TerminalCtrlD, TerminalEof,
     TerminalInterrupt, TerminalPaste, TerminalTab, ToggleTerminalSearch,
 };
-use crate::theme::metrics::{FOCUS_RING_WIDTH, PANE_HEADER_HEIGHT, TOOLBAR_CONTROL_HEIGHT};
-use crate::theme::tokens::{RADIUS_MD, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
+use crate::theme::metrics::{
+    CONTROL_MD_HEIGHT, CONTROL_SM_HEIGHT, FOCUS_RING_WIDTH, PANE_HEADER_HEIGHT,
+};
+use crate::theme::tokens::{RADIUS_MD, SPACE_MD, SPACE_SM, SPACE_XS};
 use crate::ui::{
     HAIRLINE, WorkspaceMain, column, disabled_icon_button, icon, icon_button, mono, row,
     terminal_background_for, v_separator,
@@ -443,8 +446,7 @@ impl TerminalPane {
                         .min_w_0()
                         .overflow_hidden()
                         .flex_shrink_0()
-                        .pl(SPACE_MD)
-                        .pr(SPACE_SM)
+                        .px(SPACE_MD)
                         .gap(SPACE_XS)
                         .border_b(HAIRLINE)
                         .border_color(if bell_flash { theme.ring } else { theme.border })
@@ -727,8 +729,7 @@ impl TerminalPane {
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .px(SPACE_LG)
-                    .py(SPACE_MD)
+                    .p(SPACE_MD)
                     .when(is_link_hovered, |el| el.cursor_pointer())
                     .on_hover(cx.listener(move |_, hovered: &bool, _, cx| {
                         if hover_vp.hovered_content.replace(*hovered) != *hovered {
@@ -1198,7 +1199,7 @@ impl TerminalPane {
             .top(SPACE_SM)
             .right(SPACE_SM)
             .occlude()
-            .h(px(34.0))
+            .h(CONTROL_MD_HEIGHT)
             .px(SPACE_SM)
             .gap(SPACE_XS)
             .rounded(RADIUS_MD)
@@ -1224,6 +1225,7 @@ impl TerminalPane {
             .child(
                 div().w(px(164.0)).min_w_0().child(
                     Input::new(search.input)
+                        .control_sm()
                         .appearance(false)
                         .focus_bordered(false)
                         .text_size(theme.font_size)
@@ -1246,12 +1248,10 @@ impl TerminalPane {
             .child(
                 row()
                     .id("TerminalSearchCase")
-                    .h(TOOLBAR_CONTROL_HEIGHT)
-                    .min_w(TOOLBAR_CONTROL_HEIGHT)
-                    .px(SPACE_XS)
+                    .control_sm()
+                    .min_w(CONTROL_SM_HEIGHT)
                     .flex_shrink_0()
                     .justify_center()
-                    .rounded(RADIUS_SM)
                     .cursor_pointer()
                     .border(HAIRLINE)
                     .when_else(

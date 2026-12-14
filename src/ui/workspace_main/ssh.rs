@@ -1,3 +1,4 @@
+use crate::ui::components::ControlStyle as _;
 use gpui_kit::component::{
     ActiveTheme as _,
     input::{Input, InputEvent, InputState},
@@ -493,7 +494,7 @@ impl WorkspaceMain {
                         .border(HAIRLINE)
                         .border_color(theme.border)
                         .bg(theme.background)
-                        .child(Input::new(input).appearance(false).p_0()),
+                        .child(Input::new(input).control_md().appearance(false).p_0()),
                 )
                 .child(
                     row()

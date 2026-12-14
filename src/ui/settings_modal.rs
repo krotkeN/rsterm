@@ -25,8 +25,8 @@ use rsterm::domain::{
 
 use crate::app::CloseOverlay;
 use crate::theme::metrics::{
-    CONTROL_FONT_SIZE, CONTROL_HEIGHT, CONTROL_PADDING_X, CONTROL_RADIUS, FOCUS_RING_WIDTH,
-    SETTING_ROW_MIN_HEIGHT, SETTINGS_CONTROL_WIDTH, TOOLBAR_CONTROL_HEIGHT,
+    CONTROL_MD_FONT_SIZE, CONTROL_MD_HEIGHT, CONTROL_RADIUS, FOCUS_RING_WIDTH,
+    SETTING_ROW_MIN_HEIGHT, SETTINGS_CONTROL_WIDTH,
 };
 use crate::theme::tokens::{
     RADIUS_LG, RADIUS_MD, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS,
@@ -34,7 +34,7 @@ use crate::theme::tokens::{
 
 use super::{
     BODY_LINE, HAIRLINE, column,
-    components::{ActionButton, ButtonSize, ButtonVariant},
+    components::{ActionButton, ButtonSize, ButtonVariant, ControlStyle as _},
     icon, icon_button, mono, row, separator,
 };
 
@@ -749,20 +749,6 @@ impl SettingsModal {
             ))
             .child(div().pt(SPACE_SM).child(section_heading("Toolbar Buttons", cx)))
             .child(setting_row(
-                "Quick Connect Pill",
-                "Show the Quick Connect search pill in the title bar (falls back to a compact + button when hidden).",
-                Switch::new("SettingsShowQuickConnect")
-                    .checked(toolbar.show_quick_connect)
-                    .accessibility_label("Quick Connect Pill")
-                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                        this.update_settings(cx, |s| {
-                            s.workspace.toolbar.show_quick_connect = *checked
-                        });
-                    })),
-                cx,
-            ))
-            .child(separator(cx))
-            .child(setting_row(
                 "Split Pane Buttons",
                 "Show horizontal and vertical split buttons in each terminal pane header.",
                 Switch::new("SettingsShowSplitButtons")
@@ -1004,7 +990,7 @@ impl SettingsModal {
                 "UI Color Theme",
                 "Select a built-in or imported theme for the workspace chrome.",
                 div().w(SETTINGS_CONTROL_WIDTH).child(
-                    Select::new(&self.ui_theme_select)
+                    Select::new(&self.ui_theme_select).control_md()
                         .accessibility_label("UI Color Theme"),
                 ),
                 cx,
@@ -1014,7 +1000,7 @@ impl SettingsModal {
                 "Terminal Color Scheme",
                 "Link the terminal ANSI palette to the UI theme or pick an independent terminal theme.",
                 div().w(SETTINGS_CONTROL_WIDTH).child(
-                    Select::new(&self.terminal_theme_select)
+                    Select::new(&self.terminal_theme_select).control_md()
                         .accessibility_label("Terminal Color Scheme"),
                 ),
                 cx,
@@ -1069,7 +1055,7 @@ impl SettingsModal {
                 "UI Font Family",
                 ui_font_desc,
                 div().w(SETTINGS_CONTROL_WIDTH).child(
-                    Select::new(&self.ui_font_select)
+                    Select::new(&self.ui_font_select).control_md()
                         .accessibility_label("UI Font Family"),
                 ),
                 cx,
@@ -1147,7 +1133,11 @@ impl SettingsModal {
         let theme = cx.theme();
         let scrollback_control = row()
             .gap(SPACE_XS)
-            .child(div().w(px(100.0)).child(Input::new(&self.scrollback_input)))
+            .child(
+                div()
+                    .w(px(100.0))
+                    .child(Input::new(&self.scrollback_input).control_md()),
+            )
             .children(
                 [(10_000usize, "10k"), (50_000, "50k"), (100_000, "100k")].map(
                     |(preset, label)| {
@@ -1162,8 +1152,7 @@ impl SettingsModal {
                         let focus = theme.ring;
                         div()
                             .id(("SettingsScrollPreset", preset))
-                            .px(SPACE_SM)
-                            .h(CONTROL_HEIGHT)
+                            .control_md()
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1171,7 +1160,7 @@ impl SettingsModal {
                             .border(HAIRLINE)
                             .border_color(border)
                             .bg(bg)
-                            .text_size(CONTROL_FONT_SIZE)
+                            .text_size(CONTROL_MD_FONT_SIZE)
                             .font_weight(if active {
                                 FontWeight::MEDIUM
                             } else {
@@ -1203,7 +1192,7 @@ impl SettingsModal {
                 "Terminal Font Family",
                 term_font_desc,
                 div().w(SETTINGS_CONTROL_WIDTH).child(
-                    Select::new(&self.terminal_font_select)
+                    Select::new(&self.terminal_font_select).control_md()
                         .accessibility_label("Terminal Font Family"),
                 ),
                 cx,
@@ -1383,7 +1372,7 @@ impl SettingsModal {
             .child(setting_row(
                 "SSH Keepalive Interval (seconds)",
                 "Send keepalive probes every N seconds (0 disables keepalives). Applies to new connections.",
-                div().w(px(104.0)).child(Input::new(&self.keepalive_input)),
+                div().w(px(104.0)).child(Input::new(&self.keepalive_input).control_md()),
                 cx,
             ))
             .child(separator(cx))
@@ -1392,7 +1381,7 @@ impl SettingsModal {
                 "Pre-filled port for new hosts and ad-hoc Quick Connect destinations without :port.",
                 div()
                     .w(px(104.0))
-                    .child(Input::new(&self.default_port_input)),
+                    .child(Input::new(&self.default_port_input).control_md()),
                 cx,
             ))
             .child(separator(cx))
@@ -1606,8 +1595,7 @@ impl Render for SettingsModal {
                                 let focus = theme.ring;
                                 row()
                                     .id(("SettingsCat", cat as usize))
-                                    .h(CONTROL_HEIGHT)
-                                    .px(SPACE_MD)
+                                    .control_md()
                                     .gap(SPACE_SM)
                                     .rounded(CONTROL_RADIUS)
                                     .border(HAIRLINE)
@@ -1640,7 +1628,7 @@ impl Render for SettingsModal {
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(CONTROL_FONT_SIZE)
+                                            .text_size(CONTROL_MD_FONT_SIZE)
                                             .text_color(if selected {
                                                 theme.foreground
                                             } else {
@@ -1789,7 +1777,7 @@ fn setting_row(
                 .gap(px(3.0))
                 .child(
                     div()
-                        .text_size(CONTROL_FONT_SIZE)
+                        .text_size(CONTROL_MD_FONT_SIZE)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.foreground)
                         .child(title),
@@ -1801,7 +1789,12 @@ fn setting_row(
                         .child(description.into()),
                 ),
         )
-        .child(div().flex_shrink_0().child(control))
+        .child(
+            row()
+                .flex_shrink_0()
+                .min_h(CONTROL_MD_HEIGHT)
+                .child(control),
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1815,68 +1808,42 @@ fn stepper_control(
     on_dec: impl Fn(&mut SettingsModal, &mut Window, &mut Context<SettingsModal>) + 'static,
     on_inc: impl Fn(&mut SettingsModal, &mut Window, &mut Context<SettingsModal>) + 'static,
 ) -> Div {
-    let theme = cx.theme();
-    let focus = theme.ring;
-    let hover = theme.popover.opacity(0.85);
-    let active = theme.background;
+    let step = |id, glyph, enabled| {
+        ActionButton::styled(
+            id,
+            "",
+            Some(glyph),
+            if enabled {
+                ButtonVariant::Secondary
+            } else {
+                ButtonVariant::Disabled
+            },
+            ButtonSize::Standard,
+            cx,
+        )
+        .size(CONTROL_MD_HEIGHT)
+        .px_0()
+    };
     row()
         .gap(SPACE_XS)
         .flex_shrink_0()
         .child(
-            div()
-                .id(dec_id)
-                .size(CONTROL_HEIGHT)
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(CONTROL_RADIUS)
-                .border(HAIRLINE)
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .text_size(px(15.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.foreground)
-                .when(can_dec, |el| {
-                    el.cursor_pointer()
-                        .hover(move |s| s.bg(hover).border_color(focus))
-                        .active(move |s| s.bg(active))
-                        .focus_visible(move |s| s.border(FOCUS_RING_WIDTH).border_color(focus))
-                        .on_click(cx.listener(move |this, _, window, cx| on_dec(this, window, cx)))
-                })
-                .when(!can_dec, |el| el.opacity(0.42))
-                .child("−"),
+            step(dec_id, IconName::Minus, can_dec).when(can_dec, |button| {
+                button.on_click(cx.listener(move |this, _, window, cx| on_dec(this, window, cx)))
+            }),
         )
         .child(
             mono(cx)
                 .w(px(64.0))
                 .text_center()
-                .text_size(CONTROL_FONT_SIZE)
-                .text_color(theme.foreground)
+                .text_size(CONTROL_MD_FONT_SIZE)
+                .text_color(cx.theme().foreground)
                 .child(value_label.into()),
         )
         .child(
-            div()
-                .id(inc_id)
-                .size(CONTROL_HEIGHT)
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(CONTROL_RADIUS)
-                .border(HAIRLINE)
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .text_size(px(15.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.foreground)
-                .when(can_inc, |el| {
-                    el.cursor_pointer()
-                        .hover(move |s| s.bg(hover).border_color(focus))
-                        .active(move |s| s.bg(active))
-                        .focus_visible(move |s| s.border(FOCUS_RING_WIDTH).border_color(focus))
-                        .on_click(cx.listener(move |this, _, window, cx| on_inc(this, window, cx)))
-                })
-                .when(!can_inc, |el| el.opacity(0.42))
-                .child("+"),
+            step(inc_id, IconName::Plus, can_inc).when(can_inc, |button| {
+                button.on_click(cx.listener(move |this, _, window, cx| on_inc(this, window, cx)))
+            }),
         )
 }
 
@@ -1887,51 +1854,27 @@ fn segmented_control<T: Copy + Eq + 'static>(
     cx: &mut Context<SettingsModal>,
     on_select: impl Fn(T, &mut SettingsModal, &mut Window, &mut Context<SettingsModal>) + Copy + 'static,
 ) -> Div {
-    let theme = cx.theme();
-    let focus = theme.ring;
-    let hover = theme.popover.opacity(0.65);
     row()
-        .h(CONTROL_HEIGHT)
-        .p(px(2.0))
-        .gap(px(2.0))
-        .rounded(CONTROL_RADIUS)
-        .border(HAIRLINE)
-        .border_color(theme.border)
-        .bg(theme.background)
-        .children(options.iter().enumerate().map(|(idx, &(label, value))| {
+        .gap(SPACE_XS)
+        .children(options.iter().enumerate().map(|(index, &(label, value))| {
             let selected = value == current;
-            div()
-                .id((id, idx))
-                .px(CONTROL_PADDING_X)
-                .h(TOOLBAR_CONTROL_HEIGHT)
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(RADIUS_SM)
-                .border(HAIRLINE)
-                .border_color(if selected {
-                    theme.ring
+            ActionButton::styled(
+                (id, index),
+                label,
+                None,
+                if selected {
+                    ButtonVariant::Primary
                 } else {
-                    Hsla::transparent_black()
-                })
-                .when(selected, |el| el.bg(theme.popover))
-                .when(!selected, |el| el.hover(move |s| s.bg(hover)))
-                .focus_visible(move |s| s.border(FOCUS_RING_WIDTH).border_color(focus))
-                .text_size(px(12.0))
-                .text_color(if selected {
-                    theme.foreground
-                } else {
-                    theme.secondary_foreground
-                })
-                .when(selected, |el| el.font_weight(FontWeight::MEDIUM))
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if !selected {
-                        on_select(value, this, window, cx);
-                    }
-                }))
-                .child(label)
+                    ButtonVariant::Secondary
+                },
+                ButtonSize::Standard,
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if !selected {
+                    on_select(value, this, window, cx);
+                }
+            }))
         }))
 }
 

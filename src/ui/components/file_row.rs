@@ -1,3 +1,4 @@
+use crate::theme::metrics::CONTROL_SM_HEIGHT;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -7,7 +8,7 @@ use rsterm::domain::{
     transfer::{SftpEntry, SftpKind, format_permissions, format_size, remote_path::display_name},
 };
 
-use crate::theme::tokens::{SPACE_SM, SPACE_XS};
+use crate::theme::tokens::{SPACE_MD, SPACE_XS};
 use crate::ui::{HAIRLINE, icon, row};
 
 pub(in crate::ui) struct FileRow;
@@ -103,7 +104,7 @@ impl FileRow {
         let [name, size, perms, modified] = cells;
         Self::columns(cx)
             .id("FileTableHeader")
-            .h(px(30.0))
+            .h(CONTROL_SM_HEIGHT)
             .bg(cx.theme().popover)
             .child(div().flex_1().min_w_0().overflow_hidden().child(name))
             .children(Self::metadata([size, perms, modified], layout))
@@ -149,7 +150,7 @@ impl FileRow {
             .overflow_hidden()
             .flex_shrink_0()
             .gap(SPACE_XS)
-            .px(SPACE_SM)
+            .px(SPACE_MD)
             .border_b(HAIRLINE)
             .border_color(cx.theme().border)
             .text_color(cx.theme().secondary_foreground)

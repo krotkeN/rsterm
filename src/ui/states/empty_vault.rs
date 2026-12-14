@@ -29,6 +29,7 @@ impl EmptyVaultState {
                         column()
                             .gap(SPACE_XS)
                             .flex_1()
+                            .min_w_0()
                             .child(
                                 div()
                                     .text_size(px(13.0))
@@ -45,6 +46,7 @@ impl EmptyVaultState {
             .child(
                 row()
                     .justify_end()
+                    .flex_wrap()
                     .gap(SPACE_SM)
                     .child(
                         ActionButton::element(

@@ -4,7 +4,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _,
     input::{Input, InputState},
-    menu::ContextMenuExt as _,
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -16,16 +15,21 @@ use rsterm::domain::{
 };
 use rsterm::storage::vault::VaultSnapshot;
 
-use crate::app::{AddHost, HOST_SIDEBAR_CONTEXT, ImportSshConfig, mouse_history};
+use crate::app::{
+    AddHost, HOST_SIDEBAR_CONTEXT, ImportSshConfig, ToggleQuickConnect, mouse_history,
+};
 use crate::theme::metrics::{
-    CHROME_BAR_HEIGHT, CONTROL_HEIGHT, CONTROL_RADIUS, TOOLBAR_CONTROL_HEIGHT,
+    CHROME_BAR_HEIGHT, CONTROL_SM_FONT_SIZE, ICON_BUTTON_SIZE, PANE_HEADER_HEIGHT,
 };
 use crate::theme::tokens::{RADIUS_SM, SPACE_MD, SPACE_SM, SPACE_XS};
 use crate::ui::workspace_main::management::SidebarView;
 use crate::ui::{
     HAIRLINE, WorkspaceMain, column,
-    components::{ActionButton, ButtonSize, ButtonVariant, HostRow, HostRowState},
-    icon, icon_button, menu_item, row,
+    components::{
+        ActionButton, ButtonSize, ButtonVariant, ContextMenuExt as _, ControlStyle as _, HostRow,
+        HostRowState,
+    },
+    icon, icon_button, icon_slot, menu_item, row,
 };
 
 pub(super) struct HostSidebar;
@@ -58,37 +62,26 @@ impl HostSidebar {
             .overflow_hidden()
             .child(
                 column()
-                    .pt(SPACE_MD)
                     .pb(SPACE_SM)
-                    .px(SPACE_SM)
+                    .px(SPACE_MD)
                     .gap(SPACE_SM)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.secondary_foreground)
-                            .child("HOSTS"),
-                    )
                     .child(Self::toolbar(sidebar_width, cx))
                     .child(
                         row()
                             .id("HostFilter")
-                            .h(CONTROL_HEIGHT)
+                            .control_sm()
                             .min_w_0()
-                            .pl(SPACE_SM)
-                            .pr(SPACE_XS)
                             .gap(SPACE_SM)
                             .bg(theme.background)
-                            .rounded(CONTROL_RADIUS)
                             .border(HAIRLINE)
                             .border_color(theme.border)
                             .child(icon(IconName::Search, theme.secondary_foreground))
                             .child(
                                 div().flex_1().min_w_0().child(
                                     Input::new(filter)
+                                        .control_sm()
                                         .appearance(false)
                                         .focus_bordered(false)
-                                        .text_size(theme.font_size)
                                         .p_0(),
                                 ),
                             )
@@ -119,7 +112,7 @@ impl HostSidebar {
                     .min_h_0()
                     .overflow_y_scroll()
                     .gap(SPACE_SM)
-                    .px(SPACE_SM)
+                    .px(SPACE_MD)
                     .children(groups)
                     .children(no_matches.then(|| {
                         div()
@@ -136,6 +129,7 @@ impl HostSidebar {
         modules: &SidebarModules,
         width: Pixels,
         focus: &FocusHandle,
+        quick_key: &'static str,
         cx: &Context<WorkspaceMain>,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -159,20 +153,89 @@ impl HostSidebar {
                     }
                 }),
             )
+            .child(Self::header(active, cx))
+            .child(Self::quick_connect_bar(f32::from(width), quick_key, cx))
             .child(body)
             .when(show_nav, |sidebar| {
                 sidebar.child(Self::bottom_nav(active, modules, cx))
             })
     }
 
+    fn header(active: SidebarView, cx: &App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (glyph, heading) = match active {
+            SidebarView::Hosts => (IconName::Server, "HOSTS"),
+            SidebarView::Keychain => (IconName::KeyRound, "KEYCHAIN"),
+            SidebarView::Snippets => (IconName::CodeXml, "SNIPPETS"),
+            SidebarView::Forwards => (IconName::ArrowRightLeft, "PORT FORWARDS"),
+        };
+        row()
+            .id("HostSidebarHeader")
+            .h(PANE_HEADER_HEIGHT)
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .flex_shrink_0()
+            .px(SPACE_MD)
+            .gap(SPACE_SM)
+            .bg(theme.group_box)
+            .border_b(HAIRLINE)
+            .border_color(theme.border)
+            .child(icon(glyph, theme.primary))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.secondary_foreground)
+                    .child(heading),
+            )
+    }
+
+    fn quick_connect_bar(width: f32, quick_key: &'static str, cx: &App) -> impl IntoElement {
+        let show_hint = HostSidebarToolbarLayout::for_width(width).show_shortcut_hint;
+        column()
+            .id("HostSidebarQuickConnect")
+            .flex_shrink_0()
+            .pt(SPACE_MD)
+            .px(SPACE_MD)
+            .pb(SPACE_SM)
+            .child(
+                ActionButton::compact(
+                    "SidebarQuickConnect",
+                    "",
+                    Some(IconName::Zap),
+                    ButtonVariant::Secondary,
+                    cx,
+                )
+                .w_full()
+                .min_w_0()
+                .justify_start()
+                .child(div().flex_1().min_w_0().truncate().child("Quick Connect"))
+                .when(show_hint, |button| {
+                    button.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(quick_key),
+                    )
+                })
+                .tooltip(move |window, cx| {
+                    Tooltip::new(format!("Quick Connect ({quick_key})")).build(window, cx)
+                })
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleQuickConnect), cx)),
+            )
+    }
+
     fn toolbar(sidebar_width: f32, cx: &App) -> impl IntoElement {
         let layout = HostSidebarToolbarLayout::for_width(sidebar_width);
-        let new_label = if layout.show_new_host_label {
+        let new_label = if layout.show_action_labels {
             "New Host"
         } else {
             ""
         };
-        let import_label = if layout.show_import_label {
+        let import_label = if layout.show_action_labels {
             "Import"
         } else {
             ""
@@ -188,11 +251,11 @@ impl HostSidebar {
                     new_label,
                     Some(IconName::Plus),
                     ButtonVariant::Primary,
-                    ButtonSize::Standard,
+                    ButtonSize::Compact,
                     cx,
                 )
                 .flex_1()
-                .min_w(CONTROL_HEIGHT)
+                .min_w_0()
                 .tooltip(|window, cx| Tooltip::new("Add a new SSH host").build(window, cx))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(AddHost), cx)),
             )
@@ -202,12 +265,11 @@ impl HostSidebar {
                     import_label,
                     Some(IconName::Download),
                     ButtonVariant::Secondary,
-                    ButtonSize::Standard,
+                    ButtonSize::Compact,
                     cx,
                 )
-                .when(!layout.show_import_label, |btn| {
-                    btn.px_0().w(CONTROL_HEIGHT)
-                })
+                .flex_1()
+                .min_w_0()
                 .tooltip(|window, cx| Tooltip::new("Import ~/.ssh/config").build(window, cx))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ImportSshConfig), cx)),
             )
@@ -246,7 +308,7 @@ impl HostSidebar {
             .min_w_0()
             .overflow_hidden()
             .flex_shrink_0()
-            .px(SPACE_XS)
+            .px(SPACE_MD)
             .gap(SPACE_XS)
             .border_t(HAIRLINE)
             .border_color(theme.border)
@@ -260,22 +322,32 @@ impl HostSidebar {
                 };
                 row()
                     .id((ElementId::from("SidebarView"), label))
-                    .h(TOOLBAR_CONTROL_HEIGHT)
+                    .h(ICON_BUTTON_SIZE)
                     .justify_center()
-                    .gap(SPACE_XS)
-                    .px(SPACE_XS)
                     .rounded(RADIUS_SM)
                     .cursor_pointer()
                     .text_color(color)
                     .when_else(
                         selected,
-                        |item| item.flex_1().min_w_0().overflow_hidden().bg(theme.popover),
-                        |item| item.w(px(34.0)).flex_shrink_0(),
+                        |item| {
+                            item.flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .px(SPACE_XS)
+                                .bg(theme.popover)
+                        },
+                        |item| item.w(ICON_BUTTON_SIZE).flex_shrink_0(),
                     )
                     .hover(move |style| style.bg(theme.popover))
                     .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
-                    .child(icon(glyph, color))
-                    .children(selected.then(|| div().min_w_0().truncate().child(label)))
+                    .child(icon_slot(glyph, color))
+                    .children(selected.then(|| {
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(CONTROL_SM_FONT_SIZE)
+                            .child(label)
+                    }))
                     .on_click(cx.listener(move |workspace, _, window, cx| {
                         workspace.switch_sidebar(view, window, cx)
                     }))
@@ -387,10 +459,8 @@ impl<'a> HostTree<'a> {
         let folder_tooltip = SharedString::from(name.to_owned());
         let mut header = row()
             .id(("FolderDisclosure", id.unwrap_or_default() as usize))
-            .h(px(28.0))
+            .control_sm()
             .gap(SPACE_XS)
-            .px(SPACE_XS)
-            .rounded(RADIUS_SM)
             .tooltip(move |window, cx| Tooltip::new(folder_tooltip.clone()).build(window, cx))
             .child(icon(glyph, theme.secondary_foreground))
             .child(
@@ -420,15 +490,20 @@ impl<'a> HostTree<'a> {
         let group = column()
             .id(("HostGroup", id.unwrap_or_default() as usize))
             .flex_shrink_0()
-            .child(header.context_menu(move |menu, _, _| match id {
-                Some(id) => menu.item(menu_item(
-                    "New Host in Folder",
-                    &owner,
-                    move |workspace, window, cx| {
-                        workspace.open_editor_in_folder(id, window, cx);
-                    },
-                )),
-                None => menu,
+            .child(header.context_menu(move |menu, _, _| {
+                match id {
+                    Some(id) => menu.item(
+                        menu_item(
+                            "New Host in Folder",
+                            &owner,
+                            move |workspace, window, cx| {
+                                workspace.open_editor_in_folder(id, window, cx);
+                            },
+                        )
+                        .icon(IconName::FolderPlus),
+                    ),
+                    None => menu,
+                }
             }));
         if !expanded {
             return group;
@@ -506,51 +581,51 @@ impl<'a> HostTree<'a> {
                     }),
                 )
                 .context_menu(move |menu, _, _| {
-                    menu.item(menu_item(
-                        "Connect",
-                        &owner,
-                        move |workspace, window, cx| {
+                    menu.item(
+                        menu_item("Connect", &owner, move |workspace, window, cx| {
                             workspace.connect_saved_host(id, window, cx);
-                        },
-                    ))
-                    .item(menu_item(
-                        "Connect in Split Pane",
-                        &owner,
-                        move |workspace, window, cx| {
-                            workspace.connect_host_in_split(id, window, cx);
-                        },
-                    ))
+                        })
+                        .icon(IconName::Play),
+                    )
+                    .item(
+                        menu_item(
+                            "Connect in Split Pane",
+                            &owner,
+                            move |workspace, window, cx| {
+                                workspace.connect_host_in_split(id, window, cx);
+                            },
+                        )
+                        .icon(IconName::Columns2),
+                    )
                     .separator()
-                    .item(menu_item(
-                        "Edit Host",
-                        &owner,
-                        move |workspace, window, cx| {
+                    .item(
+                        menu_item("Edit Host", &owner, move |workspace, window, cx| {
                             workspace.edit_saved_host(id, window, cx);
-                        },
-                    ))
-                    .item(menu_item(
-                        "Duplicate Host",
-                        &owner,
-                        move |workspace, _, cx| {
+                        })
+                        .icon(IconName::Pencil),
+                    )
+                    .item(
+                        menu_item("Duplicate Host", &owner, move |workspace, _, cx| {
                             workspace.duplicate_saved_host(id, cx);
-                        },
-                    ))
-                    .item(menu_item(
-                        "Copy SSH Command",
-                        &owner,
-                        move |workspace, _, cx| {
+                        })
+                        .icon(IconName::Copy),
+                    )
+                    .item(
+                        menu_item("Copy SSH Command", &owner, move |workspace, _, cx| {
                             if let Some(host) = workspace.saved_host(id) {
                                 let command =
                                     host.value.host.ssh_command(cfg!(target_os = "windows"));
                                 cx.write_to_clipboard(ClipboardItem::new_string(command));
                             }
-                        },
-                    ))
+                        })
+                        .icon(IconName::Terminal),
+                    )
                     .separator()
                     .item(
                         menu_item("Delete Host", &owner, move |workspace, window, cx| {
                             workspace.request_delete_host(id, window, cx);
                         })
+                        .icon(IconName::Trash)
                         .danger(),
                     )
                 })

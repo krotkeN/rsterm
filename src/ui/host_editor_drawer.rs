@@ -1,10 +1,13 @@
+use crate::ui::components::ControlStyle as _;
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::Disableable as _;
 use gpui_kit::component::{
-    ActiveTheme as _, IndexPath, Sizable as _,
+    ActiveTheme as _, IndexPath,
     input::{Input, InputState},
     select::{Select, SelectState},
+    switch::Switch,
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -24,10 +27,9 @@ use zeroize::Zeroizing;
 
 use crate::app::{CloseOverlay, ShowHostKeyPreview};
 use crate::theme::metrics::{
-    CONTROL_FONT_SIZE, CONTROL_HEIGHT, CONTROL_PADDING_X, CONTROL_RADIUS, FOCUS_RING_WIDTH,
-    TOOLBAR_CONTROL_HEIGHT,
+    CONTROL_MD_FONT_SIZE, CONTROL_MD_HEIGHT, CONTROL_MD_PADDING_X, CONTROL_RADIUS, FOCUS_RING_WIDTH,
 };
-use crate::theme::tokens::{RADIUS_LG, RADIUS_MD, RADIUS_SM, SPACE_LG, SPACE_SM, SPACE_XS};
+use crate::theme::tokens::{SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
 use crate::ui::{
     HAIRLINE, WorkspaceMain, column, components::ActionButton, icon, icon_button, mono, row,
     separator, vault_worker::VaultWorker,
@@ -600,9 +602,9 @@ impl HostEditorDrawer {
 
     fn control(cx: &App) -> Div {
         row()
-            .h(CONTROL_HEIGHT)
+            .h(CONTROL_MD_HEIGHT)
             .gap(SPACE_XS)
-            .px(CONTROL_PADDING_X)
+            .px(CONTROL_MD_PADDING_X)
             .rounded(CONTROL_RADIUS)
             .bg(cx.theme().background)
             .border(HAIRLINE)
@@ -623,15 +625,10 @@ impl HostEditorDrawer {
     fn input(&self, label: &'static str, input: &Entity<InputState>, cx: &App) -> Div {
         Self::field(
             label,
-            Self::control(cx).child(
-                mono(cx).flex_1().min_w_0().child(
-                    Input::new(input)
-                        .appearance(false)
-                        .disabled(self.pending)
-                        .text_size(cx.theme().font_size)
-                        .p_0(),
-                ),
-            ),
+            Input::new(input)
+                .control_md()
+                .font_family(cx.theme().mono_font_family.clone())
+                .disabled(self.pending),
             cx,
         )
     }
@@ -639,7 +636,7 @@ impl HostEditorDrawer {
     fn general(&self, cx: &App) -> impl IntoElement {
         column()
             .id("General")
-            .gap(SPACE_SM)
+            .gap(SPACE_MD)
             .flex_shrink_0()
             .child(section_title("General"))
             .child(self.input("Alias", &self.alias, cx))
@@ -683,55 +680,39 @@ impl HostEditorDrawer {
         column()
             .id("Authentication")
             .track_focus(&self.auth_focus)
-            .gap(SPACE_SM)
+            .gap(SPACE_MD)
             .flex_shrink_0()
             .child(section_title("Authentication"))
             .child(
-                row()
-                    .id("AuthMethod")
-                    .h(px(34.0))
-                    .gap(SPACE_XS)
-                    .p(SPACE_XS)
-                    .rounded(RADIUS_MD)
-                    .border(HAIRLINE)
-                    .border_color(theme.border)
-                    .bg(theme.background)
-                    .children(
-                        [
-                            ("SSH Key", AuthMethod::Key),
-                            ("Agent", AuthMethod::Agent),
-                            ("Password", AuthMethod::Password),
-                        ]
-                        .map(|(label, method)| {
-                            row()
-                                .id((ElementId::from("AuthSegment"), label))
-                                .flex_1()
-                                .h_full()
-                                .justify_center()
-                                .rounded(RADIUS_SM)
-                                .cursor_pointer()
-                                .text_color(theme.secondary_foreground)
-                                .when(self.auth == method, |segment| {
-                                    segment
-                                        .bg(theme.popover)
-                                        .border(HAIRLINE)
-                                        .border_color(theme.ring)
-                                        .text_color(theme.primary)
-                                })
-                                .child(label)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.pending {
-                                        this.auth = method;
-                                        this.clear_secret = false;
-                                        cx.notify();
-                                    }
-                                }))
-                        }),
-                    ),
+                row().id("AuthMethod").gap(SPACE_XS).children(
+                    [
+                        ("SSH Key", AuthMethod::Key),
+                        ("Agent", AuthMethod::Agent),
+                        ("Password", AuthMethod::Password),
+                    ]
+                    .map(|(label, method)| {
+                        let selected = self.auth == method;
+                        ActionButton::element(
+                            (ElementId::from("AuthSegment"), label),
+                            label,
+                            selected,
+                            cx,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.pending {
+                                this.auth = method;
+                                this.clear_secret = false;
+                                cx.notify();
+                            }
+                        }))
+                    }),
+                ),
             )
             .child(match self.auth {
                 AuthMethod::Key => column()
-                    .gap(SPACE_SM)
+                    .gap(SPACE_MD)
                     .child(Self::field(
                         "Key",
                         Self::control(cx)
@@ -783,11 +764,13 @@ impl HostEditorDrawer {
         let theme = cx.theme();
         column()
             .id("Advanced")
-            .gap(SPACE_SM)
+            .gap(SPACE_MD)
             .flex_shrink_0()
             .child(
                 row()
                     .id("ToggleAdvanced")
+                    .control_md()
+                    .px_0()
                     .gap(SPACE_SM)
                     .cursor_pointer()
                     .child(icon(
@@ -818,14 +801,11 @@ impl HostEditorDrawer {
                     .child(self.input("Jump Host / ProxyJump", &self.proxy_jump, cx))
                     .child(Self::field(
                         "Startup Snippet",
-                        Self::control(cx).child(
-                            Select::new(&self.snippet)
-                                .small()
-                                .appearance(false)
-                                .disabled(self.pending)
-                                .accessibility_label("Startup Snippet")
-                                .w_full(),
-                        ),
+                        Select::new(&self.snippet)
+                            .control_md()
+                            .disabled(self.pending)
+                            .accessibility_label("Startup Snippet")
+                            .w_full(),
                         cx,
                     ))
                     .child(
@@ -843,34 +823,16 @@ impl HostEditorDrawer {
                                     ),
                             )
                             .child(
-                                row()
-                                    .id("ForwardAgent")
-                                    .w(px(32.0))
-                                    .h(px(20.0))
-                                    .px(SPACE_XS)
-                                    .rounded(RADIUS_LG)
-                                    .border(HAIRLINE)
-                                    .border_color(theme.border)
-                                    .cursor_pointer()
-                                    .bg(if self.forward_agent {
-                                        theme.primary
-                                    } else {
-                                        theme.popover
-                                    })
-                                    .when(self.forward_agent, |toggle| toggle.justify_end())
-                                    .child(div().size(px(12.0)).rounded_full().bg(
-                                        if self.forward_agent {
-                                            theme.primary_foreground
-                                        } else {
-                                            theme.secondary_foreground
-                                        },
-                                    ))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if !this.pending {
-                                            this.forward_agent = !this.forward_agent;
+                                row().h(CONTROL_MD_HEIGHT).child(
+                                    Switch::new("ForwardAgent")
+                                        .checked(self.forward_agent)
+                                        .disabled(self.pending)
+                                        .accessibility_label("Forward Agent")
+                                        .on_click(cx.listener(|this, checked, _, cx| {
+                                            this.forward_agent = *checked;
                                             cx.notify();
-                                        }
-                                    })),
+                                        })),
+                                ),
                             ),
                     )
                     .child(separator(cx))
@@ -883,26 +845,20 @@ impl HostEditorDrawer {
                     )
                     .child(Self::field(
                         "Terminal Theme",
-                        Self::control(cx).child(
-                            Select::new(&self.theme_override)
-                                .small()
-                                .appearance(false)
-                                .disabled(self.pending)
-                                .accessibility_label("Terminal Theme Override")
-                                .w_full(),
-                        ),
+                        Select::new(&self.theme_override)
+                            .control_md()
+                            .disabled(self.pending)
+                            .accessibility_label("Terminal Theme Override")
+                            .w_full(),
                         cx,
                     ))
                     .child(Self::field(
                         "Terminal Font",
-                        Self::control(cx).child(
-                            Select::new(&self.font_override)
-                                .small()
-                                .appearance(false)
-                                .disabled(self.pending)
-                                .accessibility_label("Terminal Font Override")
-                                .w_full(),
-                        ),
+                        Select::new(&self.font_override)
+                            .control_md()
+                            .disabled(self.pending)
+                            .accessibility_label("Terminal Font Override")
+                            .w_full(),
                         cx,
                     ))
                     .child(self.input("Terminal Font Size (px)", &self.font_size_override, cx))
@@ -918,10 +874,8 @@ impl HostEditorDrawer {
                                     let hover = theme.popover;
                                     row()
                                         .id(("HostAccentPreset", idx))
-                                        .h(TOOLBAR_CONTROL_HEIGHT)
-                                        .px(SPACE_SM)
+                                        .control_md()
                                         .gap(SPACE_XS)
-                                        .rounded(RADIUS_SM)
                                         .border(HAIRLINE)
                                         .border_color(if active {
                                             theme.ring
@@ -933,7 +887,6 @@ impl HostEditorDrawer {
                                         } else {
                                             theme.background
                                         })
-                                        .text_size(px(12.0))
                                         .text_color(if active {
                                             theme.foreground
                                         } else {
@@ -996,7 +949,7 @@ impl HostEditorDrawer {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(CONTROL_FONT_SIZE)
+                            .text_size(CONTROL_MD_FONT_SIZE)
                             .text_color(theme.danger)
                             .child("Delete this host?"),
                     )

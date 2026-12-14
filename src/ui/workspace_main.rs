@@ -22,11 +22,10 @@ use rsterm::domain::{
     host::{Host, HostPlacement, HostRecord, RecordId, Saved},
     navigation::{History, HistoryDirection},
     panes::{Direction, PaneId, PaneTree, SplitAxis},
-    responsive::{StatusBarLayout, TitleBarLayout},
+    responsive::{StatusBarLayout, WorkspacePaneSizes, resolve_workspace_panes},
     settings::{
-        AppSettings, AppThemePreference, CtrlDAction, DEFAULT_SFTP_BOTTOM_HEIGHT,
-        DEFAULT_SFTP_PANE_SIZE, DEFAULT_SIDEBAR_WIDTH, SftpDockSide, clamp_sftp_pane_size,
-        clamp_sidebar_width,
+        AppSettings, AppThemePreference, CtrlDAction, SftpDockSide, clamp_bottom_pane_height,
+        clamp_side_pane_width,
     },
     theme::{DEFAULT_DARK_THEME_ID, DEFAULT_LIGHT_THEME_ID},
     window::{
@@ -53,23 +52,27 @@ use crate::app::{
 };
 use crate::theme::{
     self,
-    metrics::{STATUS_BAR_HEIGHT, TITLE_TAB_BAR_HEIGHT, TOOLBAR_CONTROL_HEIGHT},
-    tokens::{RADIUS_LG, RADIUS_MD, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS},
+    metrics::{
+        PANE_HEADER_HEIGHT, PANE_RESIZE_HANDLE_WIDTH, STATUS_BAR_HEIGHT, TITLE_TAB_BAR_HEIGHT,
+    },
+    tokens::{RADIUS_LG, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS},
 };
 use crate::ui::{
     BODY_LINE, HAIRLINE, column,
-    components::{ActionButton, TabItem, TabItemState},
+    components::{
+        ActionButton, ButtonSize, ButtonVariant, ContextMenu, ContextMenuHost, TabItem,
+        TabItemState,
+    },
     dot,
     host_editor_drawer::{HostEditorContext, HostEditorDrawer},
     host_sidebar::HostSidebar,
-    icon, icon_button, mono,
+    icon, icon_button, menu_item, mono,
     quick_connect::{PaletteChoice, QuickConnectPalette},
-    row, separator,
+    row,
     settings_modal::{SettingsModal, SettingsModalEvent},
     sftp_pane::SftpPane,
     states::{ConnectionErrorBanner, EmptyVaultState, HostKeyVerifyDialog, StatesReference},
     terminal_pane::{TerminalPane, TerminalViewport},
-    v_separator,
     vault_worker::VaultWorker,
 };
 use management::{LiveTunnel, ManagementEditor, ManagementRow, RecordAction, SidebarView};
@@ -132,8 +135,6 @@ enum Overlay {
         _subscription: Subscription,
     },
     ConfirmCloseTab(usize),
-    TerminalContextMenu(TerminalContextMenuState),
-    PaneOverflowMenu(PaneOverflowMenuState),
 }
 
 #[derive(Clone, PartialEq)]
@@ -197,6 +198,7 @@ pub struct WorkspaceMain {
     titlebar_press: Option<Point<Pixels>>,
     _input_subscriptions: [Subscription; 3],
     _window_bounds_subscription: Subscription,
+    context_menu: Entity<ContextMenuHost>,
     last_window_state: Option<WindowState>,
     window_save_task: Option<Task<()>>,
     vault: VaultSnapshot,
@@ -351,6 +353,7 @@ impl WorkspaceMain {
             titlebar_press: None,
             _input_subscriptions: subscriptions,
             _window_bounds_subscription: window_bounds_subscription,
+            context_menu: ContextMenuHost::mount(window, cx),
             last_window_state: None,
             window_save_task: None,
             vault: if states_preview {
@@ -901,9 +904,58 @@ impl WorkspaceMain {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.overlay = Overlay::TerminalContextMenu(menu);
-        self.overlay_focus.focus(window, cx);
-        cx.notify();
+        let owner = cx.entity().downgrade();
+        let id = menu.pane_id;
+        let mac = cfg!(target_os = "macos");
+        let copy = if mac { "Cmd+C" } else { "Ctrl+Shift+C" };
+        let paste = if mac { "Cmd+V" } else { "Ctrl+Shift+V" };
+        let reconnect = if mac { "Cmd+R" } else { "Ctrl+Shift+R" };
+        let close = if mac { "Cmd+W" } else { "Ctrl+Shift+W" };
+        let popup = ContextMenu::default()
+            .item(
+                menu_item("Copy", &owner, move |this, _, cx| {
+                    this.terminal_input_for(Some(id), TerminalCommand::Copy, cx);
+                })
+                .icon(IconName::Copy)
+                .shortcut(copy)
+                .disabled(!menu.has_selection),
+            )
+            .item(
+                menu_item("Paste", &owner, move |this, _, cx| {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        this.terminal_input_for(Some(id), TerminalCommand::Paste(text), cx);
+                    }
+                })
+                .icon(IconName::ClipboardPaste)
+                .shortcut(paste)
+                .disabled(!menu.connected),
+            )
+            .item(
+                menu_item("Clear Scrollback", &owner, move |this, _, cx| {
+                    this.terminal_input_for(Some(id), TerminalCommand::ClearScrollback, cx);
+                })
+                .icon(IconName::Trash)
+                .disabled(!menu.can_clear_scrollback),
+            )
+            .separator();
+        self.add_split_menu_items(popup, Some(id), menu.connected, cx)
+            .separator()
+            .item(
+                menu_item("Reconnect", &owner, move |this, window, cx| {
+                    this.reconnect_pane(id, window, cx);
+                })
+                .icon(IconName::RefreshCw)
+                .shortcut(reconnect),
+            )
+            .item(
+                menu_item("Close Pane", &owner, move |this, window, cx| {
+                    this.close_pane(id, window, cx);
+                })
+                .icon(IconName::X)
+                .shortcut(close)
+                .danger(),
+            )
+            .open_at(menu.position, window, cx);
     }
 
     pub(in crate::ui) fn open_pane_overflow_menu(
@@ -912,9 +964,81 @@ impl WorkspaceMain {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.overlay = Overlay::PaneOverflowMenu(menu);
-        self.overlay_focus.focus(window, cx);
-        cx.notify();
+        let owner = cx.entity().downgrade();
+        let id = menu.pane_id;
+        let mut popup = ContextMenu::default();
+        if menu.show_search {
+            popup = popup.item(
+                menu_item("Search Scrollback", &owner, move |this, window, cx| {
+                    if let Some(id) = id {
+                        this.focus_pane(id, window, cx);
+                    }
+                    window.dispatch_action(Box::new(ToggleTerminalSearch), cx);
+                })
+                .icon(IconName::Search)
+                .disabled(!menu.open),
+            );
+        }
+        if menu.show_snippets {
+            popup = popup.item(
+                menu_item("Snippets", &owner, |this, window, cx| {
+                    this.open_sidebar_view(SidebarView::Snippets, window, cx);
+                })
+                .icon(IconName::CodeXml)
+                .disabled(!menu.connected),
+            );
+        }
+        if menu.show_splits {
+            popup = self.add_split_menu_items(popup, id, menu.connected, cx);
+        }
+        popup.open_at(menu.position + point(px(0.0), SPACE_MD), window, cx);
+    }
+
+    fn add_split_menu_items(
+        &self,
+        mut menu: ContextMenu,
+        pane: Option<PaneId>,
+        connected: bool,
+        cx: &Context<Self>,
+    ) -> ContextMenu {
+        let owner = cx.entity().downgrade();
+        let horizontal = if cfg!(target_os = "macos") {
+            "Cmd+D"
+        } else {
+            "Ctrl+Shift+H"
+        };
+        let vertical = if cfg!(target_os = "macos") {
+            "Cmd+Shift+D"
+        } else {
+            "Ctrl+Shift+D"
+        };
+        for (axis, label, glyph, shortcut) in [
+            (
+                SplitAxis::Horizontal,
+                "Split Horizontal",
+                IconName::Columns2,
+                horizontal,
+            ),
+            (
+                SplitAxis::Vertical,
+                "Split Vertical",
+                IconName::Rows2,
+                vertical,
+            ),
+        ] {
+            menu = menu.item(
+                menu_item(label, &owner, move |this, window, cx| {
+                    if let Some(id) = pane {
+                        this.focus_pane(id, window, cx);
+                    }
+                    this.split_active(axis, window, cx);
+                })
+                .icon(glyph)
+                .shortcut(shortcut)
+                .disabled(!connected),
+            );
+        }
+        menu
     }
 
     pub(in crate::ui) fn handle_terminal_ctrl_d(
@@ -1296,7 +1420,7 @@ impl WorkspaceMain {
                 self.close_overlay(window, cx);
                 return;
             }
-            Overlay::None | Overlay::TerminalContextMenu(_) | Overlay::PaneOverflowMenu(_) => {}
+            Overlay::None => {}
         }
         self.command_input
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -1399,6 +1523,9 @@ impl WorkspaceMain {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if direction == HistoryDirection::Back && ContextMenu::dismiss(window, cx) {
+            return;
+        }
         if window.has_active_dialog(cx) {
             if direction == HistoryDirection::Back
                 || matches!(self.overlay, Overlay::Settings { .. })
@@ -1618,13 +1745,6 @@ impl WorkspaceMain {
 
     fn title_tab_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let quick_key = if cfg!(target_os = "macos") {
-            "Cmd+K"
-        } else if self.active_focus().is_focused(window) && self.active_ssh_tab().is_some() {
-            "Ctrl+Shift+K"
-        } else {
-            "Ctrl+K"
-        };
         let sidebar_shortcut = if cfg!(target_os = "macos") {
             "Cmd+B"
         } else {
@@ -1642,7 +1762,6 @@ impl WorkspaceMain {
         };
         let theme_is_dark = theme.mode == ThemeMode::Dark;
         let toolbar = &self.settings.workspace.toolbar;
-        let show_quick_connect = toolbar.show_quick_connect;
         let show_sftp_toggle = toolbar.show_sftp_toggle;
         let show_theme_toggle = toolbar.show_theme_toggle;
         let fullscreen = window.is_fullscreen();
@@ -1666,12 +1785,6 @@ impl WorkspaceMain {
             capabilities.maximize.then_some(CaptionButton::Maximize),
             Some(CaptionButton::Close),
         ];
-        let reserved_width = traffic_light_inset
-            + if show_caption {
-                caption_width * caption_buttons.iter().flatten().count() as f32
-            } else {
-                px(0.0)
-            };
         let chrome_opacity = if window.is_window_active() { 1.0 } else { 0.7 };
         Self::titlebar_drag_region(row().id("TitleTabBar"), can_drag, cx)
             .h(TITLE_TAB_BAR_HEIGHT)
@@ -1802,67 +1915,6 @@ impl WorkspaceMain {
                     .gap(SPACE_XS)
                     .pl(SPACE_SM)
                     .pr(SPACE_SM)
-                    .when_else(
-                        show_quick_connect,
-                        |bar| {
-                            let title_layout = TitleBarLayout::for_width(f32::from(
-                                window.viewport_size().width - reserved_width,
-                            ));
-                            bar.child(
-                                row()
-                                    .id("QuickConnect")
-                                    .occlude()
-                                    .gap(SPACE_SM)
-                                    .h(TOOLBAR_CONTROL_HEIGHT)
-                                    .min_w(TOOLBAR_CONTROL_HEIGHT)
-                                    .px(SPACE_SM)
-                                    .flex_shrink_0()
-                                    .justify_center()
-                                    .rounded(RADIUS_SM)
-                                    .border(HAIRLINE)
-                                    .border_color(theme.border)
-                                    .bg(theme.popover)
-                                    .text_color(theme.secondary_foreground)
-                                    .cursor_pointer()
-                                    .hover(|style| style.border_color(theme.ring))
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(format!(
-                                            "Quick Connect, Saved Hosts & Snippets ({quick_key})"
-                                        ))
-                                        .build(window, cx)
-                                    })
-                                    .child(icon(IconName::Search, theme.secondary_foreground))
-                                    .when(title_layout.show_quick_connect_label, |pill| {
-                                        pill.child(div().whitespace_nowrap().child("Quick Connect"))
-                                    })
-                                    .when(title_layout.show_quick_connect_shortcut, |pill| {
-                                        pill.child(mono(cx).whitespace_nowrap().child(quick_key))
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_palette(window, cx)
-                                    })),
-                            )
-                        },
-                        |bar| {
-                            bar.child(
-                                icon_button(
-                                    "NewTabEssential",
-                                    IconName::Plus,
-                                    theme.secondary_foreground,
-                                    cx,
-                                )
-                                .occlude()
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(format!("New Connection ({quick_key})"))
-                                        .build(window, cx)
-                                })
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| this.toggle_palette(window, cx),
-                                )),
-                            )
-                        },
-                    )
-                    .child(v_separator(cx))
                     .when(show_sftp_toggle, |bar| {
                         bar.child(
                             icon_button(
@@ -1968,7 +2020,6 @@ impl WorkspaceMain {
             .flat_map(|tab| &tab.tunnels)
             .filter(|tunnel| tunnel.active())
             .count();
-        let hover_bg = theme.popover;
         row()
             .id("StatusBar")
             .h(STATUS_BAR_HEIGHT)
@@ -2017,30 +2068,25 @@ impl WorkspaceMain {
             .children(
                 (tunnels > 0 && self.settings.workspace.toolbar.show_status_tunnels_pill).then(
                     || {
-                        row()
-                            .id("StatusBarTunnels")
-                            .h(px(22.0))
-                            .px(SPACE_XS)
-                            .flex_shrink_0()
-                            .rounded(RADIUS_SM)
-                            .gap(SPACE_XS)
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(hover_bg))
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Open Port Forwards").build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_sidebar_view(SidebarView::Forwards, window, cx);
-                            }))
-                            .child(icon(IconName::Link2, theme.success))
-                            .child(if status_layout.show_tunnels_label {
+                        ActionButton::styled(
+                            "StatusBarTunnels",
+                            if status_layout.show_tunnels_label {
                                 format!(
                                     "{tunnels} {} Active",
                                     if tunnels == 1 { "Tunnel" } else { "Tunnels" }
                                 )
                             } else {
                                 tunnels.to_string()
-                            })
+                            },
+                            Some(IconName::Link2),
+                            ButtonVariant::Ghost,
+                            ButtonSize::Compact,
+                            cx,
+                        )
+                        .tooltip(|window, cx| Tooltip::new("Open Port Forwards").build(window, cx))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_sidebar_view(SidebarView::Forwards, window, cx);
+                        }))
                     },
                 ),
             )
@@ -2089,8 +2135,68 @@ impl WorkspaceMain {
         })
     }
 
+    fn resolved_pane_sizes(&self, window: &Window) -> WorkspacePaneSizes {
+        let viewport = window.viewport_size();
+        let workspace_width = f32::from(viewport.width);
+        let status_h = if self.settings.workspace.show_status_bar {
+            f32::from(STATUS_BAR_HEIGHT)
+        } else {
+            0.0
+        };
+        let workspace_height =
+            (f32::from(viewport.height) - f32::from(TITLE_TAB_BAR_HEIGHT) - status_h).max(0.0);
+        resolve_workspace_panes(
+            workspace_width,
+            workspace_height,
+            self.sidebar_open,
+            self.sftp_open,
+            self.settings.workspace.sftp_dock,
+            self.settings.sidebar_width,
+            self.settings.sftp_pane_size,
+            f32::from(PANE_RESIZE_HANDLE_WIDTH),
+        )
+    }
+
+    fn vertical_resize_handle_chrome(
+        resizing: bool,
+        show_pane_header: bool,
+        theme_group_box: Hsla,
+        border_color: Hsla,
+        ring_color: Hsla,
+    ) -> Div {
+        div()
+            .relative()
+            .size_full()
+            .when(show_pane_header, |chrome| {
+                chrome.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(PANE_HEADER_HEIGHT)
+                        .bg(if resizing {
+                            ring_color.opacity(0.35)
+                        } else {
+                            theme_group_box
+                        })
+                        .border_b(HAIRLINE)
+                        .border_color(border_color),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left((PANE_RESIZE_HANDLE_WIDTH - HAIRLINE) / 2.0)
+                    .w(HAIRLINE)
+                    .bg(if resizing { ring_color } else { border_color }),
+            )
+    }
+
     fn vault_panel(&self, cx: &Context<Self>) -> impl IntoElement {
-        column().p(SPACE_LG).items_center().flex_shrink_0().child(
+        column().p(SPACE_MD).items_center().flex_shrink_0().child(
             column()
                 .w_full()
                 .max_w(px(800.0))
@@ -2125,17 +2231,13 @@ impl WorkspaceMain {
             _ => None,
         });
         let show_vault_panel = !self.vault_ready || self.vault.hosts.is_empty();
-        let show_panes = !show_vault_panel || active.is_some();
         let split_bounds = self.split_bounds.clone();
         let workspace_split_size = self.workspace_split_size.clone();
         let sftp_dock = self.settings.workspace.sftp_dock;
         let sftp_bottom = sftp_dock == SftpDockSide::Bottom;
-        let container_span = self
-            .workspace_split_size
-            .get()
-            .map(|sz| f32::from(if sftp_bottom { sz.height } else { sz.width }));
-        let sidebar_width = clamp_sidebar_width(self.settings.sidebar_width);
-        let sftp_size = clamp_sftp_pane_size(self.settings.sftp_pane_size, container_span);
+        let pane_sizes = self.resolved_pane_sizes(window);
+        let sidebar_width = pane_sizes.sidebar_width;
+        let sftp_size = pane_sizes.sftp_size;
         let resizing_sidebar = self
             .active_pane_resize
             .is_some_and(|resize| resize.target == PaneResizeTarget::Sidebar);
@@ -2146,8 +2248,10 @@ impl WorkspaceMain {
             )
         });
         let show_status_bar = self.settings.workspace.show_status_bar;
+        let show_pane_header = self.settings.workspace.show_pane_header;
         let border_color = theme.border;
         let ring_color = theme.ring;
+        let header_bg = theme.group_box;
         column()
             .size_full()
             .min_h_0()
@@ -2183,20 +2287,26 @@ impl WorkspaceMain {
                             &self.settings.workspace.sidebar_modules,
                             px(sidebar_width),
                             &self.sidebar_focus,
+                            if cfg!(target_os = "macos") {
+                                "Cmd+K"
+                            } else if self.active_focus().is_focused(window) && tab.is_some() {
+                                "Ctrl+Shift+K"
+                            } else {
+                                "Ctrl+K"
+                            },
                             cx,
                         ))
                         .child(
-                            row()
+                            div()
                                 .id("HostSidebarResizeHandle")
-                                .w(px(5.0))
+                                .w(PANE_RESIZE_HANDLE_WIDTH)
                                 .h_full()
                                 .flex_shrink_0()
-                                .justify_center()
                                 .cursor_col_resize()
                                 .bg(if resizing_sidebar {
                                     ring_color.opacity(0.35)
                                 } else {
-                                    theme.sidebar
+                                    Hsla::transparent_black()
                                 })
                                 .hover(move |style| style.bg(ring_color.opacity(0.35)))
                                 .tooltip(|window, cx| {
@@ -2205,28 +2315,30 @@ impl WorkspaceMain {
                                 })
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                                         cx.stop_propagation();
                                         if event.click_count >= 2 {
                                             this.active_pane_resize = None;
-                                            this.settings.sidebar_width = DEFAULT_SIDEBAR_WIDTH;
+                                            this.settings.sidebar_width = None;
                                             this.persist_settings(cx);
                                             cx.notify();
                                         } else {
                                             this.active_pane_resize = Some(ActivePaneResize {
                                                 target: PaneResizeTarget::Sidebar,
                                                 start_pos: f32::from(event.position.x),
-                                                start_size: this.settings.sidebar_width,
+                                                start_size: sidebar_width,
                                             });
                                             cx.notify();
                                         }
                                     }),
                                 )
-                                .child(div().w(HAIRLINE).h_full().bg(if resizing_sidebar {
-                                    ring_color
-                                } else {
-                                    border_color
-                                })),
+                                .child(Self::vertical_resize_handle_chrome(
+                                    resizing_sidebar,
+                                    show_pane_header,
+                                    header_bg,
+                                    border_color,
+                                    ring_color,
+                                )),
                         )
                     })
                     .child(
@@ -2237,200 +2349,253 @@ impl WorkspaceMain {
                             .min_w_0()
                             .min_h_0()
                             .overflow_hidden()
-                            .when(!show_panes, |body| {
-                                body.track_focus(&self.terminal_focus).overflow_y_scroll()
-                            })
-                            .when_else(
-                                show_vault_panel,
-                                |body| body.child(self.vault_panel(cx)),
-                                |body| {
-                                    body.children(self.vault_notice(cx)).children(
-                                        self.vault_busy.then(|| {
-                                            div()
-                                                .px(SPACE_LG)
-                                                .py(SPACE_SM)
-                                                .text_color(theme.secondary_foreground)
-                                                .child("Updating vault…")
-                                        }),
-                                    )
-                                },
-                            )
-                            .children(error.map(|message| {
+                            .child(
                                 div()
-                                    .px(SPACE_LG)
-                                    .py(SPACE_SM)
-                                    .flex_shrink_0()
-                                    .child(ConnectionErrorBanner::for_error(message, cx))
-                            }))
-                            .when(show_panes, |body| {
-                                body.child(
-                                    div()
-                                        .flex()
-                                        .when_else(
-                                            sftp_bottom,
-                                            |el| el.flex_col(),
-                                            |el| el.flex_row().items_start(),
-                                        )
-                                        .flex_1()
-                                        .min_w_0()
-                                        .min_h_0()
-                                        .w_full()
-                                        .overflow_hidden()
-                                        .on_children_prepainted(move |bounds, _, _| {
-                                            if sftp_bottom {
-                                                let height: f32 = bounds
-                                                    .iter()
-                                                    .map(|b| f32::from(b.size.height))
-                                                    .sum();
-                                                let width = bounds
-                                                    .first()
-                                                    .map_or(0.0, |b| f32::from(b.size.width));
-                                                if height > 0.0 {
-                                                    workspace_split_size
-                                                        .set(Some(size(px(width), px(height))));
-                                                }
-                                            } else {
-                                                let width: f32 = bounds
-                                                    .iter()
-                                                    .map(|b| f32::from(b.size.width))
-                                                    .sum();
-                                                let height = bounds
-                                                    .first()
-                                                    .map_or(0.0, |b| f32::from(b.size.height));
-                                                if width > 0.0 {
-                                                    workspace_split_size
-                                                        .set(Some(size(px(width), px(height))));
-                                                }
+                                    .flex()
+                                    .when_else(
+                                        sftp_bottom,
+                                        |el| el.flex_col(),
+                                        |el| el.flex_row().items_start(),
+                                    )
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .on_children_prepainted(move |bounds, _, _| {
+                                        if sftp_bottom {
+                                            let height: f32 = bounds
+                                                .iter()
+                                                .map(|b| f32::from(b.size.height))
+                                                .sum();
+                                            let width = bounds
+                                                .first()
+                                                .map_or(0.0, |b| f32::from(b.size.width));
+                                            if height > 0.0 {
+                                                workspace_split_size
+                                                    .set(Some(size(px(width), px(height))));
                                             }
-                                        })
-                                        .child(
-                                            column()
-                                                .flex_1()
-                                                .w_full()
-                                                .h_full()
-                                                .min_w_0()
-                                                .min_h_0()
-                                                .overflow_hidden()
-                                                .on_children_prepainted(move |bounds, _, _| {
-                                                    if let Some(first) = bounds.first() {
-                                                        split_bounds.set(Some(first.size));
-                                                    }
-                                                })
-                                                .child(if let Some(tab) = tab {
-                                                    self.render_panes(tab, &tab.tree, window, cx)
-                                                } else {
-                                                    TerminalPane::element(
-                                                        None,
-                                                        None,
-                                                        &self.terminal_focus,
-                                                        &self.viewport,
-                                                        cx,
+                                        } else {
+                                            let width: f32 = bounds
+                                                .iter()
+                                                .map(|b| f32::from(b.size.width))
+                                                .sum();
+                                            let height = bounds
+                                                .first()
+                                                .map_or(0.0, |b| f32::from(b.size.height));
+                                            if width > 0.0 {
+                                                workspace_split_size
+                                                    .set(Some(size(px(width), px(height))));
+                                            }
+                                        }
+                                    })
+                                    .child(
+                                        column()
+                                            .flex_1()
+                                            .w_full()
+                                            .h_full()
+                                            .min_w_0()
+                                            .min_h_0()
+                                            .overflow_hidden()
+                                            .when(!show_vault_panel || active.is_some(), |center| {
+                                                center
+                                                    .children(self.vault_notice(cx))
+                                                    .children(self.vault_busy.then(|| {
+                                                        div()
+                                                            .px(SPACE_MD)
+                                                            .py(SPACE_SM)
+                                                            .text_color(theme.secondary_foreground)
+                                                            .child("Updating vault…")
+                                                    }))
+                                                    .children(error.map(|message| {
+                                                        div()
+                                                            .px(SPACE_MD)
+                                                            .py(SPACE_SM)
+                                                            .flex_shrink_0()
+                                                            .child(ConnectionErrorBanner::for_error(
+                                                                message, cx,
+                                                            ))
+                                                    }))
+                                            })
+                                            .on_children_prepainted(move |bounds, _, _| {
+                                                if let Some(first) = bounds.first() {
+                                                    split_bounds.set(Some(first.size));
+                                                }
+                                            })
+                                            .child(if let Some(tab) = tab {
+                                                self.render_panes(tab, &tab.tree, window, cx)
+                                            } else if show_vault_panel {
+                                                column()
+                                                    .id("EmptyWorkspaceCenter")
+                                                    .flex_1()
+                                                    .size_full()
+                                                    .min_w_0()
+                                                    .min_h_0()
+                                                    .overflow_hidden()
+                                                    .track_focus(&self.terminal_focus)
+                                                    .when(show_pane_header, |pane| {
+                                                        pane.child(
+                                                            row()
+                                                                .id("EmptyCenterPaneHeader")
+                                                                .h(PANE_HEADER_HEIGHT)
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .overflow_hidden()
+                                                                .flex_shrink_0()
+                                                                .px(SPACE_MD)
+                                                                .gap(SPACE_XS)
+                                                                .border_b(HAIRLINE)
+                                                                .border_color(theme.border)
+                                                                .bg(theme.group_box)
+                                                                .child(icon(
+                                                                    IconName::Terminal,
+                                                                    theme.primary,
+                                                                ))
+                                                                .child(
+                                                                    mono(cx)
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .pl(SPACE_XS)
+                                                                        .truncate()
+                                                                        .text_color(
+                                                                            theme.secondary_foreground,
+                                                                        )
+                                                                        .child("No active session"),
+                                                                ),
+                                                        )
+                                                    })
+                                                    .child(
+                                                        column()
+                                                            .id("EmptyVaultScroll")
+                                                            .flex_1()
+                                                            .min_h_0()
+                                                            .w_full()
+                                                            .overflow_y_scroll()
+                                                            .child(self.vault_panel(cx)),
                                                     )
                                                     .into_any_element()
-                                                }),
-                                        )
-                                        .when(self.sftp_open, |split| {
-                                            let handle = row()
-                                                .id("SftpPaneResizeHandle")
-                                                .flex_shrink_0()
-                                                .justify_center()
-                                                .when_else(
-                                                    sftp_bottom,
-                                                    |el| {
-                                                        el.h(px(5.0)).w_full().cursor_row_resize()
-                                                    },
-                                                    |el| {
-                                                        el.w(px(5.0)).h_full().cursor_col_resize()
-                                                    },
-                                                )
-                                                .bg(if resizing_sftp {
-                                                    ring_color.opacity(0.35)
-                                                } else {
-                                                    theme.group_box
-                                                })
-                                                .hover(move |style| {
-                                                    style.bg(ring_color.opacity(0.35))
-                                                })
-                                                .tooltip(|window, cx| {
-                                                    Tooltip::new(
-                                                        "Drag to resize SFTP browser · Double-click to reset",
-                                                    )
-                                                    .build(window, cx)
-                                                })
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(
-                                                        move |this,
-                                                              event: &MouseDownEvent,
-                                                              _,
-                                                              cx| {
-                                                            cx.stop_propagation();
-                                                            if event.click_count >= 2 {
-                                                                this.active_pane_resize = None;
-                                                                this.settings.sftp_pane_size =
-                                                                    if sftp_bottom {
-                                                                        DEFAULT_SFTP_BOTTOM_HEIGHT
-                                                                    } else {
-                                                                        DEFAULT_SFTP_PANE_SIZE
-                                                                    };
-                                                                this.persist_settings(cx);
-                                                                cx.notify();
-                                                            } else {
-                                                                this.active_pane_resize =
-                                                                    Some(ActivePaneResize {
-                                                                        target: if sftp_bottom {
-                                                                            PaneResizeTarget::SftpBottom
-                                                                        } else {
-                                                                            PaneResizeTarget::SftpRight
-                                                                        },
-                                                                        start_pos: f32::from(
-                                                                            if sftp_bottom {
-                                                                                event.position.y
-                                                                            } else {
-                                                                                event.position.x
-                                                                            },
-                                                                        ),
-                                                                        start_size: this
-                                                                            .settings
-                                                                            .sftp_pane_size,
-                                                                    });
-                                                                cx.notify();
-                                                            }
-                                                        },
-                                                    ),
-                                                )
-                                                .child(div().bg(if resizing_sftp {
-                                                    ring_color
-                                                } else {
-                                                    border_color
-                                                }).when_else(
-                                                    sftp_bottom,
-                                                    |line| line.h(HAIRLINE).w_full(),
-                                                    |line| line.w(HAIRLINE).h_full(),
-                                                ));
-                                            let sftp_shell = column()
-                                                .id("SftpPaneContainer")
-                                                .when_else(
-                                                    sftp_bottom,
-                                                    |el| el.h(px(sftp_size)).w_full(),
-                                                    |el| el.w(px(sftp_size)).h_full(),
-                                                )
-                                                .min_w_0()
-                                                .min_h_0()
-                                                .flex_shrink_0()
-                                                .overflow_hidden();
-                                            let sftp_shell = if let Some(tab) = tab {
-                                                sftp_shell.child(tab.sftp.clone())
                                             } else {
-                                                sftp_shell.child(SftpPane::inactive(
-                                                    "Connect to browse remote files.",
+                                                TerminalPane::element(
+                                                    None,
+                                                    None,
+                                                    &self.terminal_focus,
+                                                    &self.viewport,
                                                     cx,
-                                                ))
-                                            };
-                                            split.child(handle).child(sftp_shell)
-                                        }),
-                                )
-                            }),
+                                                )
+                                                .into_any_element()
+                                            }),
+                                    )
+                                    .when(self.sftp_open, |split| {
+                                        let handle = div()
+                                            .id("SftpPaneResizeHandle")
+                                            .flex_shrink_0()
+                                            .when_else(
+                                                sftp_bottom,
+                                                |el| {
+                                                    el.h(PANE_RESIZE_HANDLE_WIDTH)
+                                                        .w_full()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .cursor_row_resize()
+                                                },
+                                                |el| {
+                                                    el.w(PANE_RESIZE_HANDLE_WIDTH)
+                                                        .h_full()
+                                                        .cursor_col_resize()
+                                                },
+                                            )
+                                            .bg(if resizing_sftp {
+                                                ring_color.opacity(0.35)
+                                            } else {
+                                                Hsla::transparent_black()
+                                            })
+                                            .hover(move |style| style.bg(ring_color.opacity(0.35)))
+                                            .tooltip(|window, cx| {
+                                                Tooltip::new(
+                                                    "Drag to resize SFTP browser · Double-click to reset",
+                                                )
+                                                .build(window, cx)
+                                            })
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(
+                                                    move |this,
+                                                          event: &MouseDownEvent,
+                                                          _,
+                                                          cx| {
+                                                        cx.stop_propagation();
+                                                        if event.click_count >= 2 {
+                                                            this.active_pane_resize = None;
+                                                            this.settings.sftp_pane_size = None;
+                                                            this.persist_settings(cx);
+                                                            cx.notify();
+                                                        } else {
+                                                            this.active_pane_resize =
+                                                                Some(ActivePaneResize {
+                                                                    target: if sftp_bottom {
+                                                                        PaneResizeTarget::SftpBottom
+                                                                    } else {
+                                                                        PaneResizeTarget::SftpRight
+                                                                    },
+                                                                    start_pos: f32::from(
+                                                                        if sftp_bottom {
+                                                                            event.position.y
+                                                                        } else {
+                                                                            event.position.x
+                                                                        },
+                                                                    ),
+                                                                    start_size: sftp_size,
+                                                                });
+                                                            cx.notify();
+                                                        }
+                                                    },
+                                                ),
+                                            )
+                                            .when_else(
+                                                sftp_bottom,
+                                                |el| {
+                                                    el.child(div().h(HAIRLINE).w_full().bg(
+                                                        if resizing_sftp {
+                                                            ring_color
+                                                        } else {
+                                                            border_color
+                                                        },
+                                                    ))
+                                                },
+                                                |el| {
+                                                    el.child(Self::vertical_resize_handle_chrome(
+                                                        resizing_sftp,
+                                                        show_pane_header,
+                                                        header_bg,
+                                                        border_color,
+                                                        ring_color,
+                                                    ))
+                                                },
+                                            );
+                                        let sftp_shell = column()
+                                            .id("SftpPaneContainer")
+                                            .when_else(
+                                                sftp_bottom,
+                                                |el| el.h(px(sftp_size)).w_full(),
+                                                |el| el.w(px(sftp_size)).h_full(),
+                                            )
+                                            .min_w_0()
+                                            .min_h_0()
+                                            .flex_shrink_0()
+                                            .overflow_hidden();
+                                        let sftp_shell = if let Some(tab) = tab {
+                                            sftp_shell.child(tab.sftp.clone())
+                                        } else {
+                                            sftp_shell.child(SftpPane::inactive(
+                                                "Connect to browse remote files.",
+                                                cx,
+                                            ))
+                                        };
+                                        split.child(handle).child(sftp_shell)
+                                    }),
+                            ),
                     ),
             )
             .when(show_status_bar, |view| {
@@ -2438,7 +2603,7 @@ impl WorkspaceMain {
             })
     }
 
-    fn overlay_layer(&self, window: &Window, cx: &Context<Self>) -> Option<Stateful<Div>> {
+    fn overlay_layer(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let layer = div()
             .absolute()
             .inset_0()
@@ -2556,379 +2721,6 @@ impl WorkspaceMain {
                         ),
                 )
             }
-            Overlay::TerminalContextMenu(menu) => {
-                let menu = *menu;
-                let theme = cx.theme();
-                let viewport = window.viewport_size();
-                let menu_w = 224.0_f32;
-                let menu_h = 256.0_f32;
-                let max_x = (f32::from(viewport.width) - menu_w - 8.0).max(8.0);
-                let max_y = (f32::from(viewport.height) - menu_h - 8.0).max(8.0);
-                let x = f32::from(menu.position.x).clamp(8.0, max_x);
-                let y = f32::from(menu.position.y).clamp(8.0, max_y);
-                let is_macos = cfg!(target_os = "macos");
-                let copy_hint = if is_macos { "Cmd+C" } else { "Ctrl+Shift+C" };
-                let paste_hint = if is_macos { "Cmd+V" } else { "Ctrl+Shift+V" };
-                let split_h_hint = if is_macos { "Cmd+D" } else { "Ctrl+Shift+H" };
-                let split_v_hint = if is_macos {
-                    "Cmd+Shift+D"
-                } else {
-                    "Ctrl+Shift+D"
-                };
-                let reconnect_hint = if is_macos { "Cmd+R" } else { "Ctrl+Shift+R" };
-                let close_hint = if is_macos { "Cmd+W" } else { "Ctrl+Shift+W" };
-                let menu_item = |id: &'static str,
-                                 icon_name: IconName,
-                                 label: &'static str,
-                                 shortcut: Option<&'static str>,
-                                 enabled: bool,
-                                 danger: bool| {
-                    let fg = if !enabled {
-                        theme.muted_foreground
-                    } else if danger {
-                        theme.danger
-                    } else {
-                        theme.foreground
-                    };
-                    let icon_color = if !enabled {
-                        theme.muted_foreground
-                    } else if danger {
-                        theme.danger
-                    } else {
-                        theme.secondary_foreground
-                    };
-                    let hover = theme.popover;
-                    row()
-                        .id(id)
-                        .h(px(28.0))
-                        .w_full()
-                        .px(SPACE_SM)
-                        .gap(SPACE_SM)
-                        .rounded(RADIUS_SM)
-                        .when(enabled, |el| {
-                            el.cursor_pointer().hover(move |s| s.bg(hover))
-                        })
-                        .when(!enabled, |el| el.opacity(0.5))
-                        .child(icon(icon_name, icon_color))
-                        .child(div().flex_1().min_w_0().text_color(fg).child(label))
-                        .when_some(shortcut, |el, hint| {
-                            el.child(
-                                mono(cx)
-                                    .text_size(px(11.0))
-                                    .text_color(theme.muted_foreground)
-                                    .child(hint),
-                            )
-                        })
-                };
-                let pane_id = menu.pane_id;
-                Some(
-                    layer.child(
-                        column()
-                            .id("TerminalContextMenu")
-                            .occlude()
-                            .absolute()
-                            .left(px(x))
-                            .top(px(y))
-                            .w(px(menu_w))
-                            .p(SPACE_XS)
-                            .gap(px(2.0))
-                            .rounded(RADIUS_MD)
-                            .border(HAIRLINE)
-                            .border_color(theme.border)
-                            .bg(theme.group_box)
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                menu_item(
-                                    "CtxCopy",
-                                    IconName::Copy,
-                                    "Copy",
-                                    Some(copy_hint),
-                                    menu.has_selection,
-                                    false,
-                                )
-                                .when(menu.has_selection, |el| {
-                                    el.on_click(cx.listener(move |this, _, window, cx| {
-                                        this.close_overlay(window, cx);
-                                        this.terminal_input_for(
-                                            Some(pane_id),
-                                            TerminalCommand::Copy,
-                                            cx,
-                                        );
-                                    }))
-                                }),
-                            )
-                            .child(
-                                menu_item(
-                                    "CtxPaste",
-                                    IconName::ClipboardPaste,
-                                    "Paste",
-                                    Some(paste_hint),
-                                    menu.connected,
-                                    false,
-                                )
-                                .when(menu.connected, |el| {
-                                    el.on_click(cx.listener(move |this, _, window, cx| {
-                                        this.close_overlay(window, cx);
-                                        if let Some(text) =
-                                            cx.read_from_clipboard().and_then(|item| item.text())
-                                        {
-                                            this.terminal_input_for(
-                                                Some(pane_id),
-                                                TerminalCommand::Paste(text),
-                                                cx,
-                                            );
-                                        }
-                                    }))
-                                }),
-                            )
-                            .child(
-                                menu_item(
-                                    "CtxClearScrollback",
-                                    IconName::Trash,
-                                    "Clear Scrollback",
-                                    None,
-                                    menu.can_clear_scrollback,
-                                    false,
-                                )
-                                .when(
-                                    menu.can_clear_scrollback,
-                                    |el| {
-                                        el.on_click(cx.listener(move |this, _, window, cx| {
-                                            this.close_overlay(window, cx);
-                                            this.terminal_input_for(
-                                                Some(pane_id),
-                                                TerminalCommand::ClearScrollback,
-                                                cx,
-                                            );
-                                        }))
-                                    },
-                                ),
-                            )
-                            .child(div().my(px(2.0)).child(separator(cx)))
-                            .child(
-                                menu_item(
-                                    "CtxSplitHorizontal",
-                                    IconName::Columns2,
-                                    "Split Horizontal",
-                                    Some(split_h_hint),
-                                    menu.connected,
-                                    false,
-                                )
-                                .when(menu.connected, |el| {
-                                    el.on_click(cx.listener(move |this, _, window, cx| {
-                                        this.close_overlay(window, cx);
-                                        this.focus_pane(pane_id, window, cx);
-                                        this.split_active(SplitAxis::Horizontal, window, cx);
-                                    }))
-                                }),
-                            )
-                            .child(
-                                menu_item(
-                                    "CtxSplitVertical",
-                                    IconName::Rows2,
-                                    "Split Vertical",
-                                    Some(split_v_hint),
-                                    menu.connected,
-                                    false,
-                                )
-                                .when(menu.connected, |el| {
-                                    el.on_click(cx.listener(move |this, _, window, cx| {
-                                        this.close_overlay(window, cx);
-                                        this.focus_pane(pane_id, window, cx);
-                                        this.split_active(SplitAxis::Vertical, window, cx);
-                                    }))
-                                }),
-                            )
-                            .child(div().my(px(2.0)).child(separator(cx)))
-                            .child(
-                                menu_item(
-                                    "CtxReconnect",
-                                    IconName::RefreshCw,
-                                    "Reconnect",
-                                    Some(reconnect_hint),
-                                    true,
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.close_overlay(window, cx);
-                                        this.reconnect_pane(pane_id, window, cx);
-                                    },
-                                )),
-                            )
-                            .child(
-                                menu_item(
-                                    "CtxClosePane",
-                                    IconName::X,
-                                    "Close Pane",
-                                    Some(close_hint),
-                                    true,
-                                    true,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.close_overlay(window, cx);
-                                        this.close_pane(pane_id, window, cx);
-                                    },
-                                )),
-                            ),
-                    ),
-                )
-            }
-            Overlay::PaneOverflowMenu(menu) => {
-                let menu = *menu;
-                let theme = cx.theme();
-                let viewport = window.viewport_size();
-                let menu_w = 220.0_f32;
-                let menu_h = 160.0_f32;
-                let max_x = (f32::from(viewport.width) - menu_w - 8.0).max(8.0);
-                let max_y = (f32::from(viewport.height) - menu_h - 8.0).max(8.0);
-                let x = (f32::from(menu.position.x) - menu_w + 14.0).clamp(8.0, max_x);
-                let y = (f32::from(menu.position.y) + 12.0).clamp(8.0, max_y);
-                let pane_id = menu.pane_id;
-                let hover = theme.popover;
-                let overflow_item =
-                    |id: &'static str, glyph: IconName, label: &'static str, enabled: bool| {
-                        row()
-                            .id(id)
-                            .h(TOOLBAR_CONTROL_HEIGHT)
-                            .w_full()
-                            .px(SPACE_SM)
-                            .gap(SPACE_SM)
-                            .rounded(RADIUS_SM)
-                            .when(enabled, |el| {
-                                el.cursor_pointer().hover(move |s| s.bg(hover))
-                            })
-                            .when(!enabled, |el| el.opacity(0.5))
-                            .child(icon(
-                                glyph,
-                                if enabled {
-                                    theme.secondary_foreground
-                                } else {
-                                    theme.muted_foreground
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(if enabled {
-                                        theme.foreground
-                                    } else {
-                                        theme.muted_foreground
-                                    })
-                                    .child(label),
-                            )
-                    };
-                Some(
-                    layer.child(
-                        column()
-                            .id("PaneHeaderOverflowMenu")
-                            .occlude()
-                            .absolute()
-                            .left(px(x))
-                            .top(px(y))
-                            .w(px(menu_w))
-                            .p(SPACE_XS)
-                            .gap(px(2.0))
-                            .rounded(RADIUS_MD)
-                            .border(HAIRLINE)
-                            .border_color(theme.border)
-                            .bg(theme.group_box)
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .when(menu.show_search, |col| {
-                                col.child(
-                                    overflow_item(
-                                        "OverflowSearch",
-                                        IconName::Search,
-                                        "Search Scrollback",
-                                        menu.open,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            this.close_overlay(window, cx);
-                                            if let Some(pane_id) = pane_id {
-                                                this.focus_pane(pane_id, window, cx);
-                                            }
-                                            window.dispatch_action(
-                                                Box::new(ToggleTerminalSearch),
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                                )
-                            })
-                            .when(menu.show_snippets, |col| {
-                                col.child(
-                                    overflow_item(
-                                        "OverflowSnippets",
-                                        IconName::CodeXml,
-                                        "Snippets",
-                                        menu.connected,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            this.close_overlay(window, cx);
-                                            this.open_sidebar_view(
-                                                SidebarView::Snippets,
-                                                window,
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                                )
-                            })
-                            .when(menu.show_splits, |col| {
-                                col.child(
-                                    overflow_item(
-                                        "OverflowSplitH",
-                                        IconName::Columns2,
-                                        "Split Horizontal",
-                                        menu.connected,
-                                    )
-                                    .when(
-                                        menu.connected,
-                                        |el| {
-                                            el.on_click(cx.listener(move |this, _, window, cx| {
-                                                this.close_overlay(window, cx);
-                                                if let Some(pane_id) = pane_id {
-                                                    this.focus_pane(pane_id, window, cx);
-                                                }
-                                                this.split_active(
-                                                    SplitAxis::Horizontal,
-                                                    window,
-                                                    cx,
-                                                );
-                                            }))
-                                        },
-                                    ),
-                                )
-                                .child(
-                                    overflow_item(
-                                        "OverflowSplitV",
-                                        IconName::Rows2,
-                                        "Split Vertical",
-                                        menu.connected,
-                                    )
-                                    .when(
-                                        menu.connected,
-                                        |el| {
-                                            el.on_click(cx.listener(move |this, _, window, cx| {
-                                                this.close_overlay(window, cx);
-                                                if let Some(pane_id) = pane_id {
-                                                    this.focus_pane(pane_id, window, cx);
-                                                }
-                                                this.split_active(SplitAxis::Vertical, window, cx);
-                                            }))
-                                        },
-                                    ),
-                                )
-                            }),
-                    ),
-                )
-            }
             Overlay::HostEditor(editor) => Some(
                 layer.flex().justify_end().child(
                     div()
@@ -3023,7 +2815,7 @@ impl Render for WorkspaceMain {
             .on_action(cx.listener(|this, _: &NavigateForward, window, cx| {
                 this.navigate_history(HistoryDirection::Forward, window, cx)
             }))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 let Some(resize) = this.active_pane_resize else {
                     return;
                 };
@@ -3031,36 +2823,75 @@ impl Render for WorkspaceMain {
                     this.finish_pane_resize(cx);
                     return;
                 }
+                let viewport = window.viewport_size();
+                let workspace_width = f32::from(viewport.width);
+                let divider = f32::from(PANE_RESIZE_HANDLE_WIDTH);
                 match resize.target {
                     PaneResizeTarget::Sidebar => {
                         let dx = f32::from(event.position.x) - resize.start_pos;
-                        let next = clamp_sidebar_width(resize.start_size + dx);
-                        if (this.settings.sidebar_width - next).abs() >= 0.5 {
-                            this.settings.sidebar_width = next;
+                        let sftp_right = this.sftp_open
+                            && this.settings.workspace.sftp_dock == SftpDockSide::Right;
+                        let h_dividers = (1 + usize::from(sftp_right)) as f32 * divider;
+                        let other_side =
+                            sftp_right.then(|| this.resolved_pane_sizes(window).sftp_size);
+                        let next = clamp_side_pane_width(
+                            resize.start_size + dx,
+                            Some(workspace_width),
+                            other_side,
+                            h_dividers,
+                        );
+                        if this
+                            .settings
+                            .sidebar_width
+                            .is_none_or(|prev| (prev - next).abs() >= 0.5)
+                        {
+                            this.settings.sidebar_width = Some(next);
                             cx.notify();
                         }
                     }
                     PaneResizeTarget::SftpRight => {
                         let dx = f32::from(event.position.x) - resize.start_pos;
-                        let container = this
-                            .workspace_split_size
-                            .get()
-                            .map(|sz| f32::from(sz.width));
-                        let next = clamp_sftp_pane_size(resize.start_size - dx, container);
-                        if (this.settings.sftp_pane_size - next).abs() >= 0.5 {
-                            this.settings.sftp_pane_size = next;
+                        let h_dividers = (usize::from(this.sidebar_open) + 1) as f32 * divider;
+                        let other_side = this
+                            .sidebar_open
+                            .then(|| this.resolved_pane_sizes(window).sidebar_width);
+                        let next = clamp_side_pane_width(
+                            resize.start_size - dx,
+                            Some(workspace_width),
+                            other_side,
+                            h_dividers,
+                        );
+                        if this
+                            .settings
+                            .sftp_pane_size
+                            .is_none_or(|prev| (prev - next).abs() >= 0.5)
+                        {
+                            this.settings.sftp_pane_size = Some(next);
                             cx.notify();
                         }
                     }
                     PaneResizeTarget::SftpBottom => {
                         let dy = f32::from(event.position.y) - resize.start_pos;
-                        let container = this
-                            .workspace_split_size
-                            .get()
-                            .map(|sz| f32::from(sz.height));
-                        let next = clamp_sftp_pane_size(resize.start_size - dy, container);
-                        if (this.settings.sftp_pane_size - next).abs() >= 0.5 {
-                            this.settings.sftp_pane_size = next;
+                        let status_h = if this.settings.workspace.show_status_bar {
+                            f32::from(STATUS_BAR_HEIGHT)
+                        } else {
+                            0.0
+                        };
+                        let workspace_height = (f32::from(viewport.height)
+                            - f32::from(TITLE_TAB_BAR_HEIGHT)
+                            - status_h)
+                            .max(0.0);
+                        let next = clamp_bottom_pane_height(
+                            resize.start_size - dy,
+                            Some(workspace_height),
+                            divider,
+                        );
+                        if this
+                            .settings
+                            .sftp_pane_size
+                            .is_none_or(|prev| (prev - next).abs() >= 0.5)
+                        {
+                            this.settings.sftp_pane_size = Some(next);
                             cx.notify();
                         }
                     }
@@ -3166,8 +2997,9 @@ impl Render for WorkspaceMain {
                 |view| view.child(StatesReference::element(&self.terminal_focus, cx)),
                 |view| view.child(self.workspace(window, cx)),
             )
-            .children(self.overlay_layer(window, cx))
+            .children(self.overlay_layer(cx))
             .children(self.prompt_layer(cx))
+            .child(self.context_menu.clone())
     }
 }
 

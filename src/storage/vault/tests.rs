@@ -522,9 +522,9 @@ fn app_settings_migrates_legacy_font_size_and_persists_across_reopen() {
             osc7_follow_sftp: false,
             visual_bell: false,
             audible_bell: true,
-            sidebar_width: 312.0,
+            sidebar_width: Some(312.0),
             sidebar_open: false,
-            sftp_pane_size: 440.0,
+            sftp_pane_size: Some(440.0),
             sftp_open: false,
             workspace: WorkspaceLayoutSettings {
                 show_status_bar: false,
@@ -532,7 +532,6 @@ fn app_settings_migrates_legacy_font_size_and_persists_across_reopen() {
                 sftp_dock: SftpDockSide::Bottom,
                 active_sidebar_view: SidebarSection::Forwards,
                 toolbar: ToolbarVisibility {
-                    show_quick_connect: false,
                     show_split_buttons: false,
                     show_sftp_toggle: true,
                     show_snippets_button: false,

@@ -1,10 +1,5 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{
-    ActiveTheme as _,
-    input::Input,
-    menu::{ContextMenuExt as _, PopupMenu},
-    tooltip::Tooltip,
-};
+use gpui_kit::component::{ActiveTheme as _, input::Input, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rsterm::domain::{
@@ -20,13 +15,13 @@ use crate::app::{
     SftpCancelEdit, SftpDelete, SftpNextRow, SftpOpenRow, SftpParent, SftpPreviousRow, SftpRename,
     mouse_history,
 };
-use crate::theme::metrics::{
-    FOCUS_RING_WIDTH, ICON_BUTTON_SIZE, PANE_HEADER_HEIGHT, TOOLBAR_CONTROL_HEIGHT,
-};
+use crate::theme::metrics::{FOCUS_RING_WIDTH, ICON_BUTTON_SIZE, PANE_HEADER_HEIGHT};
 use crate::theme::tokens::{RADIUS_SM, SPACE_MD, SPACE_SM, SPACE_XS};
 use crate::ui::{
     HAIRLINE, column,
-    components::{ActionButton, ButtonVariant, FileRow},
+    components::{
+        ActionButton, ButtonVariant, ContextMenu, ContextMenuExt as _, ControlStyle as _, FileRow,
+    },
     disabled_icon_button, icon, icon_button, menu_item, mono, row,
 };
 
@@ -58,7 +53,7 @@ impl SftpPane {
             .min_w_0()
             .overflow_hidden()
             .flex_shrink_0()
-            .px(SPACE_SM)
+            .px(SPACE_MD)
             .gap(SPACE_XS)
             .border_b(HAIRLINE)
             .border_color(theme.border)
@@ -154,14 +149,12 @@ impl SftpPane {
                                         .child(
                                             div()
                                                 .id(("SftpPath", index))
-                                                .h(TOOLBAR_CONTROL_HEIGHT)
-                                                .px(SPACE_XS)
+                                                .control_sm()
                                                 .flex()
                                                 .items_center()
                                                 .min_w_0()
                                                 .max_w(px(144.0))
                                                 .truncate()
-                                                .rounded(RADIUS_SM)
                                                 .when(is_current, |el| {
                                                     el.font_weight(FontWeight::MEDIUM)
                                                 })
@@ -176,48 +169,54 @@ impl SftpPane {
                                                 })
                                                 .child(label)
                                                 .on_click(cx.listener(move |pane, _, _, cx| {
-                                                    pane.overflow_open = false;
                                                     pane.navigate_to(path.clone(), cx)
                                                 })),
                                         )
                                         .into_any_element()
                                 }
                                 BreadcrumbSegment::Ellipsis { hidden } => {
-                                    let target_path = hidden.last().map(|(_, path)| path.clone());
                                     let full_hidden = hidden
                                         .iter()
                                         .map(|(label, _)| label.as_str())
                                         .collect::<Vec<_>>()
                                         .join(" / ");
                                     let tooltip_text = format!("Collapsed: {full_hidden}");
-                                    row()
-                                        .flex_shrink_0()
-                                        .child(
-                                            div()
-                                                .id(("SftpPathEllipsis", index))
-                                                .h(TOOLBAR_CONTROL_HEIGHT)
-                                                .min_w(ICON_BUTTON_SIZE)
-                                                .px(SPACE_XS)
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .rounded(RADIUS_SM)
-                                                .text_color(theme.secondary_foreground)
-                                                .cursor_pointer()
-                                                .hover(move |style| style.bg(hover))
-                                                .tooltip(move |window, cx| {
-                                                    Tooltip::new(tooltip_text.clone())
-                                                        .build(window, cx)
-                                                })
-                                                .child("…")
-                                                .on_click(cx.listener(move |pane, _, _, cx| {
-                                                    if let Some(path) = target_path.clone() {
-                                                        pane.overflow_open = false;
-                                                        pane.navigate_to(path, cx);
-                                                    }
-                                                })),
-                                        )
-                                        .into_any_element()
+                                    icon_button(
+                                        ("SftpPathEllipsis", index),
+                                        IconName::Ellipsis,
+                                        theme.secondary_foreground,
+                                        cx,
+                                    )
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(tooltip_text.clone()).build(window, cx)
+                                    })
+                                    .on_click(cx.listener(
+                                        move |_, event: &ClickEvent, window, cx| {
+                                            let owner = cx.entity().downgrade();
+                                            let menu = hidden.iter().fold(
+                                                ContextMenu::default(),
+                                                |menu, (label, path)| {
+                                                    let path = path.clone();
+                                                    menu.item(
+                                                        menu_item(
+                                                            label.clone(),
+                                                            &owner,
+                                                            move |pane, _, cx| {
+                                                                pane.navigate_to(path.clone(), cx);
+                                                            },
+                                                        )
+                                                        .icon(IconName::Folder),
+                                                    )
+                                                },
+                                            );
+                                            menu.open_at(
+                                                event.position() + point(px(0.0), SPACE_MD),
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    ))
+                                    .into_any_element()
                                 }
                             }),
                     ),
@@ -274,104 +273,67 @@ impl SftpPane {
                             "More SFTP Actions",
                             cx,
                         )
-                        .when(self.overflow_open, |button| button.bg(theme.popover))
-                        .on_click(cx.listener(|pane, _, _, cx| {
-                            pane.overflow_open = !pane.overflow_open;
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            move |pane, event: &ClickEvent, window, cx| {
+                                pane.overflow_menu(layout, cx).open_at(
+                                    event.position() + point(px(0.0), SPACE_MD),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )),
                     )
                 })
             })
     }
 
-    fn overflow_bar(&self, layout: SftpToolbarLayout, cx: &Context<Self>) -> Option<AnyElement> {
-        if !self.overflow_open || !layout.has_overflow || !self.online || self.listing.is_none() {
-            return None;
+    fn overflow_menu(&self, layout: SftpToolbarLayout, cx: &Context<Self>) -> ContextMenu {
+        let owner = cx.entity().downgrade();
+        let unavailable = self.busy || !self.online;
+        let mut menu = ContextMenu::default();
+        if !layout.show_new_folder_inline {
+            menu = menu.item(
+                menu_item("New Folder", &owner, |pane, window, cx| {
+                    if let Some(path) = pane.location().cloned() {
+                        pane.begin_name(NameTarget::Folder(path), "", window, cx);
+                    }
+                })
+                .icon(IconName::FolderPlus)
+                .disabled(unavailable),
+            );
         }
-        let theme = cx.theme();
-        Some(
-            row()
-                .id("SftpOverflowBar")
-                .flex_shrink_0()
-                .flex_wrap()
-                .px(SPACE_SM)
-                .py(SPACE_XS)
-                .gap(SPACE_XS)
-                .bg(theme.sidebar)
-                .border_b(HAIRLINE)
-                .border_color(theme.border)
-                .when(!layout.show_new_folder_inline, |bar| {
-                    bar.child(
-                        ActionButton::compact(
-                            "SftpOverflowNewFolder",
-                            "New Folder",
-                            Some(IconName::FolderPlus),
-                            ButtonVariant::Secondary,
-                            cx,
-                        )
-                        .on_click(cx.listener(|pane, _, window, cx| {
-                            pane.overflow_open = false;
-                            if let Some(path) = pane.location().cloned() {
-                                pane.begin_name(NameTarget::Folder(path), "", window, cx);
-                            }
-                        })),
-                    )
+        if !layout.show_upload_inline {
+            menu = menu.item(
+                menu_item("Upload Files…", &owner, |pane, window, cx| {
+                    pane.pick_upload(window, cx);
                 })
-                .when(!layout.show_upload_inline, |bar| {
-                    bar.child(
-                        ActionButton::compact(
-                            "SftpOverflowUpload",
-                            "Upload",
-                            Some(IconName::Upload),
-                            ButtonVariant::Secondary,
-                            cx,
-                        )
-                        .on_click(cx.listener(|pane, _, window, cx| {
-                            pane.overflow_open = false;
-                            pane.pick_upload(window, cx);
-                        })),
-                    )
+                .icon(IconName::Upload)
+                .disabled(unavailable),
+            );
+        }
+        if !layout.show_refresh_inline {
+            menu = menu.item(
+                menu_item("Refresh", &owner, |pane, _, cx| {
+                    pane.refresh(cx);
                 })
-                .when(!layout.show_refresh_inline, |bar| {
-                    bar.child(
-                        ActionButton::compact(
-                            "SftpOverflowRefresh",
-                            "Refresh",
-                            Some(IconName::RefreshCw),
-                            ButtonVariant::Secondary,
-                            cx,
-                        )
-                        .on_click(cx.listener(|pane, _, _, cx| {
-                            pane.overflow_open = false;
-                            pane.refresh(cx);
-                        })),
-                    )
+                .icon(IconName::RefreshCw)
+                .disabled(unavailable),
+            );
+        }
+        if !layout.show_hidden_inline {
+            let (label, glyph) = if self.show_hidden {
+                ("Hide Hidden Files", IconName::EyeOff)
+            } else {
+                ("Show Hidden Files", IconName::Eye)
+            };
+            menu = menu.item(
+                menu_item(label, &owner, |pane, _, cx| {
+                    pane.toggle_hidden(cx);
                 })
-                .when(!layout.show_hidden_inline, |bar| {
-                    bar.child(
-                        ActionButton::compact(
-                            "SftpOverflowHidden",
-                            if self.show_hidden {
-                                "Hide Dotfiles"
-                            } else {
-                                "Show Dotfiles"
-                            },
-                            Some(if self.show_hidden {
-                                IconName::EyeOff
-                            } else {
-                                IconName::Eye
-                            }),
-                            ButtonVariant::Secondary,
-                            cx,
-                        )
-                        .on_click(cx.listener(|pane, _, _, cx| {
-                            pane.overflow_open = false;
-                            pane.toggle_hidden(cx);
-                        })),
-                    )
-                })
-                .into_any_element(),
-        )
+                .icon(glyph),
+            );
+        }
+        menu
     }
 
     fn tool(id: &'static str, glyph: IconName, label: &'static str, cx: &App) -> Stateful<Div> {
@@ -514,44 +476,55 @@ impl SftpPane {
                         pane.begin_name(NameTarget::Folder(path), "", window, cx);
                     }
                 })
+                .icon(IconName::FolderPlus)
                 .disabled(unavailable),
             )
             .item(
                 menu_item("Upload Files…", &owner, |pane, window, cx| {
                     pane.pick_upload(window, cx)
                 })
+                .icon(IconName::Upload)
                 .disabled(unavailable),
             )
             .item(
-                menu_item("Refresh", &owner, |pane, _, cx| pane.refresh(cx)).disabled(unavailable),
+                menu_item("Refresh", &owner, |pane, _, cx| pane.refresh(cx))
+                    .icon(IconName::RefreshCw)
+                    .disabled(unavailable),
             )
-            .item(menu_item("Toggle Hidden Files", &owner, |pane, _, cx| {
-                pane.toggle_hidden(cx)
-            }))
-            .item(menu_item("Copy Current Path", &owner, move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(path.to_string()));
-            }))
+            .item(
+                menu_item("Toggle Hidden Files", &owner, |pane, _, cx| {
+                    pane.toggle_hidden(cx)
+                })
+                .icon(IconName::Eye),
+            )
+            .item(
+                menu_item("Copy Current Path", &owner, move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(path.to_string()));
+                })
+                .icon(IconName::Copy),
+            )
         })
     }
 
     fn entry_menu(
-        mut menu: PopupMenu,
+        mut menu: ContextMenu,
         entry: &SftpEntry,
         owner: &WeakEntity<Self>,
         unavailable: bool,
-    ) -> PopupMenu {
+    ) -> ContextMenu {
         let item = entry.clone();
-        let open_label = match entry.kind {
-            SftpKind::Directory => Some("Open"),
-            SftpKind::File => Some("Download…"),
-            SftpKind::Symlink { .. } => Some("Open Link"),
+        let open_action = match entry.kind {
+            SftpKind::Directory => Some(("Open", IconName::Folder)),
+            SftpKind::File => Some(("Download…", IconName::Download)),
+            SftpKind::Symlink { .. } => Some(("Open Link", IconName::Link2)),
             SftpKind::Other => None,
         };
-        if let Some(label) = open_label {
+        if let Some((label, glyph)) = open_action {
             menu = menu.item(
                 menu_item(label, owner, move |pane, window, cx| {
                     pane.activate(item.clone(), window, cx)
                 })
+                .icon(glyph)
                 .disabled(unavailable),
             );
         }
@@ -559,30 +532,38 @@ impl SftpPane {
         let path = entry.path.clone();
         menu = menu
             .item(
-                menu_item("Rename (F2)", owner, move |pane, window, cx| {
+                menu_item("Rename", owner, move |pane, window, cx| {
                     pane.select_path(rename.path.clone(), window, cx);
                     pane.rename_selection(window, cx);
                 })
+                .icon(IconName::Pencil)
+                .shortcut("F2")
                 .disabled(unavailable),
             )
-            .item(menu_item("Copy Remote Path", owner, move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(path.to_string()));
-            }));
+            .item(
+                menu_item("Copy Remote Path", owner, move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(path.to_string()));
+                })
+                .icon(IconName::Copy),
+            );
         if entry.directory() {
             let parent = entry.path.clone();
             menu = menu.item(
                 menu_item("New Folder Inside…", owner, move |pane, window, cx| {
                     pane.begin_name(NameTarget::Folder(parent.clone()), "", window, cx);
                 })
+                .icon(IconName::FolderPlus)
                 .disabled(unavailable),
             );
         }
         let delete = entry.path.clone();
-        menu.item(
-            menu_item("Delete (Del)", owner, move |pane, window, cx| {
+        menu.separator().item(
+            menu_item("Delete", owner, move |pane, window, cx| {
                 pane.select_path(delete.clone(), window, cx);
                 pane.delete_selection(cx);
             })
+            .icon(IconName::Trash)
+            .shortcut("Del")
             .danger()
             .disabled(unavailable),
         )
@@ -590,8 +571,8 @@ impl SftpPane {
 
     fn message(message: impl Into<SharedString>, cx: &App) -> Div {
         div()
-            .px(SPACE_SM)
-            .py(SPACE_XS)
+            .px(SPACE_MD)
+            .py(SPACE_SM)
             .text_color(cx.theme().muted_foreground)
             .child(message.into())
     }
@@ -622,7 +603,7 @@ impl SftpPane {
     ) -> impl IntoElement {
         row()
             .id(id)
-            .px(SPACE_SM)
+            .px(SPACE_MD)
             .py(SPACE_XS)
             .gap(SPACE_XS)
             .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _, cx| {
@@ -633,8 +614,13 @@ impl SftpPane {
                     cx.notify();
                 }
             }))
-            .child(div().flex_1().min_w(px(64.0)).child(Input::new(&input)))
-            .child(self.confirm(id, label, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(64.0))
+                    .child(Input::new(&input).control_sm()),
+            )
+            .child(self.confirm(id, label, ButtonVariant::Primary, cx))
             .child(Self::cancel_edit_button(cx))
     }
 
@@ -642,7 +628,7 @@ impl SftpPane {
         let name = display_name(&entry.name);
         column()
             .id("ConfirmRemoteDelete")
-            .px(SPACE_SM)
+            .px(SPACE_MD)
             .py(SPACE_XS)
             .gap(SPACE_XS)
             .child(div().child(if entry.directory() {
@@ -653,7 +639,12 @@ impl SftpPane {
             .child(
                 row()
                     .gap(SPACE_XS)
-                    .child(self.confirm("ConfirmRemoteDeleteButton", "Delete", cx))
+                    .child(self.confirm(
+                        "ConfirmRemoteDeleteButton",
+                        "Delete",
+                        ButtonVariant::Danger,
+                        cx,
+                    ))
                     .child(Self::cancel_edit_button(cx)),
             )
     }
@@ -662,21 +653,34 @@ impl SftpPane {
         &self,
         id: &'static str,
         label: &'static str,
+        variant: ButtonVariant,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        ActionButton::element(id, if self.busy { "Working…" } else { label }, true, cx)
-            .on_click(cx.listener(|pane, _, window, cx| pane.submit_edit(window, cx)))
+        ActionButton::compact(
+            id,
+            if self.busy { "Working…" } else { label },
+            None,
+            variant,
+            cx,
+        )
+        .on_click(cx.listener(|pane, _, window, cx| pane.submit_edit(window, cx)))
     }
 
     fn cancel_edit_button(cx: &Context<Self>) -> impl IntoElement {
-        ActionButton::element("CancelSftpEdit", "Cancel", false, cx)
-            .on_click(cx.listener(|pane, _, window, cx| pane.cancel_edit(window, cx)))
+        ActionButton::compact(
+            "CancelSftpEdit",
+            "Cancel",
+            None,
+            ButtonVariant::Secondary,
+            cx,
+        )
+        .on_click(cx.listener(|pane, _, window, cx| pane.cancel_edit(window, cx)))
     }
 
     fn error_notice(&self, message: &str, cx: &Context<Self>) -> impl IntoElement {
         column()
             .id("SftpError")
-            .px(SPACE_SM)
+            .px(SPACE_MD)
             .py(SPACE_XS)
             .gap(SPACE_XS)
             .text_color(cx.theme().danger)
@@ -684,8 +688,14 @@ impl SftpPane {
             .when(self.edit.is_none(), |notice| {
                 notice.child(
                     row().child(
-                        ActionButton::element("RetrySftp", "Retry", false, cx)
-                            .on_click(cx.listener(|pane, _, _, cx| pane.retry(cx))),
+                        ActionButton::compact(
+                            "RetrySftp",
+                            "Retry",
+                            None,
+                            ButtonVariant::Secondary,
+                            cx,
+                        )
+                        .on_click(cx.listener(|pane, _, _, cx| pane.retry(cx))),
                     ),
                 )
             })
@@ -949,7 +959,6 @@ impl Render for SftpPane {
                 }))
             })
             .child(self.toolbar(toolbar_layout, window, cx))
-            .children(self.overflow_bar(toolbar_layout, cx))
             .children(self.listing.as_ref().map(|_| self.table_head(layout, cx)))
             .children(
                 self.error

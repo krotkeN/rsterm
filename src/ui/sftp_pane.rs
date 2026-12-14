@@ -64,7 +64,6 @@ pub(super) struct SftpPane {
     focus: FocusHandle,
     listing_task: Option<Task<()>>,
     pane_width: Rc<Cell<f32>>,
-    overflow_open: bool,
 }
 
 impl SftpPane {
@@ -93,7 +92,6 @@ impl SftpPane {
             focus: cx.focus_handle().tab_stop(true),
             listing_task: None,
             pane_width: Rc::new(Cell::new(0.0)),
-            overflow_open: false,
         }
     }
 

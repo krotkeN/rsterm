@@ -1,3 +1,4 @@
+use crate::ui::components::ControlStyle as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _,
@@ -16,9 +17,13 @@ use crate::app::{
     CloseOverlay, CompleteQuickConnect, NextQuickConnectResult, PreviousQuickConnectResult,
     QUICK_CONNECT_CONTEXT,
 };
-use crate::theme::metrics::TOOLBAR_CONTROL_HEIGHT;
+use crate::theme::metrics::CHROME_BAR_HEIGHT;
 use crate::theme::tokens::{RADIUS_LG, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
-use crate::ui::{HAIRLINE, WorkspaceMain, column, icon, mono, row, tag};
+use crate::ui::{
+    HAIRLINE, WorkspaceMain, column,
+    components::{ActionButton, ButtonVariant},
+    icon, mono, row, tag,
+};
 
 #[derive(Clone)]
 pub(super) enum PaletteChoice {
@@ -231,6 +236,7 @@ impl QuickConnectPalette {
                     .child(
                         mono(cx).flex_1().min_w_0().child(
                             Input::new(input)
+                                .control_md()
                                 .appearance(false)
                                 .focus_bordered(false)
                                 .text_size(px(13.0))
@@ -238,17 +244,17 @@ impl QuickConnectPalette {
                         ),
                     )
                     .child(
-                        Self::key("Esc", cx)
-                            .id("ClosePalette")
-                            .h(TOOLBAR_CONTROL_HEIGHT)
-                            .px(SPACE_SM)
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme.popover).border_color(theme.ring))
-                            .tooltip(|window, cx| Tooltip::new("Close (Esc)").build(window, cx))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(CloseOverlay), cx)
-                            }),
+                        ActionButton::compact(
+                            "ClosePalette",
+                            "Esc",
+                            None,
+                            ButtonVariant::Secondary,
+                            cx,
+                        )
+                        .tooltip(|window, cx| Tooltip::new("Close (Esc)").build(window, cx))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(CloseOverlay), cx)
+                        }),
                     ),
             )
             .child(list.children(empty.then(|| {
@@ -261,7 +267,7 @@ impl QuickConnectPalette {
             .child(
                 row()
                     .id("KeyboardHints")
-                    .h(px(36.0))
+                    .h(CHROME_BAR_HEIGHT)
                     .flex_shrink_0()
                     .gap(SPACE_MD)
                     .px(SPACE_MD)

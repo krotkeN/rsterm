@@ -3,7 +3,137 @@
 //! Pure functions live in `domain` so every collapse threshold and breadcrumb compaction
 //! rule can be verified headlessly without a windowing backend.
 
-use crate::domain::transfer::RemotePath;
+use crate::domain::{
+    settings::{
+        MAX_SIDE_PANE_RATIO, MIN_PANE_WIDTH, SftpDockSide, clamp_bottom_pane_height,
+        clamp_side_pane_width,
+    },
+    transfer::RemotePath,
+};
+
+/// Resolved pixel dimensions for the top-level workspace panes (`HostSidebar`, center `TerminalPane`,
+/// and `SftpPane`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorkspacePaneSizes {
+    pub sidebar_width: f32,
+    pub center_width: f32,
+    pub sftp_size: f32,
+    pub center_height: f32,
+}
+
+/// Resolves symmetrical first-launch defaults (`None`) or clamped custom user-dragged pane sizes
+/// from the live workspace bounds.
+///
+/// - **3-pane horizontal (`HostSidebar` | `TerminalPane` | `SftpPane` right):** When unset (`None`),
+///   all three panes share `(workspace_width - 2 * divider_width) / 3.0` within 1px rounding and
+///   never drop below `MIN_PANE_WIDTH` (`220px`).
+/// - **Bottom-docked SFTP:** When unset (`None`), `HostSidebar` uses `workspace_width / 3.0` and
+///   `TerminalPane` / `SftpPane` split `workspace_height` evenly `50% / 50%`.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_workspace_panes(
+    workspace_width: f32,
+    workspace_height: f32,
+    sidebar_open: bool,
+    sftp_open: bool,
+    sftp_dock: SftpDockSide,
+    saved_sidebar_width: Option<f32>,
+    saved_sftp_size: Option<f32>,
+    divider_width: f32,
+) -> WorkspacePaneSizes {
+    let width = sanitize_width(workspace_width, 1440.0);
+    let height = sanitize_width(workspace_height, 830.0);
+    let divider = if divider_width.is_finite() && divider_width >= 0.0 {
+        divider_width
+    } else {
+        0.0
+    };
+    let sftp_right = sftp_open && sftp_dock == SftpDockSide::Right;
+    let sftp_bottom = sftp_open && sftp_dock == SftpDockSide::Bottom;
+    let h_dividers = (usize::from(sidebar_open) + usize::from(sftp_right)) as f32 * divider;
+
+    let (sidebar_width, right_width) = match (sidebar_open, sftp_right) {
+        (true, true) => {
+            let equal = ((width - h_dividers) / 3.0).round();
+            match (saved_sidebar_width, saved_sftp_size) {
+                (None, None) => {
+                    let side = clamp_side_pane_width(equal, Some(width), Some(equal), h_dividers);
+                    (side, side)
+                }
+                (Some(sw), None) => {
+                    let left =
+                        clamp_side_pane_width(sw, Some(width), Some(MIN_PANE_WIDTH), h_dividers);
+                    let right = clamp_side_pane_width(equal, Some(width), Some(left), h_dividers);
+                    (left, right)
+                }
+                (None, Some(rw)) => {
+                    let right =
+                        clamp_side_pane_width(rw, Some(width), Some(MIN_PANE_WIDTH), h_dividers);
+                    let left = clamp_side_pane_width(equal, Some(width), Some(right), h_dividers);
+                    (left, right)
+                }
+                (Some(sw), Some(rw)) => {
+                    let ratio_max = (width * MAX_SIDE_PANE_RATIO).floor().max(MIN_PANE_WIDTH);
+                    let mut left = sw.round().clamp(MIN_PANE_WIDTH, ratio_max);
+                    let mut right = rw.round().clamp(MIN_PANE_WIDTH, ratio_max);
+                    let available_sides = (width - h_dividers - MIN_PANE_WIDTH)
+                        .floor()
+                        .max(2.0 * MIN_PANE_WIDTH);
+                    if left + right > available_sides {
+                        let excess = left + right - available_sides;
+                        let left_slack = (left - MIN_PANE_WIDTH).max(0.0);
+                        let right_slack = (right - MIN_PANE_WIDTH).max(0.0);
+                        let total_slack = left_slack + right_slack;
+                        if total_slack > 0.0 {
+                            let trim_left = (excess * (left_slack / total_slack)).round();
+                            let trim_right = excess - trim_left;
+                            left = (left - trim_left).max(MIN_PANE_WIDTH);
+                            right = (right - trim_right).max(MIN_PANE_WIDTH);
+                        }
+                    }
+                    (left, right)
+                }
+            }
+        }
+        (true, false) => {
+            let default = (width / 3.0).round();
+            let left = clamp_side_pane_width(
+                saved_sidebar_width.unwrap_or(default),
+                Some(width),
+                None,
+                h_dividers,
+            );
+            (left, 0.0)
+        }
+        (false, true) => {
+            let default = (width / 3.0).round();
+            let right = clamp_side_pane_width(
+                saved_sftp_size.unwrap_or(default),
+                Some(width),
+                None,
+                h_dividers,
+            );
+            (0.0, right)
+        }
+        (false, false) => (0.0, 0.0),
+    };
+
+    let center_width = (width - h_dividers - sidebar_width - right_width).max(0.0);
+    let (sftp_size, center_height) = if sftp_bottom {
+        let equal_h = ((height - divider) / 2.0).round();
+        let bottom_h =
+            clamp_bottom_pane_height(saved_sftp_size.unwrap_or(equal_h), Some(height), divider);
+        (bottom_h, (height - divider - bottom_h).max(0.0))
+    } else {
+        (right_width, height)
+    };
+
+    WorkspacePaneSizes {
+        sidebar_width,
+        center_width,
+        sftp_size,
+        center_height,
+    }
+}
 
 /// Responsive layout for `TerminalPane`'s `PaneHeader`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -106,39 +236,19 @@ impl SftpToolbarLayout {
 /// Responsive layout for `HostSidebar`'s top action toolbar (`New Host` + `Import`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HostSidebarToolbarLayout {
-    pub show_new_host_label: bool,
-    pub show_import_label: bool,
+    pub show_action_labels: bool,
+    pub show_shortcut_hint: bool,
 }
 
 impl HostSidebarToolbarLayout {
-    pub const FULL_LABELS_WIDTH: f32 = 248.0;
-    pub const PRIMARY_LABEL_WIDTH: f32 = 200.0;
+    const ACTION_LABELS_WIDTH: f32 = 236.0;
+    const SHORTCUT_WIDTH: f32 = 240.0;
 
     pub fn for_width(width: f32) -> Self {
-        let width = sanitize_width(width, Self::FULL_LABELS_WIDTH);
+        let width = sanitize_width(width, Self::SHORTCUT_WIDTH);
         Self {
-            show_new_host_label: width >= Self::PRIMARY_LABEL_WIDTH,
-            show_import_label: width >= Self::FULL_LABELS_WIDTH,
-        }
-    }
-}
-
-/// Responsive layout for `TitleTabBar`'s right-hand Quick Connect pill.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TitleBarLayout {
-    pub show_quick_connect_shortcut: bool,
-    pub show_quick_connect_label: bool,
-}
-
-impl TitleBarLayout {
-    pub const SHOW_SHORTCUT_WIDTH: f32 = 1120.0;
-    pub const SHOW_LABEL_WIDTH: f32 = 980.0;
-
-    pub fn for_width(width: f32) -> Self {
-        let width = sanitize_width(width, Self::SHOW_SHORTCUT_WIDTH);
-        Self {
-            show_quick_connect_shortcut: width >= Self::SHOW_SHORTCUT_WIDTH,
-            show_quick_connect_label: width >= Self::SHOW_LABEL_WIDTH,
+            show_action_labels: width >= Self::ACTION_LABELS_WIDTH,
+            show_shortcut_hint: width >= Self::SHORTCUT_WIDTH,
         }
     }
 }
@@ -348,28 +458,152 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_titlebar_and_status_bar_collapse_thresholds_hold() {
-        let wide_sb = HostSidebarToolbarLayout::for_width(260.0);
-        assert!(wide_sb.show_new_host_label && wide_sb.show_import_label);
+    fn sidebar_and_status_bar_collapse_thresholds_hold() {
+        let wide_sb = HostSidebarToolbarLayout::for_width(240.0);
+        assert!(wide_sb.show_action_labels && wide_sb.show_shortcut_hint);
 
-        let mid_sb = HostSidebarToolbarLayout::for_width(220.0);
-        assert!(mid_sb.show_new_host_label && !mid_sb.show_import_label);
+        let mid_sb = HostSidebarToolbarLayout::for_width(236.0);
+        assert!(mid_sb.show_action_labels && !mid_sb.show_shortcut_hint);
 
-        let narrow_sb = HostSidebarToolbarLayout::for_width(180.0);
-        assert!(!narrow_sb.show_new_host_label && !narrow_sb.show_import_label);
-
-        let narrow_title = TitleBarLayout::for_width(960.0);
-        assert!(!narrow_title.show_quick_connect_label);
-        assert!(!narrow_title.show_quick_connect_shortcut);
-
-        let mid_title = TitleBarLayout::for_width(1024.0);
-        assert!(mid_title.show_quick_connect_label);
-        assert!(!mid_title.show_quick_connect_shortcut);
+        let narrow_sb = HostSidebarToolbarLayout::for_width(220.0);
+        assert!(!narrow_sb.show_action_labels && !narrow_sb.show_shortcut_hint);
 
         let narrow_status = StatusBarLayout::for_width(600.0);
         assert!(!narrow_status.show_auth_method);
         assert!(!narrow_status.show_encoding_prefix);
         assert!(!narrow_status.show_tunnels_label);
+    }
+
+    #[test]
+    fn equal_three_pane_symmetry_holds_at_1440_1280_and_960() {
+        use crate::domain::settings::PANE_RESIZE_HANDLE_WIDTH;
+
+        for window_width in [1440.0_f32, 1280.0, 960.0] {
+            let layout = resolve_workspace_panes(
+                window_width,
+                830.0,
+                true,
+                true,
+                SftpDockSide::Right,
+                None,
+                None,
+                PANE_RESIZE_HANDLE_WIDTH,
+            );
+            assert_eq!(
+                layout.sidebar_width, layout.sftp_size,
+                "left and right panes must match identically at {window_width}px"
+            );
+            assert!(
+                (layout.sidebar_width - layout.center_width).abs() <= 1.0,
+                "left ({}) and center ({}) must match within 1px at {window_width}px",
+                layout.sidebar_width,
+                layout.center_width
+            );
+            assert!(
+                (layout.sftp_size - layout.center_width).abs() <= 1.0,
+                "right ({}) and center ({}) must match within 1px at {window_width}px",
+                layout.sftp_size,
+                layout.center_width
+            );
+            assert!(layout.sidebar_width >= MIN_PANE_WIDTH);
+            assert!(layout.center_width >= MIN_PANE_WIDTH);
+            assert!(layout.sftp_size >= MIN_PANE_WIDTH);
+            assert_eq!(
+                layout.sidebar_width
+                    + layout.center_width
+                    + layout.sftp_size
+                    + 2.0 * PANE_RESIZE_HANDLE_WIDTH,
+                window_width
+            );
+        }
+    }
+
+    #[test]
+    fn bottom_dock_splits_height_fifty_fifty_while_sidebar_uses_one_third_width() {
+        use crate::domain::settings::PANE_RESIZE_HANDLE_WIDTH;
+
+        for (window_width, body_height) in
+            [(1440.0_f32, 830.0_f32), (1280.0, 730.0), (960.0, 570.0)]
+        {
+            let layout = resolve_workspace_panes(
+                window_width,
+                body_height,
+                true,
+                true,
+                SftpDockSide::Bottom,
+                None,
+                None,
+                PANE_RESIZE_HANDLE_WIDTH,
+            );
+            assert_eq!(layout.sidebar_width, (window_width / 3.0).round());
+            assert!(
+                (layout.center_height - layout.sftp_size).abs() <= 1.0,
+                "terminal ({}) and bottom SFTP ({}) must split 50/50 within 1px at height {body_height}px",
+                layout.center_height,
+                layout.sftp_size
+            );
+            assert!(layout.center_height >= MIN_PANE_WIDTH);
+            assert!(layout.sftp_size >= MIN_PANE_WIDTH);
+            assert_eq!(
+                layout.center_height + layout.sftp_size + PANE_RESIZE_HANDLE_WIDTH,
+                body_height
+            );
+        }
+    }
+
+    #[test]
+    fn symmetrical_resize_recalculates_on_window_resize_when_unset_and_respects_custom_sizes() {
+        use crate::domain::settings::PANE_RESIZE_HANDLE_WIDTH;
+
+        // Unset (None) defaults track window width smoothly.
+        let wide = resolve_workspace_panes(
+            1440.0,
+            830.0,
+            true,
+            true,
+            SftpDockSide::Right,
+            None,
+            None,
+            PANE_RESIZE_HANDLE_WIDTH,
+        );
+        let narrow = resolve_workspace_panes(
+            960.0,
+            570.0,
+            true,
+            true,
+            SftpDockSide::Right,
+            None,
+            None,
+            PANE_RESIZE_HANDLE_WIDTH,
+        );
+        assert!(wide.sidebar_width > narrow.sidebar_width);
+        assert_eq!(wide.sidebar_width, wide.sftp_size);
+        assert_eq!(narrow.sidebar_width, narrow.sftp_size);
+
+        // Identical custom drags on left vs right produce mirror-identical layouts.
+        let custom_left = resolve_workspace_panes(
+            1440.0,
+            830.0,
+            true,
+            true,
+            SftpDockSide::Right,
+            Some(600.0),
+            None,
+            PANE_RESIZE_HANDLE_WIDTH,
+        );
+        let custom_right = resolve_workspace_panes(
+            1440.0,
+            830.0,
+            true,
+            true,
+            SftpDockSide::Right,
+            None,
+            Some(600.0),
+            PANE_RESIZE_HANDLE_WIDTH,
+        );
+        assert_eq!(custom_left.sidebar_width, custom_right.sftp_size);
+        assert_eq!(custom_left.sftp_size, custom_right.sidebar_width);
+        assert_eq!(custom_left.center_width, custom_right.center_width);
     }
 
     #[test]

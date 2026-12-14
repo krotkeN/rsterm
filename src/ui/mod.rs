@@ -10,26 +10,22 @@ mod vault_worker;
 mod workspace_main;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, menu::PopupMenuItem};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
-use crate::theme::metrics::{FOCUS_RING_WIDTH, HAIRLINE, ICON_BUTTON_SIZE, ICON_SIZE};
+use crate::theme::metrics::{
+    FOCUS_RING_WIDTH, HAIRLINE, ICON_BUTTON_RADIUS, ICON_BUTTON_SIZE, ICON_SIZE,
+};
 use crate::theme::tokens::{DARK, LIGHT, RADIUS_SM, SPACE_XS};
 
+use components::menu_item;
 pub use workspace_main::WorkspaceMain;
 
-const BODY_LINE: Pixels = px(16.0);
-
-fn menu_item<V: 'static>(
-    label: &'static str,
-    owner: &WeakEntity<V>,
-    action: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
-) -> PopupMenuItem {
-    let owner = owner.clone();
-    PopupMenuItem::new(label).on_click(move |_, window, cx| {
-        let _ = owner.update(cx, |view, cx| action(view, window, cx));
-    })
+pub(crate) fn bind_context_menu_keys(cx: &mut App) {
+    components::bind_context_menu_keys(cx);
 }
+
+const BODY_LINE: Pixels = px(16.0);
 
 fn row() -> Div {
     div().flex().flex_row().items_center()
@@ -66,7 +62,7 @@ fn icon_button(id: impl Into<ElementId>, name: IconName, color: Hsla, cx: &App) 
     let focus = theme.ring;
     icon_slot(name, color)
         .id(id)
-        .rounded(RADIUS_SM)
+        .rounded(ICON_BUTTON_RADIUS)
         .border(HAIRLINE)
         .border_color(Hsla::transparent_black())
         .hover(move |style| style.bg(hover))
@@ -78,7 +74,7 @@ fn icon_button(id: impl Into<ElementId>, name: IconName, color: Hsla, cx: &App) 
 fn disabled_icon_button(id: impl Into<ElementId>, name: IconName, cx: &App) -> Stateful<Div> {
     icon_slot(name, cx.theme().muted_foreground)
         .id(id)
-        .rounded(RADIUS_SM)
+        .rounded(ICON_BUTTON_RADIUS)
         .opacity(0.45)
 }
 

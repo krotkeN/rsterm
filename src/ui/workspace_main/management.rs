@@ -2,9 +2,8 @@ use std::net::{IpAddr, SocketAddr};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, IndexPath, Sizable as _,
+    ActiveTheme as _, IndexPath,
     input::{Input, InputState, Textarea, TextareaState},
-    menu::ContextMenuExt as _,
     select::{Select, SelectState},
     tooltip::Tooltip,
 };
@@ -26,13 +25,11 @@ use rsterm::{
 };
 
 use crate::app::CloseOverlay;
-use crate::theme::metrics::{
-    CONTROL_HEIGHT, CONTROL_PADDING_X, CONTROL_RADIUS, TOOLBAR_CONTROL_HEIGHT,
-};
+use crate::theme::metrics::CONTROL_RADIUS;
 use crate::theme::tokens::{RADIUS_MD, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
 use crate::ui::{
     HAIRLINE, WorkspaceMain, column,
-    components::{ActionButton, ButtonVariant},
+    components::{ActionButton, ButtonVariant, ContextMenuExt as _, ControlStyle as _},
     dot, icon, icon_button, menu_item, mono, row, separator, tag,
     vault_worker::VaultWorker,
 };
@@ -480,17 +477,6 @@ impl ManagementEditor {
         .detach();
     }
 
-    fn control(cx: &App) -> Div {
-        row()
-            .h(CONTROL_HEIGHT)
-            .gap(SPACE_XS)
-            .px(CONTROL_PADDING_X)
-            .rounded(CONTROL_RADIUS)
-            .bg(cx.theme().background)
-            .border(HAIRLINE)
-            .border_color(cx.theme().border)
-    }
-
     fn field(label: &'static str, control: impl IntoElement, cx: &App) -> Div {
         column()
             .gap(SPACE_XS)
@@ -503,21 +489,9 @@ impl ManagementEditor {
     }
 
     fn input(state: &Entity<InputState>, mono_font: bool, cx: &App) -> Div {
-        Self::control(cx).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .when(mono_font, |el| {
-                    el.font_family(cx.theme().mono_font_family.clone())
-                })
-                .child(
-                    Input::new(state)
-                        .appearance(false)
-                        .focus_bordered(false)
-                        .text_size(cx.theme().font_size)
-                        .p_0(),
-                ),
-        )
+        div().child(Input::new(state).control_md().when(mono_font, |field| {
+            field.font_family(cx.theme().mono_font_family.clone())
+        }))
     }
 }
 
@@ -558,7 +532,7 @@ impl Render for ManagementEditor {
                     "Command",
                     div()
                         .p(SPACE_SM)
-                        .rounded(RADIUS_SM)
+                        .rounded(CONTROL_RADIUS)
                         .bg(theme.background)
                         .border(HAIRLINE)
                         .border_color(theme.border)
@@ -606,28 +580,12 @@ impl Render for ManagementEditor {
                     .child(Self::field(
                         "Type",
                         row()
-                            .h(CONTROL_HEIGHT)
-                            .p(px(2.0))
-                            .gap(px(2.0))
-                            .rounded(CONTROL_RADIUS)
-                            .bg(theme.background)
-                            .border(HAIRLINE)
-                            .border_color(theme.border)
+                            .gap(SPACE_XS)
                             .children(ForwardKind::ALL.map(|option| {
                                 let selected = kind == option;
-                                row()
-                                    .id((ElementId::from("ForwardKind"), option.label()))
+                                ActionButton::element((ElementId::from("ForwardKind"), option.label()), option.label(), selected, cx)
                                     .flex_1()
-                                    .h_full()
-                                    .justify_center()
-                                    .rounded(RADIUS_SM)
-                                    .cursor_pointer()
-                                    .when_else(
-                                        selected,
-                                        |el| el.bg(theme.primary).text_color(theme.primary_foreground),
-                                        |el| el.text_color(theme.secondary_foreground),
-                                    )
-                                    .child(option.label())
+                                    .min_w_0()
                                     .on_click(cx.listener(move |editor, _, _, cx| {
                                         if let EditorMode::Forward { kind, .. } = &mut editor.mode {
                                             *kind = option;
@@ -641,7 +599,7 @@ impl Render for ManagementEditor {
                     .child(Self::field("Name", Self::input(name, false, cx), cx))
                     .child(Self::field(
                         "Session Scope",
-                        div().child(Select::new(host_select).small()),
+                        div().child(Select::new(host_select).control_md()),
                         cx,
                     ))
                     .child(Self::field(
@@ -726,7 +684,7 @@ impl Render for ManagementEditor {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p(SPACE_LG)
-                    .gap(SPACE_MD)
+                    .gap(SPACE_LG)
                     .child(body)
                     .children(self.status.as_ref().map(|(message, is_error)| {
                         div()
@@ -774,13 +732,12 @@ impl Render for ManagementEditor {
                                             ),
                                         )
                                         .child(
-                                            ActionButton::element(
+                                            ActionButton::danger(
                                                 "ConfirmDeleteRecord",
                                                 "Delete",
-                                                true,
+                                                None,
                                                 cx,
                                             )
-                                            .bg(theme.danger)
                                             .on_click(
                                                 cx.listener(|editor, _, window, cx| {
                                                     editor.delete(window, cx);
@@ -790,14 +747,12 @@ impl Render for ManagementEditor {
                                 )
                         } else {
                             row().child(
-                                ActionButton::with_icon(
+                                ActionButton::danger(
                                     "RequestDeleteRecord",
                                     delete_label,
-                                    IconName::Trash,
-                                    false,
+                                    Some(IconName::Trash),
                                     cx,
                                 )
-                                .text_color(theme.danger)
                                 .on_click(cx.listener(
                                     |editor, _, _, cx| {
                                         editor.deleting = true;
@@ -1277,30 +1232,22 @@ impl WorkspaceMain {
             .flex_1()
             .min_h_0()
             .child(
-                row()
-                    .pt(SPACE_MD)
-                    .pb(SPACE_SM)
-                    .px(SPACE_SM)
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_color(theme.secondary_foreground)
-                            .child("KEYCHAIN"),
+                column().pb(SPACE_SM).px(SPACE_MD).child(
+                    ActionButton::compact(
+                        "RefreshKeychain",
+                        "Refresh",
+                        Some(IconName::RefreshCw),
+                        ButtonVariant::Secondary,
+                        cx,
                     )
-                    .child(
-                        icon_button(
-                            "RefreshKeychain",
-                            IconName::RefreshCw,
-                            theme.secondary_foreground,
-                            cx,
-                        )
-                        .tooltip(|window, cx| Tooltip::new("Refresh keychain").build(window, cx))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if !this.states_preview {
-                                this.load_vault(cx);
-                            }
-                        })),
-                    ),
+                    .w_full()
+                    .tooltip(|window, cx| Tooltip::new("Refresh keychain").build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.states_preview {
+                            this.load_vault(cx);
+                        }
+                    })),
+                ),
             )
             .child(
                 column()
@@ -1308,8 +1255,8 @@ impl WorkspaceMain {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(SPACE_SM)
-                    .pb(SPACE_SM)
+                    .px(SPACE_MD)
+                    .pb(SPACE_MD)
                     .gap(SPACE_MD)
                     .child(
                         column()
@@ -1472,17 +1419,20 @@ impl WorkspaceMain {
             })
             .context_menu(move |menu, _, _| {
                 let paths = paths_to_copy.clone();
-                menu.item(menu_item(
-                    "Edit Auth",
-                    &owner,
-                    move |workspace, window, cx| workspace.edit_host_auth(id, window, cx),
-                ))
+                menu.item(
+                    menu_item("Edit Auth", &owner, move |workspace, window, cx| {
+                        workspace.edit_host_auth(id, window, cx)
+                    })
+                    .icon(IconName::Pencil),
+                )
                 .item(
                     menu_item("Copy Key Path", &owner, move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(paths.clone()));
                     })
+                    .icon(IconName::Copy)
                     .disabled(paths_to_copy.is_empty()),
                 )
+                .separator()
                 .item(
                     menu_item(
                         "Clear Saved Secret",
@@ -1496,6 +1446,7 @@ impl WorkspaceMain {
                             );
                         },
                     )
+                    .icon(IconName::Trash)
                     .danger()
                     .disabled(!has_secret),
                 )
@@ -1591,28 +1542,38 @@ impl WorkspaceMain {
             .context_menu(move |menu, _, _| {
                 let fingerprint = fingerprint.clone();
                 let menu = if let Some(host) = saved_host {
-                    menu.item(menu_item(
-                        "Edit Auth",
-                        &owner,
-                        move |workspace, window, cx| {
+                    menu.item(
+                        menu_item("Edit Auth", &owner, move |workspace, window, cx| {
                             workspace.edit_host_auth(host, window, cx);
-                        },
-                    ))
+                        })
+                        .icon(IconName::Pencil),
+                    )
                 } else {
                     menu
                 };
-                menu.item(menu_item(
-                    if expanded {
-                        "Hide Details"
+                menu.item(
+                    menu_item(
+                        if expanded {
+                            "Hide Details"
+                        } else {
+                            "Show Details"
+                        },
+                        &owner,
+                        move |workspace, _, cx| workspace.toggle_known_key_details(id, cx),
+                    )
+                    .icon(if expanded {
+                        IconName::EyeOff
                     } else {
-                        "Show Details"
-                    },
-                    &owner,
-                    move |workspace, _, cx| workspace.toggle_known_key_details(id, cx),
-                ))
-                .item(menu_item("Copy Fingerprint", &owner, move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(fingerprint.clone()));
-                }))
+                        IconName::Eye
+                    }),
+                )
+                .item(
+                    menu_item("Copy Fingerprint", &owner, move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(fingerprint.clone()));
+                    })
+                    .icon(IconName::Copy),
+                )
+                .separator()
                 .item(
                     menu_item("Revoke Host Key", &owner, move |workspace, window, cx| {
                         workspace.ask_record_confirmation(
@@ -1622,6 +1583,7 @@ impl WorkspaceMain {
                             cx,
                         );
                     })
+                    .icon(IconName::Trash)
                     .danger(),
                 )
             })
@@ -1635,21 +1597,15 @@ impl WorkspaceMain {
             .min_h_0()
             .child(
                 column()
-                    .pt(SPACE_MD)
                     .pb(SPACE_SM)
-                    .px(SPACE_SM)
+                    .px(SPACE_MD)
                     .gap(SPACE_SM)
                     .child(
-                        div()
-                            .text_color(theme.secondary_foreground)
-                            .child("SNIPPETS"),
-                    )
-                    .child(
-                        ActionButton::with_icon(
+                        ActionButton::compact(
                             "NewSnippet",
                             "New Snippet",
-                            IconName::Plus,
-                            true,
+                            Some(IconName::Plus),
+                            ButtonVariant::Primary,
                             cx,
                         )
                         .w_full()
@@ -1714,8 +1670,8 @@ impl WorkspaceMain {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(SPACE_SM)
-                    .pb(SPACE_SM)
+                    .px(SPACE_MD)
+                    .pb(SPACE_MD)
                     .gap(SPACE_SM)
                     .children(
                         self.vault
@@ -1867,35 +1823,49 @@ impl WorkspaceMain {
             })
             .context_menu(move |menu, _, _| {
                 let original = snippet_for_menu.clone();
-                menu.item(menu_item(
-                    "Execute in Active Pane",
-                    &owner,
-                    move |workspace, window, cx| {
-                        workspace.insert_snippet_with(id, true, false, window, cx)
-                    },
-                ))
-                .item(menu_item(
-                    "Paste Without Running",
-                    &owner,
-                    move |workspace, window, cx| {
-                        workspace.insert_snippet_with(id, false, false, window, cx)
-                    },
-                ))
-                .item(menu_item(
-                    "Broadcast to All Panes",
-                    &owner,
-                    move |workspace, window, cx| {
-                        workspace.insert_snippet_with(id, workspace.run_snippets, true, window, cx);
-                    },
-                ))
+                menu.item(
+                    menu_item(
+                        "Execute in Active Pane",
+                        &owner,
+                        move |workspace, window, cx| {
+                            workspace.insert_snippet_with(id, true, false, window, cx)
+                        },
+                    )
+                    .icon(IconName::Play),
+                )
+                .item(
+                    menu_item(
+                        "Paste Without Running",
+                        &owner,
+                        move |workspace, window, cx| {
+                            workspace.insert_snippet_with(id, false, false, window, cx)
+                        },
+                    )
+                    .icon(IconName::ClipboardPaste),
+                )
+                .item(
+                    menu_item(
+                        "Broadcast to All Panes",
+                        &owner,
+                        move |workspace, window, cx| {
+                            workspace.insert_snippet_with(
+                                id,
+                                workspace.run_snippets,
+                                true,
+                                window,
+                                cx,
+                            );
+                        },
+                    )
+                    .icon(IconName::Columns2),
+                )
                 .separator()
-                .item(menu_item(
-                    "Edit Snippet",
-                    &owner,
-                    move |workspace, window, cx| {
+                .item(
+                    menu_item("Edit Snippet", &owner, move |workspace, window, cx| {
                         workspace.open_snippet_editor(Some(original.clone()), window, cx)
-                    },
-                ))
+                    })
+                    .icon(IconName::Pencil),
+                )
                 .item(
                     menu_item("Delete Snippet", &owner, move |workspace, window, cx| {
                         workspace.ask_record_confirmation(
@@ -1905,6 +1875,7 @@ impl WorkspaceMain {
                             cx,
                         );
                     })
+                    .icon(IconName::Trash)
                     .danger(),
                 )
             })
@@ -1929,21 +1900,15 @@ impl WorkspaceMain {
             .min_h_0()
             .child(
                 column()
-                    .pt(SPACE_MD)
                     .pb(SPACE_SM)
-                    .px(SPACE_SM)
+                    .px(SPACE_MD)
                     .gap(SPACE_SM)
                     .child(
-                        div()
-                            .text_color(theme.secondary_foreground)
-                            .child("PORT FORWARDS"),
-                    )
-                    .child(
-                        ActionButton::with_icon(
+                        ActionButton::compact(
                             "NewForward",
                             "New Forward",
-                            IconName::Plus,
-                            true,
+                            Some(IconName::Plus),
+                            ButtonVariant::Primary,
                             cx,
                         )
                         .w_full()
@@ -1979,8 +1944,8 @@ impl WorkspaceMain {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(SPACE_SM)
-                    .pb(SPACE_SM)
+                    .px(SPACE_MD)
+                    .pb(SPACE_MD)
                     .gap(SPACE_SM)
                     .children(self.vault.forwards.iter().map(|saved| {
                         self.forward_card(saved, active_tab, active_connected, session_host, cx)
@@ -2154,24 +2119,14 @@ impl WorkspaceMain {
                         } else {
                             "Connect to an active SSH session first"
                         };
-                        row()
-                            .id(("StartForwardDisabled", id as usize))
-                            .h(TOOLBAR_CONTROL_HEIGHT)
-                            .px(SPACE_SM)
-                            .gap(SPACE_XS)
-                            .flex_shrink_0()
-                            .justify_center()
-                            .rounded(RADIUS_SM)
-                            .border(HAIRLINE)
-                            .border_color(theme.border)
-                            .bg(theme.popover)
-                            .text_color(theme.muted_foreground)
-                            .font_weight(FontWeight::MEDIUM)
-                            .whitespace_nowrap()
-                            .opacity(0.5)
-                            .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
-                            .child(icon(IconName::Play, theme.muted_foreground))
-                            .child("Start")
+                        ActionButton::compact(
+                            ("StartForwardDisabled", id as usize),
+                            "Start",
+                            Some(IconName::Play),
+                            ButtonVariant::Disabled,
+                            cx,
+                        )
+                        .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
                     }),
             )
             .children(match live {
@@ -2204,6 +2159,11 @@ impl WorkspaceMain {
                             workspace.toggle_forward(id, window, cx);
                         },
                     )
+                    .icon(if running {
+                        IconName::Square
+                    } else {
+                        IconName::Play
+                    })
                     .disabled(!running && !can_start),
                 )
                 .item(
@@ -2212,15 +2172,16 @@ impl WorkspaceMain {
                             cx.write_to_clipboard(ClipboardItem::new_string(address.clone()));
                         }
                     })
+                    .icon(IconName::Copy)
                     .disabled(local_address.is_none()),
                 )
-                .item(menu_item(
-                    "Edit Rule",
-                    &owner,
-                    move |workspace, window, cx| {
+                .item(
+                    menu_item("Edit Rule", &owner, move |workspace, window, cx| {
                         workspace.open_forward_editor(Some(original.clone()), window, cx)
-                    },
-                ))
+                    })
+                    .icon(IconName::Pencil),
+                )
+                .separator()
                 .item(
                     menu_item("Delete Rule", &owner, move |workspace, window, cx| {
                         workspace.ask_record_confirmation(
@@ -2230,6 +2191,7 @@ impl WorkspaceMain {
                             cx,
                         );
                     })
+                    .icon(IconName::Trash)
                     .danger(),
                 )
             })
@@ -2322,30 +2284,17 @@ fn card(id: (&'static str, usize), cx: &App) -> Stateful<Div> {
 }
 
 fn mode_pill(id: &'static str, label: &'static str, active: bool, cx: &App) -> Stateful<Div> {
-    let theme = cx.theme();
-    row()
-        .id(id)
-        .flex_1()
-        .min_w_0()
-        .overflow_hidden()
-        .h(TOOLBAR_CONTROL_HEIGHT)
-        .px(SPACE_SM)
-        .justify_center()
-        .rounded(RADIUS_SM)
-        .cursor_pointer()
-        .border(HAIRLINE)
-        .when_else(
-            active,
-            |pill| {
-                pill.bg(theme.popover)
-                    .border_color(theme.ring)
-                    .text_color(theme.primary)
-            },
-            |pill| {
-                pill.bg(theme.background)
-                    .border_color(theme.border)
-                    .text_color(theme.secondary_foreground)
-            },
-        )
-        .child(div().min_w_0().truncate().child(label))
+    ActionButton::compact(
+        id,
+        label,
+        None,
+        if active {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Secondary
+        },
+        cx,
+    )
+    .flex_1()
+    .min_w_0()
 }

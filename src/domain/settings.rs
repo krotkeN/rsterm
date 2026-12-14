@@ -27,14 +27,18 @@ pub const DEFAULT_SCROLLBACK_LINES: usize = 10_000;
 pub const DEFAULT_KEEPALIVE_SECONDS: u64 = 30;
 pub const MAX_KEEPALIVE_SECONDS: u64 = 3_600;
 pub const DEFAULT_SSH_PORT: u16 = 22;
-pub const DEFAULT_SIDEBAR_WIDTH: f32 = 240.0;
-pub const MIN_SIDEBAR_WIDTH: f32 = 180.0;
-pub const MAX_SIDEBAR_WIDTH: f32 = 420.0;
-pub const DEFAULT_SFTP_PANE_SIZE: f32 = 380.0;
-pub const DEFAULT_SFTP_BOTTOM_HEIGHT: f32 = 280.0;
-pub const MIN_SFTP_PANE_SIZE: f32 = 240.0;
-pub const MAX_SFTP_PANE_SIZE: f32 = 960.0;
-pub const MIN_TERMINAL_PANE_MAIN_SIZE: f32 = 240.0;
+/// Minimum width (in logical px) shared identically by `HostSidebar`, center `TerminalPane`,
+/// and right-docked `SftpPane` (as well as the minimum height for bottom-docked `SftpPane`).
+pub const MIN_PANE_WIDTH: f32 = 220.0;
+/// Maximum fraction of workspace width any single side pane (`HostSidebar` or `SftpPane`) may take.
+pub const MAX_SIDE_PANE_RATIO: f32 = 0.45;
+/// Absolute safety upper bound when normalizing a persisted custom pane size without viewport bounds.
+pub const MAX_SAVED_PANE_SIZE: f32 = 2_400.0;
+/// Hit-target width/height (in logical px) shared identically by horizontal and vertical pane resize handles.
+pub const PANE_RESIZE_HANDLE_WIDTH: f32 = 5.0;
+pub const MIN_SIDEBAR_WIDTH: f32 = MIN_PANE_WIDTH;
+pub const MIN_SFTP_PANE_SIZE: f32 = MIN_PANE_WIDTH;
+pub const MIN_TERMINAL_PANE_MAIN_SIZE: f32 = MIN_PANE_WIDTH;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,7 +109,6 @@ pub enum SidebarSection {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolbarVisibility {
-    pub show_quick_connect: bool,
     pub show_split_buttons: bool,
     pub show_sftp_toggle: bool,
     pub show_snippets_button: bool,
@@ -116,7 +119,6 @@ pub struct ToolbarVisibility {
 impl Default for ToolbarVisibility {
     fn default() -> Self {
         Self {
-            show_quick_connect: true,
             show_split_buttons: true,
             show_sftp_toggle: true,
             show_snippets_button: true,
@@ -226,9 +228,11 @@ pub struct AppSettings {
     pub visual_bell: bool,
     pub audible_bell: bool,
     // Layout & Modular Workspace
-    pub sidebar_width: f32,
+    /// Custom user-dragged `HostSidebar` width (`None` uses the symmetrical equal-pane default).
+    pub sidebar_width: Option<f32>,
     pub sidebar_open: bool,
-    pub sftp_pane_size: f32,
+    /// Custom user-dragged `SftpPane` width/height (`None` uses the symmetrical equal-pane default).
+    pub sftp_pane_size: Option<f32>,
     pub sftp_open: bool,
     pub workspace: WorkspaceLayoutSettings,
 }
@@ -262,9 +266,9 @@ impl Default for AppSettings {
             osc7_follow_sftp: true,
             visual_bell: true,
             audible_bell: false,
-            sidebar_width: DEFAULT_SIDEBAR_WIDTH,
+            sidebar_width: None,
             sidebar_open: true,
-            sftp_pane_size: DEFAULT_SFTP_PANE_SIZE,
+            sftp_pane_size: None,
             sftp_open: true,
             workspace: WorkspaceLayoutSettings::default(),
         }
@@ -323,8 +327,8 @@ impl AppSettings {
         self.scrollback_lines = clamp_scrollback_lines(self.scrollback_lines);
         self.keepalive_seconds = clamp_keepalive_seconds(self.keepalive_seconds);
         self.default_ssh_port = clamp_default_ssh_port(self.default_ssh_port);
-        self.sidebar_width = clamp_sidebar_width(self.sidebar_width);
-        self.sftp_pane_size = clamp_sftp_pane_size(self.sftp_pane_size, None);
+        self.sidebar_width = self.sidebar_width.and_then(sanitize_saved_pane_size);
+        self.sftp_pane_size = self.sftp_pane_size.and_then(sanitize_saved_pane_size);
         self.workspace = self.workspace.normalized();
         self
     }
@@ -477,25 +481,60 @@ pub fn clamp_default_ssh_port(port: u16) -> u16 {
     if port == 0 { DEFAULT_SSH_PORT } else { port }
 }
 
-pub fn clamp_sidebar_width(width: f32) -> f32 {
-    if !width.is_finite() {
-        return DEFAULT_SIDEBAR_WIDTH;
+fn sanitize_saved_pane_size(size: f32) -> Option<f32> {
+    if !size.is_finite() {
+        return None;
     }
-    width.round().clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
+    Some(size.round().clamp(MIN_PANE_WIDTH, MAX_SAVED_PANE_SIZE))
 }
 
-/// Clamps the SFTP pane size (`>= 240px`) and, when the parent container size is known,
-/// ensures the terminal area keeps at least `MIN_TERMINAL_PANE_MAIN_SIZE` (`240px`).
-pub fn clamp_sftp_pane_size(size: f32, container_size: Option<f32>) -> f32 {
-    if !size.is_finite() {
-        return DEFAULT_SFTP_PANE_SIZE;
+/// Symmetrical width clamp shared identically by `HostSidebar` and right-docked `SftpPane`.
+///
+/// Enforces `MIN_PANE_WIDTH` (`220px`) up to `MAX_SIDE_PANE_RATIO` (`45%`) of `workspace_width`,
+/// while also guaranteeing the center pane retains at least `MIN_PANE_WIDTH` when `other_side_width`
+/// is present.
+pub fn clamp_side_pane_width(
+    width: f32,
+    workspace_width: Option<f32>,
+    other_side_width: Option<f32>,
+    divider_total: f32,
+) -> f32 {
+    if !width.is_finite() {
+        return MIN_PANE_WIDTH;
     }
-    let max_size = container_size
+    let max_width = workspace_width
         .filter(|value| value.is_finite() && *value > 0.0)
-        .map(|total| (total - MIN_TERMINAL_PANE_MAIN_SIZE).max(MIN_SFTP_PANE_SIZE))
-        .unwrap_or(MAX_SFTP_PANE_SIZE)
-        .min(MAX_SFTP_PANE_SIZE);
-    size.round().clamp(MIN_SFTP_PANE_SIZE, max_size)
+        .map(|total| {
+            let ratio_max = (total * MAX_SIDE_PANE_RATIO).floor().max(MIN_PANE_WIDTH);
+            let space_max =
+                (total - divider_total - other_side_width.unwrap_or(0.0) - MIN_PANE_WIDTH)
+                    .floor()
+                    .max(MIN_PANE_WIDTH);
+            ratio_max.min(space_max).max(MIN_PANE_WIDTH)
+        })
+        .unwrap_or(MAX_SAVED_PANE_SIZE);
+    width.round().clamp(MIN_PANE_WIDTH, max_width)
+}
+
+/// Vertical height clamp for bottom-docked `SftpPane`, protecting `MIN_PANE_WIDTH` (`220px`)
+/// for both the terminal and SFTP panes.
+pub fn clamp_bottom_pane_height(
+    height: f32,
+    workspace_height: Option<f32>,
+    divider_height: f32,
+) -> f32 {
+    if !height.is_finite() {
+        return MIN_PANE_WIDTH;
+    }
+    let max_height = workspace_height
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map(|total| {
+            (total - divider_height - MIN_PANE_WIDTH)
+                .floor()
+                .max(MIN_PANE_WIDTH)
+        })
+        .unwrap_or(MAX_SAVED_PANE_SIZE);
+    height.round().clamp(MIN_PANE_WIDTH, max_height)
 }
 
 /// Route raw `Ctrl+D` inside a focused terminal.
@@ -654,26 +693,82 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_and_sftp_layout_clamp_math_protects_minimum_dimensions() {
-        assert_eq!(clamp_sidebar_width(f32::NAN), DEFAULT_SIDEBAR_WIDTH);
-        assert_eq!(clamp_sidebar_width(40.0), MIN_SIDEBAR_WIDTH);
-        assert_eq!(clamp_sidebar_width(900.0), MAX_SIDEBAR_WIDTH);
-        assert_eq!(clamp_sidebar_width(275.4), 275.0);
+    fn sidebar_and_sftp_layout_clamp_math_is_symmetrical_and_protects_minimum_dimensions() {
+        // HostSidebar and SftpPane share identical clamp bounds at every workspace width.
+        for workspace_width in [960.0_f32, 1280.0, 1440.0, 1920.0] {
+            let expected_max = (workspace_width * MAX_SIDE_PANE_RATIO).floor();
+            assert_eq!(
+                clamp_side_pane_width(40.0, Some(workspace_width), None, PANE_RESIZE_HANDLE_WIDTH),
+                MIN_PANE_WIDTH
+            );
+            assert_eq!(
+                clamp_side_pane_width(
+                    2_000.0,
+                    Some(workspace_width),
+                    None,
+                    PANE_RESIZE_HANDLE_WIDTH
+                ),
+                expected_max
+            );
+        }
 
+        // Non-finite inputs safely fall back to MIN_PANE_WIDTH.
         assert_eq!(
-            clamp_sftp_pane_size(f32::INFINITY, None),
-            DEFAULT_SFTP_PANE_SIZE
+            clamp_side_pane_width(f32::NAN, Some(1440.0), None, 5.0),
+            MIN_PANE_WIDTH
         );
         assert_eq!(
-            clamp_sftp_pane_size(100.0, Some(1000.0)),
-            MIN_SFTP_PANE_SIZE
+            clamp_bottom_pane_height(f32::INFINITY, Some(800.0), 5.0),
+            MIN_PANE_WIDTH
         );
-        // Inside an 800px workspace, terminal keeps >= 240px so SFTP caps at 560px.
-        assert_eq!(clamp_sftp_pane_size(700.0, Some(800.0)), 560.0);
-        // Inside a tiny 400px workspace, SFTP still respects its minimum safely.
-        assert_eq!(clamp_sftp_pane_size(500.0, Some(400.0)), MIN_SFTP_PANE_SIZE);
-        // Unbounded container still caps at MAX_SFTP_PANE_SIZE.
-        assert_eq!(clamp_sftp_pane_size(2000.0, None), MAX_SFTP_PANE_SIZE);
+
+        // When both horizontal side panes are open at 960px (10px dividers) and one pane is 432px,
+        // the opposite pane caps so the center terminal still retains >= 220px.
+        assert_eq!(
+            clamp_side_pane_width(500.0, Some(960.0), Some(432.0), 10.0),
+            960.0 - 10.0 - 432.0 - MIN_PANE_WIDTH
+        );
+
+        // Bottom dock protects >= 220px for both terminal and SFTP panes.
+        assert_eq!(
+            clamp_bottom_pane_height(700.0, Some(800.0), 5.0),
+            800.0 - 5.0 - MIN_PANE_WIDTH
+        );
+        assert_eq!(
+            clamp_bottom_pane_height(500.0, Some(300.0), 5.0),
+            MIN_PANE_WIDTH
+        );
+    }
+
+    #[test]
+    fn backwards_compatible_pane_size_deserialization_and_reset_defaults() {
+        // Fresh defaults use None (symmetrical equal-size mode).
+        let defaults = AppSettings::default();
+        assert_eq!(defaults.sidebar_width, None);
+        assert_eq!(defaults.sftp_pane_size, None);
+
+        // Existing saved JSON with numeric widths deserializes to Some(...) and clamps safely.
+        let legacy_json = r#"{"sidebar_width":310.0,"sftp_pane_size":380.0}"#;
+        let parsed = serde_json::from_str::<AppSettings>(legacy_json)
+            .expect("legacy numeric pane sizes deserialize")
+            .normalized();
+        assert_eq!(parsed.sidebar_width, Some(310.0));
+        assert_eq!(parsed.sftp_pane_size, Some(380.0));
+
+        // Legacy JSON with sub-minimum width (e.g. old 180px) clamps cleanly up to MIN_PANE_WIDTH.
+        let small_legacy = r#"{"sidebar_width":180.0,"sftp_pane_size":null}"#;
+        let parsed_small = serde_json::from_str::<AppSettings>(small_legacy)
+            .expect("small legacy width deserializes")
+            .normalized();
+        assert_eq!(parsed_small.sidebar_width, Some(MIN_PANE_WIDTH));
+        assert_eq!(parsed_small.sftp_pane_size, None);
+
+        // Missing pane size keys default cleanly to None (symmetrical equal-size mode).
+        let empty = serde_json::from_str::<AppSettings>("{}")
+            .expect("empty JSON deserializes")
+            .normalized();
+        assert_eq!(empty.sidebar_width, None);
+        assert_eq!(empty.sftp_pane_size, None);
     }
 
     #[test]
@@ -686,7 +781,6 @@ mod tests {
             defaults.workspace.active_sidebar_view,
             SidebarSection::Hosts
         );
-        assert!(defaults.workspace.toolbar.show_quick_connect);
         assert!(defaults.workspace.toolbar.show_split_buttons);
         assert!(defaults.workspace.toolbar.show_sftp_toggle);
         assert!(defaults.workspace.toolbar.show_snippets_button);
@@ -713,15 +807,14 @@ mod tests {
             theme: AppThemePreference::Light,
             font_size: 15.0,
             audible_bell: true,
-            sidebar_width: 310.0,
-            sftp_pane_size: 300.0,
+            sidebar_width: Some(310.0),
+            sftp_pane_size: Some(300.0),
             workspace: WorkspaceLayoutSettings {
                 show_status_bar: false,
                 show_pane_header: false,
                 sftp_dock: SftpDockSide::Bottom,
                 active_sidebar_view: SidebarSection::Snippets,
                 toolbar: ToolbarVisibility {
-                    show_quick_connect: false,
                     show_theme_toggle: false,
                     ..ToolbarVisibility::default()
                 },
@@ -763,7 +856,7 @@ mod tests {
         assert_eq!(clamped.font_size, MAX_TERMINAL_FONT_SIZE);
         assert_eq!(clamped.scrollback_lines, MIN_SCROLLBACK_LINES);
         assert_eq!(clamped.default_ssh_port, DEFAULT_SSH_PORT);
-        assert_eq!(clamped.sidebar_width, MIN_SIDEBAR_WIDTH);
+        assert_eq!(clamped.sidebar_width, Some(MIN_PANE_WIDTH));
 
         // Reject schema_version 0, future schema versions, malformed JSON, unknown outer keys, and >256 KiB
         assert_eq!(
