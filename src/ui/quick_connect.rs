@@ -109,10 +109,15 @@ impl QuickConnectPalette {
         }
         for entry in &vault.snippets {
             let snippet = &entry.value;
-            let score = [snippet.name.as_str(), snippet.command.as_str()]
-                .into_iter()
-                .filter_map(|text| fuzzy_score(query, text))
-                .min();
+            let score = [
+                snippet.name.as_str(),
+                snippet.command.as_str(),
+                snippet.description.as_str(),
+            ]
+            .into_iter()
+            .chain(snippet.tags.iter().map(String::as_str))
+            .filter_map(|text| fuzzy_score(query, text))
+            .min();
             if let Some(score) = score {
                 results.push((
                     score,
@@ -258,7 +263,7 @@ impl QuickConnectPalette {
                     .border_color(theme.border)
                     .children(
                         [
-                            ("Enter", "Open / copy"),
+                            ("Enter", "Open / insert"),
                             ("Tab", "Complete"),
                             ("Esc", "Close"),
                         ]

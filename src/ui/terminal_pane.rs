@@ -1,7 +1,7 @@
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rsterm::domain::host::Host;
@@ -13,7 +13,10 @@ use rsterm::ssh::{
     },
 };
 
-use crate::app::{TERMINAL_CONTEXT, TerminalCopy, TerminalPaste};
+use crate::app::{
+    SplitHorizontal, SplitVertical, TERMINAL_CONTEXT, TerminalBackTab, TerminalCopy, TerminalEof,
+    TerminalInterrupt, TerminalPaste, TerminalTab,
+};
 use crate::theme::tokens::{SPACE_LG, SPACE_MD, SPACE_SM};
 use crate::ui::{
     HAIRLINE, WorkspaceMain, column, icon, icon_button, icon_slot, mono, row, terminal_background,
@@ -67,6 +70,7 @@ pub(super) struct TerminalPresentation<'a> {
     pub id: usize,
     pub state: &'a ConnectionState,
     pub frame: Option<&'a Arc<TerminalFrame>>,
+    pub can_close_split: bool,
 }
 
 pub(super) struct TerminalPane;
@@ -88,7 +92,6 @@ impl TerminalPane {
             _ => host.map_or_else(|| "No active session".into(), Host::endpoint),
         };
         let open = state.is_some_and(ConnectionState::is_open);
-        let connected = matches!(state, Some(ConnectionState::Connected(_)));
         let waiting = state.filter(|state| !matches!(state, ConnectionState::Connected(_)));
         let canvas = terminal
             .as_ref()
@@ -97,48 +100,93 @@ impl TerminalPane {
         let drag = viewport.clone();
         let scroll = viewport.clone();
         let select_focus = focus.clone();
+        let pane_focus = focus.clone();
+        let keyboard_focus = focus.clone();
+        let id = terminal.as_ref().map(|view| view.id);
+        let can_close_split = terminal.as_ref().is_some_and(|view| view.can_close_split);
+        let pane_key = id.unwrap_or(usize::MAX);
 
         column()
-            .id("TerminalPane")
-            .when(connected, |pane| pane.key_context(TERMINAL_CONTEXT))
+            .id(("TerminalPane", pane_key))
+            .when(terminal.is_some(), |pane| {
+                pane.key_context(TERMINAL_CONTEXT)
+            })
             .track_focus(focus)
             .flex_1()
             .h_full()
             .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
             .bg(terminal_background(cx))
-            .on_action(cx.listener(|workspace, _: &TerminalCopy, _, cx| {
-                workspace.terminal_input(TerminalCommand::Copy, cx);
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |workspace, _, window, cx| {
+                    if let Some(id) = id {
+                        workspace.focus_pane(id, window, cx);
+                    } else {
+                        pane_focus.focus(window, cx);
+                    }
+                }),
+            )
+            .on_action(cx.listener(move |workspace, _: &TerminalEof, _, cx| {
+                workspace.terminal_input_for(id, TerminalCommand::Text("\x04".into()), cx);
+                cx.stop_propagation();
             }))
-            .on_action(cx.listener(|workspace, _: &TerminalPaste, _, cx| {
+            .on_action(cx.listener(move |workspace, _: &TerminalInterrupt, _, cx| {
+                workspace.terminal_input_for(id, TerminalCommand::Text("\x03".into()), cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(move |workspace, _: &TerminalTab, _, cx| {
+                workspace.terminal_input_for(id, TerminalCommand::Key(KeyStroke::tab(false)), cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(move |workspace, _: &TerminalBackTab, _, cx| {
+                workspace.terminal_input_for(id, TerminalCommand::Key(KeyStroke::tab(true)), cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(move |workspace, _: &TerminalCopy, _, cx| {
+                workspace.terminal_input_for(id, TerminalCommand::Copy, cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(move |workspace, _: &TerminalPaste, _, cx| {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    workspace.terminal_input(TerminalCommand::Paste(text), cx);
+                    workspace.terminal_input_for(id, TerminalCommand::Paste(text), cx);
                 }
+                cx.stop_propagation();
             }))
-            .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, _, cx| {
-                let key = &event.keystroke;
-                if key.modifiers.platform {
-                    return;
-                }
-                let text_input = event.prefer_character_input && key.key_char.is_some();
-                let stroke = KeyStroke {
-                    key: key.key.clone(),
-                    text: key
-                        .key_char
-                        .clone()
-                        .filter(|_| !key.modifiers.alt || text_input),
-                    ctrl: key.modifiers.control && !text_input,
-                    alt: key.modifiers.alt && !text_input,
-                    shift: key.modifiers.shift,
-                };
-                if workspace.terminal_input(TerminalCommand::Key(stroke), cx) {
+            .on_key_down(
+                cx.listener(move |workspace, event: &KeyDownEvent, window, cx| {
+                    let key = &event.keystroke;
+                    if key.modifiers.platform || !keyboard_focus.is_focused(window) {
+                        return;
+                    }
+                    let text_input = event.prefer_character_input
+                        && key.key_char.is_some()
+                        && !matches!(
+                            key.key.as_str(),
+                            "tab" | "enter" | "escape" | "backspace" | "space"
+                        );
+                    let stroke = KeyStroke {
+                        key: key.key.clone(),
+                        text: key
+                            .key_char
+                            .clone()
+                            .filter(|_| !key.modifiers.alt || text_input),
+                        ctrl: key.modifiers.control && !text_input,
+                        alt: key.modifiers.alt && !text_input,
+                        shift: key.modifiers.shift,
+                    };
+                    workspace.terminal_input_for(id, TerminalCommand::Key(stroke), cx);
                     cx.stop_propagation();
-                }
-            }))
+                }),
+            )
             .child(
                 row()
-                    .id("TerminalPaneHeader")
+                    .id(("TerminalPaneHeader", pane_key))
                     .h(px(30.0))
                     .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex_shrink_0()
                     .pl(SPACE_MD)
                     .pr(SPACE_SM)
@@ -155,18 +203,47 @@ impl TerminalPane {
                             .text_color(theme.secondary_foreground)
                             .child(heading),
                     )
-                    .child(icon_slot(IconName::Columns2, theme.secondary_foreground))
-                    .child(icon_slot(IconName::CodeXml, theme.secondary_foreground))
+                    .child(
+                        icon_button(
+                            ("SplitHorizontal", pane_key),
+                            IconName::Columns2,
+                            theme.secondary_foreground,
+                            cx,
+                        )
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Split Pane Horizontally").build(window, cx)
+                        })
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(SplitHorizontal), cx)
+                        }),
+                    )
+                    .child(
+                        icon_button(
+                            ("SplitVertical", pane_key),
+                            IconName::Rows2,
+                            theme.secondary_foreground,
+                            cx,
+                        )
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Split Pane Vertically").build(window, cx)
+                        })
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(SplitVertical), cx)
+                        }),
+                    )
                     .when_else(
                         open,
                         |header| {
                             header.child(
                                 icon_button(
-                                    "DisconnectSsh",
+                                    ("DisconnectSsh", pane_key),
                                     IconName::Power,
                                     theme.secondary_foreground,
                                     cx,
                                 )
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("Disconnect Pane").build(window, cx)
+                                })
                                 .on_click(cx.listener(
                                     |workspace, _, window, cx| {
                                         workspace.disconnect_active(window, cx)
@@ -177,11 +254,32 @@ impl TerminalPane {
                         |header| {
                             header.child(icon_slot(IconName::Power, theme.secondary_foreground))
                         },
-                    ),
+                    )
+                    .when(can_close_split, |header| {
+                        header.when_some(id, |header, pane_id| {
+                            header.child(
+                                icon_button(
+                                    ("CloseSplitPane", pane_key),
+                                    IconName::X,
+                                    theme.secondary_foreground,
+                                    cx,
+                                )
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("Close Split Pane").build(window, cx)
+                                })
+                                .on_click(cx.listener(
+                                    move |workspace, _, window, cx| {
+                                        cx.stop_propagation();
+                                        workspace.close_pane(pane_id, window, cx);
+                                    },
+                                )),
+                            )
+                        })
+                    }),
             )
             .child(
                 column()
-                    .id("TerminalContent")
+                    .id(("TerminalContent", pane_key))
                     .flex_1()
                     .min_h_0()
                     .w_full()
@@ -191,9 +289,17 @@ impl TerminalPane {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
-                            select_focus.focus(window, cx);
+                            if let Some(id) = id {
+                                workspace.focus_pane(id, window, cx);
+                            } else {
+                                select_focus.focus(window, cx);
+                            }
                             if let Some(point) = down.locate(event.position) {
-                                workspace.terminal_input(TerminalCommand::SelectStart(point), cx);
+                                workspace.terminal_input_for(
+                                    id,
+                                    TerminalCommand::SelectStart(point),
+                                    cx,
+                                );
                             }
                         }),
                     )
@@ -202,14 +308,18 @@ impl TerminalPane {
                             if event.dragging()
                                 && let Some(point) = drag.locate(event.position)
                             {
-                                workspace.terminal_input(TerminalCommand::SelectUpdate(point), cx);
+                                workspace.terminal_input_for(
+                                    id,
+                                    TerminalCommand::SelectUpdate(point),
+                                    cx,
+                                );
                             }
                         }),
                     )
                     .on_scroll(cx.listener(move |workspace, event: &ScrollEvent, _, cx| {
                         let lines = scroll.scroll(event.delta);
                         if lines != 0
-                            && workspace.terminal_input(TerminalCommand::Scroll(lines), cx)
+                            && workspace.terminal_input_for(id, TerminalCommand::Scroll(lines), cx)
                         {
                             cx.stop_propagation();
                         }

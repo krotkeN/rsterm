@@ -15,11 +15,13 @@ use serde::{Serialize, de::DeserializeOwned};
 use zeroize::Zeroizing;
 
 use crate::domain::{
+    forward::ForwardRule,
     host::{
         AuthMethod, Folder, Host, HostPlacement, HostRecord, KnownHostKey, KnownHostStatus,
         RecordId, Saved,
     },
     snippet::Snippet,
+    window::WindowState,
 };
 
 use super::keyring::{NativeSecretStore, Secret, SecretStore, SecretStoreError};
@@ -53,7 +55,11 @@ const INITIAL_SCHEMA: &str = "
     );
     CREATE TABLE retired_credentials (name TEXT PRIMARY KEY);
 ";
-const MIGRATIONS: &[&str] = &[INITIAL_SCHEMA];
+const MIGRATIONS: &[&str] = &[
+    INITIAL_SCHEMA,
+    "CREATE TABLE port_forwards (id INTEGER PRIMARY KEY AUTOINCREMENT, payload BLOB NOT NULL);",
+    "CREATE TABLE app_settings (key TEXT PRIMARY KEY, payload BLOB NOT NULL);",
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum VaultError {
@@ -95,6 +101,8 @@ pub struct VaultSnapshot {
     pub folders: Vec<Saved<Folder>>,
     pub tags: Vec<Saved<String>>,
     pub snippets: Vec<Saved<Snippet>>,
+    pub known_keys: Vec<Saved<KnownHostKey>>,
+    pub forwards: Vec<Saved<ForwardRule>>,
     pub recent: Vec<RecordId>,
 }
 
@@ -243,6 +251,8 @@ impl Vault {
             folders: folders(&tx, &self.cipher)?,
             tags,
             snippets: list_records(&tx, &self.cipher, Table::Snippets)?,
+            known_keys: list_records(&tx, &self.cipher, Table::KnownKeys)?,
+            forwards: list_records(&tx, &self.cipher, Table::Forwards)?,
             recent,
         })
     }
@@ -393,6 +403,20 @@ impl Vault {
         }
     }
 
+    pub fn clear_host_secret(&mut self, id: RecordId) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut data: HostData = read_record(&tx, &self.cipher, Table::Hosts, id)?;
+        if let Some(name) = data.credential.take() {
+            retire_credential(&tx, &name)?;
+            put_record(&tx, &self.cipher, Table::Hosts, Some(id), &data)?;
+            tx.commit()?;
+            self.purge_retired_credentials();
+        }
+        Ok(())
+    }
+
     pub fn delete_host(&mut self, id: RecordId) -> Result<()> {
         let tx = self
             .connection
@@ -400,6 +424,11 @@ impl Vault {
         let data: HostData = read_record(&tx, &self.cipher, Table::Hosts, id)?;
         if let Some(name) = data.credential {
             retire_credential(&tx, &name)?;
+        }
+        for rule in list_records::<ForwardRule>(&tx, &self.cipher, Table::Forwards)? {
+            if rule.value.host == Some(id) {
+                delete_record(&tx, Table::Forwards, rule.id)?;
+            }
         }
         delete_record(&tx, Table::Hosts, id)?;
         tx.commit()?;
@@ -540,6 +569,23 @@ impl Vault {
         delete_record(&self.connection, Table::Snippets, id)
     }
 
+    pub fn save_forward(&mut self, id: Option<RecordId>, rule: &ForwardRule) -> Result<RecordId> {
+        rule.validate().map_err(VaultError::Invalid)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(host) = rule.host {
+            read_record::<HostData>(&tx, &self.cipher, Table::Hosts, host)?;
+        }
+        let id = put_record(&tx, &self.cipher, Table::Forwards, id, rule)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn delete_forward(&self, id: RecordId) -> Result<()> {
+        delete_record(&self.connection, Table::Forwards, id)
+    }
+
     pub fn known_host_keys(&self) -> Result<Vec<Saved<KnownHostKey>>> {
         list_records(&self.connection, &self.cipher, Table::KnownKeys)
     }
@@ -594,6 +640,37 @@ impl Vault {
     pub fn delete_known_host_key(&self, id: RecordId) -> Result<()> {
         delete_record(&self.connection, Table::KnownKeys, id)
     }
+
+    pub fn window_state(&self) -> Result<Option<WindowState>> {
+        let payload: Option<Vec<u8>> = self
+            .connection
+            .query_row(
+                "SELECT payload FROM app_settings WHERE key = 'window_state'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        payload
+            .map(|bytes| {
+                let plain = open(&self.cipher, "app_settings:window_state", &bytes)?;
+                serde_json::from_slice(&plain).map_err(|_| VaultError::Encoding)
+            })
+            .transpose()
+    }
+
+    pub fn save_window_state(&mut self, state: &WindowState) -> Result<()> {
+        if !state.is_valid() {
+            return Err(VaultError::Invalid("Window bounds are invalid."));
+        }
+        let plain = serde_json::to_vec(state).map_err(|_| VaultError::Encoding)?;
+        let payload = seal(&self.cipher, "app_settings:window_state", &plain)?;
+        self.connection.execute(
+            "INSERT INTO app_settings (key, payload) VALUES ('window_state', ?1)
+             ON CONFLICT(key) DO UPDATE SET payload = excluded.payload",
+            [payload],
+        )?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -617,6 +694,7 @@ enum Table {
     Snippets,
     Hosts,
     KnownKeys,
+    Forwards,
 }
 
 impl Table {
@@ -627,6 +705,7 @@ impl Table {
             Self::Snippets => "snippets",
             Self::Hosts => "hosts",
             Self::KnownKeys => "known_host_keys",
+            Self::Forwards => "port_forwards",
         }
     }
 

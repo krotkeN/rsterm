@@ -1,9 +1,13 @@
+pub(super) mod management;
+mod splits;
 mod ssh;
 
 use std::{
+    cell::Cell,
     collections::{HashSet, VecDeque},
     path::PathBuf,
-    sync::Arc,
+    rc::Rc,
+    time::Duration,
 };
 
 use gpui_kit::assets::IconName;
@@ -14,17 +18,19 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rsterm::domain::host::{Host, HostRecord, RecordId, Saved};
-use rsterm::ssh::{
-    runtime::{ConnectionState, SessionControl, SshClient},
-    terminal::{TerminalFrame, TerminalSize},
+use rsterm::domain::{
+    host::{Host, HostRecord, RecordId, Saved},
+    panes::{Direction, PaneId, PaneTree, SplitAxis},
+    window::{Rect, WindowMode, WindowState},
 };
+use rsterm::ssh::runtime::{ConnectionState, SshClient};
 use rsterm::storage::{ssh_config::load_default_config, vault::VaultSnapshot};
 
 use crate::app::{
     AcceptSshPrompt, AddHost, CloseOverlay, CloseSession, ConnectSelectedHost, EditFailedAuth,
-    EditHost, ImportSshConfig, ShowHostKeyPreview, ToggleHostSidebar, ToggleQuickConnect,
-    ToggleSftpPane, ToggleTheme, WORKSPACE_CONTEXT,
+    EditHost, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, ImportSshConfig,
+    NextSession, PreviousSession, ShowHostKeyPreview, SplitHorizontal, SplitVertical,
+    ToggleHostSidebar, ToggleQuickConnect, ToggleSftpPane, ToggleTheme, WORKSPACE_CONTEXT,
 };
 use crate::theme::{
     self,
@@ -36,20 +42,23 @@ use crate::ui::{
     dot,
     host_editor_drawer::HostEditorDrawer,
     host_sidebar::HostSidebar,
-    icon, icon_button, icon_slot, mono,
+    icon, icon_button, mono,
     quick_connect::{PaletteChoice, QuickConnectPalette},
     row,
     sftp_pane::SftpPane,
     states::{ConnectionErrorBanner, EmptyVaultState, HostKeyVerifyDialog, StatesReference},
-    terminal_pane::{TerminalPane, TerminalPresentation, TerminalViewport},
+    terminal_pane::{TerminalPane, TerminalViewport},
     vault_worker::VaultWorker,
 };
+use management::{LiveTunnel, ManagementEditor, RecordAction, SidebarView};
+use splits::SessionPane;
 
 enum Overlay {
     None,
     QuickConnect,
     HostEditor(Entity<HostEditorDrawer>),
     HostKey(Entity<HostEditorDrawer>),
+    Management(Entity<ManagementEditor>),
 }
 
 #[derive(PartialEq, Eq)]
@@ -61,10 +70,11 @@ enum TabTarget {
 struct SessionTab {
     id: usize,
     target: TabTarget,
-    state: ConnectionState,
-    control: Option<SessionControl>,
-    frame: Option<Arc<TerminalFrame>>,
+    tree: PaneTree,
+    panes: Vec<SessionPane>,
+    active_pane: PaneId,
     sftp: Entity<SftpPane>,
+    tunnels: Vec<LiveTunnel>,
 }
 
 pub struct WorkspaceMain {
@@ -82,7 +92,7 @@ pub struct WorkspaceMain {
     sidebar_focus: FocusHandle,
     sidebar_selection: Option<RecordId>,
     viewport: TerminalViewport,
-    terminal_size: TerminalSize,
+    pub(super) split_bounds: Rc<Cell<Option<Size<Pixels>>>>,
     terminal_feedback: Option<&'static str>,
     terminal_focus: FocusHandle,
     overlay_focus: FocusHandle,
@@ -90,13 +100,21 @@ pub struct WorkspaceMain {
     command_input: Entity<InputState>,
     palette_selection: usize,
     palette_scroll: ScrollHandle,
+    tab_scroll: ScrollHandle,
     _input_subscriptions: [Subscription; 2],
+    _window_bounds_subscription: Subscription,
+    last_window_state: Option<WindowState>,
+    window_save_task: Option<Task<()>>,
     vault: VaultSnapshot,
     worker: VaultWorker,
     vault_ready: bool,
     vault_busy: bool,
     notice: Option<(String, bool)>,
     collapsed_folders: HashSet<RecordId>,
+    sidebar_view: SidebarView,
+    confirm_record: Option<RecordAction>,
+    run_snippets: bool,
+    broadcast_snippets: bool,
 }
 
 impl WorkspaceMain {
@@ -144,6 +162,33 @@ impl WorkspaceMain {
                 }
             }),
         ];
+        let window_bounds_subscription = cx.observe_window_bounds(window, |this, window, cx| {
+            this.schedule_window_state_save(window, cx);
+        });
+        let worker = if states_preview {
+            VaultWorker::default()
+        } else {
+            VaultWorker::start(vault_path)
+        };
+        if !states_preview {
+            let close_worker = worker.clone();
+            let weak = cx.entity().downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                let state = window_state_from_gpui(window.window_bounds());
+                let _ = weak.update(cx, |workspace, _| {
+                    workspace.window_save_task = None;
+                    workspace.last_window_state = Some(state);
+                });
+                if state.is_valid() {
+                    let _ = close_worker.run_blocking(move |vault| {
+                        vault
+                            .save_window_state(&state)
+                            .map_err(|error| error.to_string())
+                    });
+                }
+                true
+            });
+        }
         let mut workspace = Self {
             sidebar_open: true,
             sftp_open: true,
@@ -159,7 +204,7 @@ impl WorkspaceMain {
             sidebar_focus: cx.focus_handle(),
             sidebar_selection: None,
             viewport: TerminalViewport::default(),
-            terminal_size: TerminalSize::default(),
+            split_bounds: Rc::new(Cell::new(None)),
             terminal_feedback: None,
             terminal_focus,
             overlay_focus: cx.focus_handle(),
@@ -167,26 +212,54 @@ impl WorkspaceMain {
             command_input,
             palette_selection: 0,
             palette_scroll: ScrollHandle::new(),
+            tab_scroll: ScrollHandle::new(),
             _input_subscriptions: subscriptions,
+            _window_bounds_subscription: window_bounds_subscription,
+            last_window_state: None,
+            window_save_task: None,
             vault: if states_preview {
                 StatesReference::vault()
             } else {
                 VaultSnapshot::default()
             },
-            worker: if states_preview {
-                VaultWorker::default()
-            } else {
-                VaultWorker::start(vault_path)
-            },
+            worker,
             vault_ready: false,
             vault_busy: false,
             notice: None,
             collapsed_folders: HashSet::new(),
+            sidebar_view: SidebarView::Hosts,
+            confirm_record: None,
+            run_snippets: false,
+            broadcast_snippets: false,
         };
         if !states_preview {
             workspace.load_vault(cx);
         }
         workspace
+    }
+
+    fn schedule_window_state_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.states_preview {
+            return;
+        }
+        let state = window_state_from_gpui(window.window_bounds());
+        if !state.is_valid() || self.last_window_state == Some(state) {
+            return;
+        }
+        self.last_window_state = Some(state);
+        let worker = self.worker.clone();
+        self.window_save_task = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            let _ = worker
+                .request(move |vault| {
+                    vault
+                        .save_window_state(&state)
+                        .map_err(|error| error.to_string())
+                })
+                .await;
+        }));
     }
 
     fn load_vault(&mut self, cx: &mut Context<Self>) {
@@ -340,12 +413,34 @@ impl WorkspaceMain {
 
     fn select_tab(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active_tab = Some(id);
+        if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
+            self.tab_scroll.scroll_to_item(index);
+        }
         self.sidebar_selection = self.selected_host();
         self.terminal_feedback = None;
         self.overlay = Overlay::None;
         self.open_sftp_if_visible(cx);
-        self.terminal_focus.focus(window, cx);
+        self.active_focus().focus(window, cx);
         cx.notify();
+    }
+
+    fn cycle_tab(&mut self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.overlay, Overlay::None)
+            || !self.prompts.is_empty()
+            || self.tabs.is_empty()
+        {
+            return;
+        }
+        let index = self
+            .tabs
+            .iter()
+            .position(|tab| Some(tab.id) == self.active_tab);
+        let next = match index {
+            Some(index) if backward => (index + self.tabs.len() - 1) % self.tabs.len(),
+            Some(index) => (index + 1) % self.tabs.len(),
+            None => 0,
+        };
+        self.select_tab(self.tabs[next].id, window, cx);
     }
 
     fn open_sftp_if_visible(&self, cx: &mut Context<Self>) {
@@ -356,9 +451,12 @@ impl WorkspaceMain {
         }
     }
 
-    fn toggle_sftp(&mut self, cx: &mut Context<Self>) {
+    fn toggle_sftp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sftp_open = !self.sftp_open;
         self.open_sftp_if_visible(cx);
+        if !self.sftp_open && matches!(self.overlay, Overlay::None) && self.prompts.is_empty() {
+            self.active_focus().focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -446,7 +544,7 @@ impl WorkspaceMain {
 
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.overlay {
-            Overlay::HostEditor(_) | Overlay::HostKey(_) => return,
+            Overlay::HostEditor(_) | Overlay::HostKey(_) | Overlay::Management(_) => return,
             Overlay::QuickConnect => {
                 self.close_overlay(window, cx);
                 return;
@@ -516,14 +614,7 @@ impl WorkspaceMain {
             PaletteChoice::SavedHost(id) => self.connect_saved_host(id, window, cx),
             PaletteChoice::AdHoc(host) => self.connect_target(TabTarget::AdHoc(host), window, cx),
             PaletteChoice::Snippet(id) => {
-                if let Some(snippet) = self.vault.snippets.iter().find(|snippet| snippet.id == id) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(snippet.value.command.clone()));
-                    self.notice = Some((
-                        format!("Copied {} to the clipboard.", snippet.value.name),
-                        false,
-                    ));
-                    self.close_overlay(window, cx);
-                }
+                self.insert_snippet(id, window, cx);
             }
         }
     }
@@ -536,6 +627,9 @@ impl WorkspaceMain {
         if matches!(&self.overlay, Overlay::HostEditor(editor) if editor.read(cx).is_pending()) {
             return;
         }
+        if matches!(&self.overlay, Overlay::Management(editor) if editor.read(cx).pending()) {
+            return;
+        }
         match std::mem::replace(&mut self.overlay, Overlay::None) {
             Overlay::HostKey(editor) => {
                 editor.read(cx).focus_handle_for_alias(cx).focus(window, cx);
@@ -543,9 +637,9 @@ impl WorkspaceMain {
             }
             Overlay::HostEditor(_) => {
                 self.probe = None;
-                self.terminal_focus.focus(window, cx);
+                self.active_focus().focus(window, cx);
             }
-            _ => self.terminal_focus.focus(window, cx),
+            _ => self.active_focus().focus(window, cx),
         }
         cx.notify();
     }
@@ -559,15 +653,27 @@ impl WorkspaceMain {
             .update(cx, |pane, cx| pane.set_online(false, cx));
         self.tabs.remove(index);
         self.prune_prompts(window, cx);
-        if self.active_tab == Some(id) {
+        let was_active = self.active_tab == Some(id);
+        if was_active {
             self.active_tab = self
                 .tabs
                 .get(index)
                 .or_else(|| self.tabs.last())
                 .map(|tab| tab.id);
+            if let Some(active_id) = self.active_tab
+                && let Some(active_index) = self.tabs.iter().position(|tab| tab.id == active_id)
+            {
+                self.tab_scroll.scroll_to_item(active_index);
+            }
             self.open_sftp_if_visible(cx);
+            if self.active_tab.is_some() {
+                self.active_focus().focus(window, cx);
+            } else if self.sidebar_open {
+                self.sidebar_focus.focus(window, cx);
+            } else {
+                self.terminal_focus.focus(window, cx);
+            }
         }
-        self.terminal_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -575,11 +681,7 @@ impl WorkspaceMain {
         let theme = cx.theme();
         let quick_key = if cfg!(target_os = "macos") {
             "Cmd+K"
-        } else if self.terminal_focus.is_focused(window)
-            && self
-                .active_ssh_tab()
-                .is_some_and(|tab| matches!(tab.state, ConnectionState::Connected(_)))
-        {
+        } else if self.active_focus().is_focused(window) && self.active_ssh_tab().is_some() {
             "Ctrl+Shift+K"
         } else {
             "Ctrl+K"
@@ -587,6 +689,9 @@ impl WorkspaceMain {
         row()
             .id("TitleTabBar")
             .h(px(36.0))
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .flex_shrink_0()
             .bg(theme.sidebar)
             .border_b(HAIRLINE)
@@ -607,19 +712,49 @@ impl WorkspaceMain {
                     .min_w_0()
                     .h_full()
                     .overflow_x_scroll()
+                    .track_scroll(&self.tab_scroll)
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                        let max_x = this.tab_scroll.max_offset().x;
+                        if max_x <= px(0.0) {
+                            return;
+                        }
+                        let delta = match event.delta {
+                            ScrollDelta::Lines(lines) => {
+                                let primary = if lines.x.abs() > 0.0 {
+                                    lines.x
+                                } else {
+                                    lines.y
+                                };
+                                px(primary * 48.0)
+                            }
+                            ScrollDelta::Pixels(pixels) => {
+                                if pixels.x != px(0.0) {
+                                    pixels.x
+                                } else {
+                                    pixels.y
+                                }
+                            }
+                        };
+                        if delta == px(0.0) {
+                            return;
+                        }
+                        let current = this.tab_scroll.offset();
+                        let next_x = (current.x + delta).clamp(-max_x, px(0.0));
+                        this.tab_scroll.set_offset(point(next_x, px(0.0)));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
                     .children(self.tabs.iter().filter_map(|tab| {
                         let id = tab.id;
                         let host = self.tab_host(tab)?;
-                        let connected = matches!(tab.state, ConnectionState::Connected(_));
-                        let state = match (tab.state.is_open(), Some(id) == self.active_tab) {
+                        let connected = tab.is_connected();
+                        let state = match (tab.is_open(), Some(id) == self.active_tab) {
                             (true, true) => TabItemState::Active,
                             (true, false) => TabItemState::Inactive,
                             _ => TabItemState::Disconnected,
                         };
                         Some(
                             TabItem::element(id, host.alias.clone(), state, connected, cx)
-                                .min_w(px(100.0))
-                                .flex_shrink_1()
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.select_tab(id, window, cx);
@@ -627,26 +762,26 @@ impl WorkspaceMain {
                                         this.remember_host(host, cx);
                                     }
                                 }))
-                                .child(TabItem::close_icon(cx).on_click(cx.listener(
+                                .child(TabItem::close_icon(id, cx).on_click(cx.listener(
                                     move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.close_session(id, window, cx);
                                     },
                                 ))),
                         )
-                    }))
-                    .child(
-                        icon_button("NewTab", IconName::Plus, theme.secondary_foreground, cx)
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(format!(
-                                    "New Connection / Quick Connect ({quick_key})"
-                                ))
+                    })),
+            )
+            .child(
+                row().h_full().flex_shrink_0().px(SPACE_XS).child(
+                    icon_button("NewTab", IconName::Plus, theme.secondary_foreground, cx)
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(format!("New Connection / Quick Connect ({quick_key})"))
                                 .build(window, cx)
-                            })
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_palette(window, cx)),
-                            ),
-                    ),
+                        })
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_palette(window, cx)),
+                        ),
+                ),
             )
             .child(
                 row()
@@ -671,7 +806,25 @@ impl WorkspaceMain {
                                 cx.listener(|this, _, window, cx| this.toggle_palette(window, cx)),
                             ),
                     )
-                    .child(icon_slot(IconName::Columns2, theme.secondary_foreground))
+                    .child(
+                        icon_button(
+                            "TitleSplitHorizontal",
+                            IconName::Columns2,
+                            theme.secondary_foreground,
+                            cx,
+                        )
+                        .tooltip(|window, cx| {
+                            Tooltip::new(if cfg!(target_os = "macos") {
+                                "Split Pane Horizontally (Cmd+D)"
+                            } else {
+                                "Split Pane Horizontally (Ctrl+D)"
+                            })
+                            .build(window, cx)
+                        })
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(SplitHorizontal), cx)
+                        }),
+                    )
                     .child(
                         icon_button(
                             "SftpDrawerToggle",
@@ -684,7 +837,7 @@ impl WorkspaceMain {
                             cx,
                         )
                         .when(self.sftp_open, |button| button.bg(theme.popover))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_sftp(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_sftp(window, cx))),
                     )
                     .child(
                         icon_button(
@@ -703,7 +856,7 @@ impl WorkspaceMain {
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
         if !self.sidebar_open && matches!(self.overlay, Overlay::None) {
-            self.terminal_focus.focus(window, cx);
+            self.active_focus().focus(window, cx);
         }
         cx.notify();
     }
@@ -711,11 +864,17 @@ impl WorkspaceMain {
     fn status_bar(&self, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         let tab = self.active_ssh_tab();
-        let connected = tab.and_then(|tab| match &tab.state {
+        let connected = tab.and_then(|tab| match &tab.pane().state {
             ConnectionState::Connected(info) => Some(info),
             _ => None,
         });
-        let state = tab.map_or("Disconnected", |tab| tab.state.label());
+        let state = tab.map_or("Disconnected", |tab| tab.pane().state.label());
+        let tunnels = self
+            .tabs
+            .iter()
+            .flat_map(|tab| &tab.tunnels)
+            .filter(|tunnel| tunnel.active())
+            .count();
         row()
             .id("StatusBar")
             .h(px(24.0))
@@ -743,6 +902,15 @@ impl WorkspaceMain {
                 self.terminal_feedback
                     .map(|message| div().truncate().text_color(theme.warning).child(message)),
             )
+            .children((tunnels > 0).then(|| {
+                row()
+                    .gap(SPACE_XS)
+                    .child(icon(IconName::Link2, theme.success))
+                    .child(format!(
+                        "{tunnels} {} Active",
+                        if tunnels == 1 { "Tunnel" } else { "Tunnels" }
+                    ))
+            }))
             .child(div().flex_1())
             .children(connected.map(|info| {
                 mono(cx).whitespace_nowrap().child(format!(
@@ -802,27 +970,43 @@ impl WorkspaceMain {
         let theme = cx.theme();
         let tab = self.active_ssh_tab();
         let active = tab.and_then(|tab| self.tab_host(tab));
-        let error = tab.and_then(|tab| match &tab.state {
+        let error = tab.and_then(|tab| match &tab.pane().state {
             ConnectionState::Failed(message) => Some(message.clone()),
             _ => None,
         });
         let show_vault_panel = !self.vault_ready || self.vault.hosts.is_empty();
         let show_panes = !show_vault_panel || active.is_some();
+        let split_bounds = self.split_bounds.clone();
         column()
             .size_full()
+            .min_h_0()
+            .overflow_hidden()
             .child(self.title_tab_bar(window, cx))
             .child(
                 row()
                     .id("BodyRow")
                     .flex_1()
+                    .w_full()
+                    .min_w_0()
                     .min_h_0()
+                    .overflow_hidden()
                     .items_start()
                     .when(self.sidebar_open, |body| {
-                        body.child(HostSidebar::element(
-                            &self.vault,
-                            self.sidebar_selection,
-                            &self.collapsed_folders,
-                            &self.host_filter,
+                        let content = if self.sidebar_view == SidebarView::Hosts {
+                            HostSidebar::hosts(
+                                &self.vault,
+                                self.sidebar_selection,
+                                &self.collapsed_folders,
+                                &self.host_filter,
+                                cx,
+                            )
+                            .into_any_element()
+                        } else {
+                            self.management_view(cx).into_any_element()
+                        };
+                        body.child(HostSidebar::frame(
+                            content,
+                            self.sidebar_view,
                             &self.sidebar_focus,
                             cx,
                         ))
@@ -832,7 +1016,9 @@ impl WorkspaceMain {
                             .id("WorkspaceSplit")
                             .flex_1()
                             .h_full()
+                            .min_w_0()
                             .min_h_0()
+                            .overflow_hidden()
                             .when(!show_panes, |body| {
                                 body.track_focus(&self.terminal_focus).overflow_y_scroll()
                             })
@@ -846,7 +1032,7 @@ impl WorkspaceMain {
                                                 .px(SPACE_LG)
                                                 .py(SPACE_SM)
                                                 .text_color(theme.secondary_foreground)
-                                                .child("Importing SSH configuration…")
+                                                .child("Updating vault…")
                                         }),
                                     )
                                 },
@@ -862,20 +1048,38 @@ impl WorkspaceMain {
                                 body.child(
                                     row()
                                         .flex_1()
+                                        .min_w_0()
                                         .min_h_0()
                                         .w_full()
+                                        .overflow_hidden()
                                         .items_start()
-                                        .child(TerminalPane::element(
-                                            active,
-                                            tab.map(|tab| TerminalPresentation {
-                                                id: tab.id,
-                                                state: &tab.state,
-                                                frame: tab.frame.as_ref(),
-                                            }),
-                                            &self.terminal_focus,
-                                            &self.viewport,
-                                            cx,
-                                        ))
+                                        .child(
+                                            column()
+                                                .flex_1()
+                                                .h_full()
+                                                .min_w_0()
+                                                .min_h_0()
+                                                .overflow_hidden()
+                                                .on_children_prepainted(move |bounds, _, _| {
+                                                    if let Some(first) = bounds.first() {
+                                                        split_bounds.set(Some(first.size));
+                                                    }
+                                                })
+                                                .child(if let Some(tab) = tab {
+                                                    self.render_panes(
+                                                        active, tab, &tab.tree, window, cx,
+                                                    )
+                                                } else {
+                                                    TerminalPane::element(
+                                                        None,
+                                                        None,
+                                                        &self.terminal_focus,
+                                                        &self.viewport,
+                                                        cx,
+                                                    )
+                                                    .into_any_element()
+                                                }),
+                                        )
                                         .when(self.sftp_open, |split| {
                                             if let Some(tab) = tab {
                                                 split.child(tab.sftp.clone())
@@ -937,6 +1141,15 @@ impl WorkspaceMain {
                         .child(editor.clone()),
                 ),
             ),
+            Overlay::Management(editor) => Some(
+                layer.flex().justify_end().child(
+                    div()
+                        .w(px(420.0))
+                        .max_w_full()
+                        .h_full()
+                        .child(editor.clone()),
+                ),
+            ),
             Overlay::HostKey(editor) => Some(
                 layer
                     .child(
@@ -972,16 +1185,42 @@ impl Render for WorkspaceMain {
         let theme = cx.theme();
         div()
             .id("WorkspaceMain")
-            .key_context(WORKSPACE_CONTEXT)
+            .key_context(
+                if matches!(self.overlay, Overlay::None) && self.prompts.is_empty() {
+                    WORKSPACE_CONTEXT
+                } else {
+                    "WorkspaceMain WorkspaceOverlay"
+                },
+            )
             .relative()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
             .line_height(BODY_LINE)
+            .on_action(cx.listener(|this, _: &SplitHorizontal, window, cx| {
+                this.split_active(SplitAxis::Horizontal, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SplitVertical, window, cx| {
+                this.split_active(SplitAxis::Vertical, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusPaneLeft, window, cx| {
+                this.focus_neighbor(Direction::Left, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusPaneRight, window, cx| {
+                this.focus_neighbor(Direction::Right, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusPaneUp, window, cx| {
+                this.focus_neighbor(Direction::Up, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusPaneDown, window, cx| {
+                this.focus_neighbor(Direction::Down, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleHostSidebar, window, cx| {
                 this.toggle_sidebar(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ToggleSftpPane, _, cx| this.toggle_sftp(cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleSftpPane, window, cx| this.toggle_sftp(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &ToggleQuickConnect, window, cx| {
                 this.toggle_palette(window, cx)
             }))
@@ -1012,11 +1251,17 @@ impl Render for WorkspaceMain {
             .on_action(
                 cx.listener(|this, _: &CloseOverlay, window, cx| this.close_overlay(window, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &NextSession, window, cx| this.cycle_tab(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PreviousSession, window, cx| {
+                    this.cycle_tab(true, window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &CloseSession, window, cx| {
                 if matches!(this.overlay, Overlay::None) && this.prompts.is_empty() {
-                    if let Some(tab) = this.active_tab {
-                        this.close_session(tab, window, cx);
-                    }
+                    this.close_active_pane(window, cx);
                 } else {
                     this.close_overlay(window, cx);
                 }
@@ -1037,5 +1282,22 @@ impl Render for WorkspaceMain {
             )
             .children(self.overlay_layer(cx))
             .children(self.prompt_layer(cx))
+    }
+}
+
+fn window_state_from_gpui(bounds: WindowBounds) -> WindowState {
+    let (mode, rect) = match bounds {
+        WindowBounds::Windowed(rect) => (WindowMode::Windowed, rect),
+        WindowBounds::Maximized(rect) => (WindowMode::Maximized, rect),
+        WindowBounds::Fullscreen(rect) => (WindowMode::Fullscreen, rect),
+    };
+    WindowState {
+        mode,
+        bounds: Rect {
+            x: f32::from(rect.origin.x),
+            y: f32::from(rect.origin.y),
+            width: f32::from(rect.size.width),
+            height: f32::from(rect.size.height),
+        },
     }
 }

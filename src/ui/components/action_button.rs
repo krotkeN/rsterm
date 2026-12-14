@@ -9,26 +9,26 @@ pub(in crate::ui) struct ActionButton;
 
 impl ActionButton {
     pub fn element(
-        id: &'static str,
+        id: impl Into<ElementId>,
         label: &'static str,
         primary: bool,
         cx: &App,
     ) -> Stateful<Div> {
-        Self::button(id, label, None, primary, cx)
+        Self::button(id.into(), label, None, primary, cx)
     }
 
     pub fn with_icon(
-        id: &'static str,
+        id: impl Into<ElementId>,
         label: &'static str,
         glyph: IconName,
         primary: bool,
         cx: &App,
     ) -> Stateful<Div> {
-        Self::button(id, label, Some(glyph), primary, cx)
+        Self::button(id.into(), label, Some(glyph), primary, cx)
     }
 
     fn button(
-        id: &'static str,
+        id: ElementId,
         label: &'static str,
         glyph: Option<IconName>,
         primary: bool,
@@ -48,7 +48,7 @@ impl ActionButton {
         let border = if primary { theme.primary } else { theme.border };
         let focus = theme.ring;
         row()
-            .id((ElementId::from("ActionButton"), id))
+            .id(id)
             .h(px(30.0))
             .px(SPACE_MD)
             .gap(SPACE_XS)

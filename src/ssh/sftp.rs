@@ -25,7 +25,7 @@ use crate::domain::transfer::{
     remote_path::{PathError, display_name},
 };
 
-use super::client::SshHandler;
+use super::client::{Connection, SshHandler};
 
 pub use crate::domain::transfer::remote_path::RemotePath;
 
@@ -70,13 +70,13 @@ pub enum SftpError {
 #[derive(Clone)]
 pub struct SftpAccess {
     runtime: runtime::Handle,
-    connection: watch::Receiver<Option<Weak<Handle<SshHandler>>>>,
+    connection: watch::Receiver<Option<Weak<Connection>>>,
 }
 
 impl SftpAccess {
     pub(super) fn new(
         runtime: runtime::Handle,
-        connection: watch::Receiver<Option<Weak<Handle<SshHandler>>>>,
+        connection: watch::Receiver<Option<Weak<Connection>>>,
     ) -> Self {
         Self {
             runtime,
@@ -98,7 +98,7 @@ impl SftpAccess {
             .as_ref()
             .and_then(Weak::upgrade)
             .ok_or(SftpError::Disconnected)?;
-        open_subsystem(&handle).await
+        open_subsystem(&handle.handle).await
     }
 
     pub fn start_transfer(

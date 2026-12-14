@@ -2,11 +2,22 @@ mod app;
 pub mod theme;
 mod ui;
 
-use std::{borrow::Cow, io, path::PathBuf, time::Duration};
+use std::{
+    borrow::Cow,
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use gpui_kit::component::ThemeMode;
 use gpui_kit::*;
-use rsterm::ssh::runtime::SshRuntime;
+use rsterm::{
+    domain::window::{
+        MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, Rect, WindowMode, WindowState, resolve_window_state,
+    },
+    ssh::runtime::SshRuntime,
+    storage::vault::Vault,
+};
 use ui::WorkspaceMain;
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -37,6 +48,11 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let states_preview = std::env::args_os()
         .skip(1)
         .any(|arg| arg == "--preview-states");
+    let saved_window = if states_preview {
+        None
+    } else {
+        load_saved_window_state(vault_path.as_deref())
+    };
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
@@ -47,9 +63,20 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
             load_fonts(cx).expect("failed to register bundled fonts");
             theme::apply(mode, cx);
 
+            let displays: Vec<Rect> = cx
+                .displays()
+                .into_iter()
+                .map(|display| from_gpui_bounds(display.visible_bounds()))
+                .collect();
+            let primary = cx
+                .primary_display()
+                .map(|display| from_gpui_bounds(display.visible_bounds()));
+            let initial_state = resolve_window_state(saved_window, &displays, primary);
+
             gpui_kit::open_window(
                 WindowOptions {
-                    window_min_size: Some(size(px(680.0), px(420.0))),
+                    window_bounds: Some(to_gpui_window_bounds(initial_state)),
+                    window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
                     titlebar: Some(TitlebarOptions {
                         title: Some("rsterm".into()),
                         ..Default::default()
@@ -66,6 +93,46 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
         });
 
     Ok(())
+}
+
+fn load_saved_window_state(vault_path: Option<&Path>) -> Option<WindowState> {
+    let vault = match vault_path {
+        Some(path) => {
+            if !path.exists() {
+                return None;
+            }
+            Vault::open_native_at(path).ok()?
+        }
+        None => {
+            let default_path = dirs::data_local_dir()?.join("rsterm").join("vault.sqlite3");
+            if !default_path.exists() {
+                return None;
+            }
+            Vault::open_native().ok()?
+        }
+    };
+    vault.window_state().ok().flatten()
+}
+
+fn from_gpui_bounds(bounds: Bounds<Pixels>) -> Rect {
+    Rect {
+        x: f32::from(bounds.origin.x),
+        y: f32::from(bounds.origin.y),
+        width: f32::from(bounds.size.width),
+        height: f32::from(bounds.size.height),
+    }
+}
+
+fn to_gpui_window_bounds(state: WindowState) -> WindowBounds {
+    let bounds = Bounds::new(
+        point(px(state.bounds.x), px(state.bounds.y)),
+        size(px(state.bounds.width), px(state.bounds.height)),
+    );
+    match state.mode {
+        WindowMode::Windowed => WindowBounds::Windowed(bounds),
+        WindowMode::Maximized => WindowBounds::Maximized(bounds),
+        WindowMode::Fullscreen => WindowBounds::Fullscreen(bounds),
+    }
 }
 
 fn load_fonts(cx: &App) -> Result<()> {

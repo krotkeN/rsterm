@@ -32,9 +32,12 @@ impl TabItem {
         row()
             .id(("TabItem", id))
             .h(px(36.0))
+            .min_w(px(120.0))
+            .max_w(px(220.0))
+            .flex_shrink_0()
+            .overflow_hidden()
             .gap(SPACE_SM)
             .px(SPACE_MD)
-            .min_w_0()
             .when(state == TabItemState::Active, |row| {
                 row.bg(terminal_background(cx))
                     .border_t(HAIRLINE)
@@ -54,6 +57,7 @@ impl TabItem {
             }))
             .child(
                 mono(cx)
+                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_color(color)
@@ -61,10 +65,10 @@ impl TabItem {
             )
     }
 
-    pub fn close_icon(cx: &App) -> Stateful<Div> {
+    pub fn close_icon(id: usize, cx: &App) -> Stateful<Div> {
         let hover = cx.theme().popover;
         row()
-            .id("CloseTab")
+            .id(("CloseTab", id))
             .rounded(RADIUS_SM)
             .flex_shrink_0()
             .hover(move |style| style.bg(hover))

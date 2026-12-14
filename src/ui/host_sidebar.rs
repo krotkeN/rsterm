@@ -6,12 +6,14 @@ use gpui_kit::component::{
     input::{Input, InputState},
     tooltip::Tooltip,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rsterm::domain::host::{Folder, HostRecord, RecordId, Saved};
 use rsterm::storage::vault::VaultSnapshot;
 
 use crate::app::{AddHost, HOST_SIDEBAR_CONTEXT, ImportSshConfig};
 use crate::theme::tokens::{RADIUS_SM, SPACE_MD, SPACE_SM, SPACE_XS};
+use crate::ui::workspace_main::management::SidebarView;
 use crate::ui::{
     HAIRLINE, WorkspaceMain, column,
     components::{ActionButton, HostRow, HostRowState},
@@ -21,12 +23,11 @@ use crate::ui::{
 pub(super) struct HostSidebar;
 
 impl HostSidebar {
-    pub fn element(
+    pub fn hosts(
         vault: &VaultSnapshot,
         selected: Option<RecordId>,
         collapsed: &HashSet<RecordId>,
         filter: &Entity<InputState>,
-        focus: &FocusHandle,
         cx: &Context<WorkspaceMain>,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -38,15 +39,10 @@ impl HostSidebar {
         }
         let no_matches = groups.is_empty() && !query.is_empty() && !vault.hosts.is_empty();
         column()
-            .id("HostSidebar")
+            .id("HostsView")
             .key_context(HOST_SIDEBAR_CONTEXT)
-            .track_focus(focus)
-            .w(px(240.0))
-            .h_full()
-            .flex_shrink_0()
-            .bg(theme.sidebar)
-            .border_r(HAIRLINE)
-            .border_color(theme.border)
+            .flex_1()
+            .min_h_0()
             .child(
                 column()
                     .pt(SPACE_MD)
@@ -93,7 +89,26 @@ impl HostSidebar {
                             .child("No matching hosts")
                     })),
             )
-            .child(Self::bottom_nav(cx))
+    }
+
+    pub fn frame(
+        body: AnyElement,
+        active: SidebarView,
+        focus: &FocusHandle,
+        cx: &Context<WorkspaceMain>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        column()
+            .id("HostSidebar")
+            .track_focus(focus)
+            .w(px(240.0))
+            .h_full()
+            .flex_shrink_0()
+            .bg(theme.sidebar)
+            .border_r(HAIRLINE)
+            .border_color(theme.border)
+            .child(body)
+            .child(Self::bottom_nav(active, cx))
     }
 
     fn toolbar(cx: &App) -> impl IntoElement {
@@ -116,7 +131,7 @@ impl HostSidebar {
             )
     }
 
-    fn bottom_nav(cx: &App) -> impl IntoElement {
+    fn bottom_nav(active: SidebarView, cx: &Context<WorkspaceMain>) -> impl IntoElement {
         let theme = cx.theme();
         row()
             .id("BottomNavStrip")
@@ -126,30 +141,42 @@ impl HostSidebar {
             .gap(SPACE_XS)
             .border_t(HAIRLINE)
             .border_color(theme.border)
-            .child(
-                row()
-                    .flex_1()
-                    .justify_center()
-                    .gap(SPACE_XS)
-                    .h(px(28.0))
-                    .rounded(RADIUS_SM)
-                    .bg(theme.popover)
-                    .text_color(theme.primary)
-                    .child(icon(IconName::Server, theme.primary))
-                    .child("Hosts"),
-            )
             .children(
                 [
-                    IconName::KeyRound,
-                    IconName::CodeXml,
-                    IconName::ArrowRightLeft,
+                    (SidebarView::Hosts, IconName::Server),
+                    (SidebarView::Keychain, IconName::KeyRound),
+                    (SidebarView::Snippets, IconName::CodeXml),
+                    (SidebarView::Forwards, IconName::ArrowRightLeft),
                 ]
-                .map(|glyph| {
+                .map(|(view, glyph)| {
+                    let selected = active == view;
+                    let label = view.label();
+                    let color = if selected {
+                        theme.primary
+                    } else {
+                        theme.secondary_foreground
+                    };
                     row()
-                        .flex_1()
+                        .id((ElementId::from("SidebarView"), label))
                         .h(px(28.0))
                         .justify_center()
-                        .child(icon(glyph, theme.secondary_foreground))
+                        .gap(SPACE_XS)
+                        .px(SPACE_XS)
+                        .rounded(RADIUS_SM)
+                        .cursor_pointer()
+                        .text_color(color)
+                        .when_else(
+                            selected,
+                            |item| item.flex_1().min_w_0().bg(theme.popover),
+                            |item| item.w(px(36.0)).flex_shrink_0(),
+                        )
+                        .hover(move |style| style.bg(theme.popover))
+                        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                        .child(icon(glyph, color))
+                        .children(selected.then(|| div().truncate().child(label)))
+                        .on_click(cx.listener(move |workspace, _, window, cx| {
+                            workspace.switch_sidebar(view, window, cx)
+                        }))
                 }),
             )
     }

@@ -7,7 +7,7 @@ use std::{
 
 use russh::{
     Channel, ChannelMsg, Disconnect, MethodKind,
-    client::{self, AuthResult, Handle},
+    client::{self, AuthResult, ChannelOpenHandle, Handle},
     keys::{
         self, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate,
         agent::client::AgentClient,
@@ -18,6 +18,7 @@ use tokio::{
     sync::{mpsc, oneshot},
     time::timeout,
 };
+use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::{
@@ -38,6 +39,7 @@ use super::{
         CredentialKind, HostKeyChallenge, SessionEvent,
     },
     terminal::TerminalSize,
+    tunnels::{ForwardRoutes, relay},
 };
 
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -110,6 +112,7 @@ pub(super) struct SshHandler {
     events: Events,
     vault: VaultAccess,
     verified: Option<KnownHostKey>,
+    routes: ForwardRoutes,
 }
 
 fn fingerprint(key: &PublicKey) -> String {
@@ -118,6 +121,40 @@ fn fingerprint(key: &PublicKey) -> String {
 
 impl client::Handler for SshHandler {
     type Error = SshError;
+
+    #[allow(clippy::too_many_arguments)]
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: Channel<client::Msg>,
+        address: &str,
+        port: u32,
+        _: &str,
+        _: u32,
+        reply: ChannelOpenHandle,
+        _: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        let Some(route) = self.routes.get(address, port) else {
+            return Ok(());
+        };
+        let Ok(permit) = route.slots.try_acquire_owned() else {
+            return Ok(());
+        };
+        tokio::spawn(async move {
+            let _permit = permit;
+            let connected = tokio::select! {
+                _ = route.canceled.cancelled() => return,
+                result = timeout(NETWORK_TIMEOUT, TcpStream::connect((route.destination.host.as_str(), route.destination.port))) => result,
+            };
+            if let Ok(Ok(stream)) = connected {
+                reply.accept().await;
+                tokio::select! {
+                    _ = route.canceled.cancelled() => {}
+                    _ = relay(stream, channel) => {}
+                }
+            }
+        });
+        Ok(())
+    }
 
     async fn check_server_key(
         &mut self,
@@ -221,6 +258,26 @@ pub(super) struct Connection {
     endpoint: String,
     auth: Authentication,
     pub keepalive: Option<Duration>,
+    runtime: tokio::runtime::Handle,
+    pub routes: ForwardRoutes,
+    pub lifetime: CancellationToken,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.lifetime.cancel();
+        let handle = self.handle.clone();
+        let jumps = std::mem::take(&mut self.jumps);
+        self.runtime.spawn(async move {
+            let _ = timeout(Duration::from_secs(1), async {
+                let _ = handle.disconnect(Disconnect::ByApplication, "", "").await;
+                for hop in jumps.iter().rev() {
+                    let _ = hop.disconnect(Disconnect::ByApplication, "", "").await;
+                }
+            })
+            .await;
+        });
+    }
 }
 
 impl Connection {
@@ -246,19 +303,6 @@ impl Connection {
             Ok(_) | Err(russh::Error::RequestDenied) => Ok(start.elapsed()),
             Err(error) => Err(error.into()),
         }
-    }
-
-    pub async fn close(self) {
-        let _ = timeout(Duration::from_secs(1), async {
-            let _ = self
-                .handle
-                .disconnect(Disconnect::ByApplication, "", "")
-                .await;
-            for hop in self.jumps.iter().rev() {
-                let _ = hop.disconnect(Disconnect::ByApplication, "", "").await;
-            }
-        })
-        .await;
     }
 
     pub async fn pty(
@@ -348,8 +392,15 @@ pub(super) async fn connect(
         for (mut hop, id) in planned {
             let credential_host = hop.clone();
             set_username(&mut hop, &username)?;
-            let mut handle =
-                handshake(&hop, jumps.last(), vault.clone(), events.clone(), keepalive).await?;
+            let mut handle = handshake(
+                &hop,
+                jumps.last(),
+                vault.clone(),
+                events.clone(),
+                keepalive,
+                ForwardRoutes::default(),
+            )
+            .await?;
             let secret = saved_secret(&vault, id, credential_host).await?;
             authenticate(&mut handle, &hop, secret, &events).await?;
             jumps.push(handle);
@@ -357,12 +408,14 @@ pub(super) async fn connect(
     }
     let credential_host = request.host.clone();
     set_username(&mut request.host, &username)?;
+    let routes = ForwardRoutes::default();
     let mut handle = handshake(
         &request.host,
         jumps.last(),
         vault.clone(),
         events.clone(),
         keepalive,
+        routes.clone(),
     )
     .await?;
     let secret = match request.inline_secret {
@@ -376,6 +429,9 @@ pub(super) async fn connect(
         endpoint: request.host.endpoint(),
         auth,
         keepalive,
+        runtime: tokio::runtime::Handle::current(),
+        routes,
+        lifetime: CancellationToken::new(),
     })
 }
 
@@ -485,6 +541,7 @@ async fn handshake(
     vault: VaultAccess,
     events: Events,
     keepalive: Option<Duration>,
+    routes: ForwardRoutes,
 ) -> Result<Handle<SshHandler>, SshError> {
     let endpoint = host.endpoint();
     let handler = SshHandler {
@@ -492,6 +549,7 @@ async fn handshake(
         events,
         vault,
         verified: None,
+        routes,
     };
     let config = Arc::new(client::Config {
         keepalive_interval: keepalive,

@@ -193,6 +193,8 @@ fn hosts_folders_tags_snippets_and_known_keys_support_crud() {
     let mut snippet = Snippet {
         name: "System status".into(),
         command: "uptime".into(),
+        tags: vec!["ops".into()],
+        description: "Show server uptime".into(),
     };
     let snippet_id = vault.save_snippet(None, &snippet).unwrap();
     let placement = HostPlacement {
@@ -287,6 +289,169 @@ fn hosts_folders_tags_snippets_and_known_keys_support_crud() {
     vault.delete_host(id).unwrap();
     assert!(secrets.get(&record.credential.unwrap()).unwrap().is_none());
     assert!(vault.snapshot().unwrap().hosts.is_empty());
+}
+
+#[test]
+fn port_forwards_crud_and_host_delete_cascade() {
+    use crate::domain::forward::{Destination, ForwardKind, ForwardRule};
+    use std::net::{IpAddr, Ipv4Addr};
+
+    let file = TestDatabase::new();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let mut vault = Vault::open(&file.0, secrets).unwrap();
+    let host_id = vault
+        .save_host(
+            None,
+            host("db-bastion"),
+            &HostPlacement::default(),
+            SecretChange::Keep,
+        )
+        .unwrap();
+
+    let mut local = ForwardRule {
+        name: "Postgres".into(),
+        host: Some(host_id),
+        kind: ForwardKind::Local,
+        bind_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        bind_port: 15432,
+        destination: Some(Destination {
+            host: "127.0.0.1".into(),
+            port: 5432,
+        }),
+    };
+    let local_id = vault.save_forward(None, &local).unwrap();
+    let socks = ForwardRule {
+        name: "Global SOCKS".into(),
+        host: None,
+        kind: ForwardKind::Dynamic,
+        bind_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        bind_port: 1080,
+        destination: None,
+    };
+    let socks_id = vault.save_forward(None, &socks).unwrap();
+
+    // Rejects invalid rule (empty name).
+    assert!(vault.save_forward(None, &ForwardRule::default()).is_err());
+
+    local.bind_port = 25432;
+    vault.save_forward(Some(local_id), &local).unwrap();
+    let snapshot = vault.snapshot().unwrap();
+    assert_eq!(snapshot.forwards.len(), 2);
+    assert_eq!(snapshot.forwards[0].value.bind_port, 25432);
+
+    // Deleting the host removes scoped forwards but preserves unscoped global forwards.
+    vault.delete_host(host_id).unwrap();
+    let snapshot = vault.snapshot().unwrap();
+    assert_eq!(snapshot.forwards.len(), 1);
+    assert_eq!(snapshot.forwards[0].id, socks_id);
+
+    vault.delete_forward(socks_id).unwrap();
+    assert!(vault.snapshot().unwrap().forwards.is_empty());
+}
+
+#[test]
+fn clear_host_secret_retires_credential_without_altering_host() {
+    let file = TestDatabase::new();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let mut vault = Vault::open(&file.0, secrets.clone()).unwrap();
+    let placement = HostPlacement {
+        folder_path: vec!["Ops".into()],
+        tags: vec!["prod".into()],
+        startup_snippet: None,
+    };
+    let id = vault
+        .save_host(None, host("edge"), &placement, password(b"top-secret"))
+        .unwrap();
+    assert!(vault.snapshot().unwrap().hosts[0].value.has_secret);
+    assert_eq!(
+        vault.host_secret(id).unwrap().unwrap().as_slice(),
+        b"top-secret"
+    );
+
+    vault.clear_host_secret(id).unwrap();
+    let snapshot = vault.snapshot().unwrap();
+    assert_eq!(snapshot.hosts.len(), 1);
+    assert!(!snapshot.hosts[0].value.has_secret);
+    assert_eq!(snapshot.hosts[0].value.host.alias, "edge");
+    assert_eq!(
+        snapshot.folder_path(snapshot.hosts[0].value.folder),
+        ["Ops"]
+    );
+    assert!(vault.host_secret(id).unwrap().is_none());
+}
+
+#[test]
+fn snippets_persist_tags_and_description_across_reopen() {
+    let file = TestDatabase::new();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let snippet_id = {
+        let mut vault = Vault::open(&file.0, secrets.clone()).unwrap();
+        vault
+            .save_snippet(
+                None,
+                &Snippet {
+                    name: "Tail syslog".into(),
+                    command: "journalctl -f -n 50".into(),
+                    tags: vec!["ops".into(), "logs".into()],
+                    description: "Follow recent system journal entries".into(),
+                },
+            )
+            .unwrap()
+    };
+    let mut vault = Vault::open(&file.0, secrets).unwrap();
+    let snapshot = vault.snapshot().unwrap();
+    assert_eq!(snapshot.snippets.len(), 1);
+    assert_eq!(snapshot.snippets[0].id, snippet_id);
+    assert_eq!(snapshot.snippets[0].value.tags, ["ops", "logs"]);
+    assert_eq!(
+        snapshot.snippets[0].value.description,
+        "Follow recent system journal entries"
+    );
+}
+
+#[test]
+fn window_state_persists_across_reopen_and_rejects_invalid_bounds() {
+    use crate::domain::window::{Rect, WindowMode, WindowState};
+
+    let file = TestDatabase::new();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let saved = WindowState {
+        mode: WindowMode::Maximized,
+        bounds: Rect {
+            x: 120.0,
+            y: 60.0,
+            width: 1440.0,
+            height: 900.0,
+        },
+    };
+    {
+        let mut vault = Vault::open(&file.0, secrets.clone()).unwrap();
+        assert_eq!(vault.window_state().unwrap(), None);
+
+        let tiny = WindowState {
+            mode: WindowMode::Windowed,
+            bounds: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 80.0,
+            },
+        };
+        assert!(matches!(
+            vault.save_window_state(&tiny),
+            Err(VaultError::Invalid(_))
+        ));
+
+        vault
+            .save_window_state(&WindowState {
+                mode: WindowMode::Windowed,
+                ..saved
+            })
+            .unwrap();
+        vault.save_window_state(&saved).unwrap();
+    }
+    let vault = Vault::open(&file.0, secrets).unwrap();
+    assert_eq!(vault.window_state().unwrap(), Some(saved));
 }
 
 #[derive(Default)]

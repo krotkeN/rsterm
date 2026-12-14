@@ -132,6 +132,7 @@ impl server::Handler for Fixture {
             return Ok(());
         }
         if data == [4] {
+            session.exit_status_request(channel, 0)?;
             session.eof(channel)?;
             session.close(channel)?;
         } else {
@@ -293,7 +294,7 @@ fn loopback_pauses_for_trust_then_authenticates_resizes_and_detects_a_changed_ke
         assert!(control.command(TerminalCommand::Text("\x04".into())));
         assert!(matches!(
             event(&mut events).await,
-            SessionEvent::State(ConnectionState::Disconnected)
+            SessionEvent::State(ConnectionState::Exited)
         ));
         let (_control, mut events) = start();
         assert!(matches!(
@@ -400,5 +401,438 @@ fn probe_authenticates_through_a_jump_and_verifies_both_server_keys() {
                 .unwrap();
         }
         assert_eq!(size_rx.recv().await, None);
+    });
+}
+
+#[test]
+fn split_pane_opens_independent_pty_and_survives_closing_first_pane() {
+    let runtime = SshRuntime::new(None).unwrap();
+    let (client, _file) = test_client(&runtime);
+    runtime.runtime.block_on(async {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sizes, mut size_rx) = mpsc::channel(8);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let handler = Fixture {
+                sizes,
+                relay_port: None,
+            };
+            let _ = server::run_stream(server_config(31), stream, handler)
+                .await
+                .unwrap()
+                .await;
+        });
+
+        let (control1, mut events1) = client.start(
+            ConnectionRequest {
+                host: Host {
+                    alias: "split-fixture".into(),
+                    address: "127.0.0.1".into(),
+                    user: Some("fixture".into()),
+                    port,
+                    auth: AuthMethod::Password,
+                    ..Host::default()
+                },
+                saved_id: None,
+                inline_secret: Some(Zeroizing::new(b"fixture-password".to_vec())),
+                probe: false,
+            },
+            TerminalSize::default(),
+        );
+        loop {
+            match event(&mut events1).await {
+                SessionEvent::HostKey(challenge) => challenge.decision.send(true).unwrap(),
+                SessionEvent::State(ConnectionState::Connected(_)) => break,
+                SessionEvent::State(ConnectionState::Failed(msg)) => panic!("{msg}"),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            timeout(Duration::from_secs(5), size_rx.recv())
+                .await
+                .unwrap(),
+            Some((80, 24))
+        );
+
+        let split_size = TerminalSize::measured(480.0, 270.0, 8.0, 18.0);
+        let (control2, mut events2) = control1.split(split_size).expect("split active session");
+        loop {
+            match event(&mut events2).await {
+                SessionEvent::State(ConnectionState::Connected(_)) => break,
+                SessionEvent::State(ConnectionState::Failed(msg)) => panic!("{msg}"),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            timeout(Duration::from_secs(5), size_rx.recv())
+                .await
+                .unwrap(),
+            Some((60, 15))
+        );
+
+        control2.resize(TerminalSize::measured(560.0, 360.0, 8.0, 18.0));
+        assert_eq!(
+            timeout(Duration::from_secs(5), size_rx.recv())
+                .await
+                .unwrap(),
+            Some((70, 20))
+        );
+
+        assert!(control2.command(TerminalCommand::Text("pane-two".into())));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                events2.frames.changed().await.unwrap();
+                let sample = events2.frames.borrow_and_update();
+                if let Some(frame) = sample.as_ref() {
+                    let text: String = frame.cells.iter().map(|cell| cell.ch).collect();
+                    if text.contains("pane-two") {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        // Pane 1 must not receive bytes typed into pane 2.
+        if let Some(frame1) = events1.frames.borrow().as_ref() {
+            let text1: String = frame1.cells.iter().map(|cell| cell.ch).collect();
+            assert!(!text1.contains("pane-two"));
+        }
+
+        // Closing pane 1 must keep the shared SSH connection and pane 2 alive.
+        drop(control1);
+        assert!(control2.command(TerminalCommand::Text("still-alive".into())));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                events2.frames.changed().await.unwrap();
+                let sample = events2.frames.borrow_and_update();
+                if let Some(frame) = sample.as_ref() {
+                    let text: String = frame.cells.iter().map(|cell| cell.ch).collect();
+                    if text.contains("still-alive") {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        assert!(control2.command(TerminalCommand::Text("\x04".into())));
+        assert!(matches!(
+            event(&mut events2).await,
+            SessionEvent::State(ConnectionState::Exited)
+        ));
+        drop(control2);
+        let _ = timeout(Duration::from_secs(5), server).await;
+    });
+}
+
+#[test]
+fn local_and_socks5_tunnels_forward_traffic_and_tear_down_cleanly() {
+    use crate::{
+        domain::forward::{Destination, ForwardKind, ForwardRule},
+        ssh::tunnels::TunnelState,
+    };
+    use std::net::{IpAddr, Ipv4Addr};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let runtime = SshRuntime::new(None).unwrap();
+    let (client, _file) = test_client(&runtime);
+    runtime.runtime.block_on(async {
+        let echo_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let echo_port = echo_listener.local_addr().unwrap().port();
+        let echo_server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = echo_listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 64];
+                    if let Ok(n) = socket.read(&mut buf).await
+                        && n > 0
+                    {
+                        let _ = socket.write_all(&buf[..n]).await;
+                    }
+                });
+            }
+        });
+
+        let ssh_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let ssh_port = ssh_listener.local_addr().unwrap().port();
+        let (sizes, _size_rx) = mpsc::channel(4);
+        let ssh_server = tokio::spawn(async move {
+            let (stream, _) = ssh_listener.accept().await.unwrap();
+            let handler = Fixture {
+                sizes,
+                relay_port: Some(echo_port),
+            };
+            let _ = server::run_stream(server_config(41), stream, handler)
+                .await
+                .unwrap()
+                .await;
+        });
+
+        let (control, mut events) = client.start(
+            ConnectionRequest {
+                host: Host {
+                    alias: "tunnel-fixture".into(),
+                    address: "127.0.0.1".into(),
+                    user: Some("fixture".into()),
+                    port: ssh_port,
+                    auth: AuthMethod::Password,
+                    ..Host::default()
+                },
+                saved_id: None,
+                inline_secret: Some(Zeroizing::new(b"fixture-password".to_vec())),
+                probe: false,
+            },
+            TerminalSize::default(),
+        );
+        loop {
+            match event(&mut events).await {
+                SessionEvent::HostKey(challenge) => challenge.decision.send(true).unwrap(),
+                SessionEvent::State(ConnectionState::Connected(_)) => break,
+                SessionEvent::State(ConnectionState::Failed(msg)) => panic!("{msg}"),
+                _ => {}
+            }
+        }
+
+        // Local (-L) forward lifecycle.
+        let local_rule = ForwardRule {
+            name: "echo-local".into(),
+            host: None,
+            kind: ForwardKind::Local,
+            bind_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            bind_port: 0,
+            destination: Some(Destination {
+                host: "127.0.0.1".into(),
+                port: echo_port,
+            }),
+        };
+        let (local_ctrl, mut local_rx) = control.access().start_tunnel(local_rule).unwrap();
+        let local_addr = timeout(Duration::from_secs(5), async {
+            loop {
+                if let TunnelState::Active(addr) = *local_rx.borrow_and_update() {
+                    return addr;
+                }
+                local_rx.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(local_addr.ip().is_loopback());
+
+        let mut stream = TcpStream::connect(local_addr).await.unwrap();
+        stream.write_all(b"hello-local").await.unwrap();
+        let mut reply = [0u8; 11];
+        stream.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"hello-local");
+        drop(stream);
+
+        local_ctrl.stop();
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(*local_rx.borrow_and_update(), TunnelState::Stopped) {
+                    return;
+                }
+                local_rx.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+
+        // Dynamic SOCKS5 (-D) forward lifecycle + teardown on SSH disconnect.
+        let socks_rule = ForwardRule {
+            name: "socks-local".into(),
+            host: None,
+            kind: ForwardKind::Dynamic,
+            bind_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            bind_port: 0,
+            destination: None,
+        };
+        let (_socks_ctrl, mut socks_rx) = control.access().start_tunnel(socks_rule).unwrap();
+        let socks_addr = timeout(Duration::from_secs(5), async {
+            loop {
+                if let TunnelState::Active(addr) = *socks_rx.borrow_and_update() {
+                    return addr;
+                }
+                socks_rx.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let mut socks = TcpStream::connect(socks_addr).await.unwrap();
+        socks.write_all(&[5, 1, 0]).await.unwrap();
+        let mut greeting = [0u8; 2];
+        socks.read_exact(&mut greeting).await.unwrap();
+        assert_eq!(greeting, [5, 0]);
+        let mut connect_req = vec![5, 1, 0, 1, 127, 0, 0, 1];
+        connect_req.extend_from_slice(&echo_port.to_be_bytes());
+        socks.write_all(&connect_req).await.unwrap();
+        let mut connect_resp = [0u8; 10];
+        socks.read_exact(&mut connect_resp).await.unwrap();
+        assert_eq!(connect_resp[..2], [5, 0]);
+        socks.write_all(b"hello-socks").await.unwrap();
+        let mut socks_reply = [0u8; 11];
+        socks.read_exact(&mut socks_reply).await.unwrap();
+        assert_eq!(&socks_reply, b"hello-socks");
+        drop(socks);
+
+        // Dropping the SSH session must cleanly tear down the active tunnel.
+        drop(control);
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(*socks_rx.borrow_and_update(), TunnelState::Stopped) {
+                    return;
+                }
+                socks_rx.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+
+        echo_server.abort();
+        let _ = timeout(Duration::from_secs(5), ssh_server).await;
+    });
+}
+
+#[test]
+fn clean_exit_distinguishes_pane_and_tab_close_from_unexpected_transport_drop() {
+    use crate::domain::panes::{PaneTree, SplitAxis};
+
+    let runtime = SshRuntime::new(None).unwrap();
+    let (client, _file) = test_client(&runtime);
+    runtime.runtime.block_on(async {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sizes, _size_rx) = mpsc::channel(8);
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let handler = Fixture {
+                    sizes: sizes.clone(),
+                    relay_port: None,
+                };
+                let _ = server::run_stream(server_config(51), stream, handler)
+                    .await
+                    .unwrap()
+                    .await;
+            }
+        });
+
+        let start = || {
+            client.start(
+                ConnectionRequest {
+                    host: Host {
+                        alias: "exit-fixture".into(),
+                        address: "127.0.0.1".into(),
+                        user: Some("fixture".into()),
+                        port,
+                        auth: AuthMethod::Password,
+                        ..Host::default()
+                    },
+                    saved_id: None,
+                    inline_secret: Some(Zeroizing::new(b"fixture-password".to_vec())),
+                    probe: false,
+                },
+                TerminalSize::default(),
+            )
+        };
+
+        // 1. Multi-pane tab: clean exit on pane 2 closes only pane 2; clean exit on last pane closes the tab.
+        let (control1, mut events1) = start();
+        loop {
+            match event(&mut events1).await {
+                SessionEvent::HostKey(challenge) => challenge.decision.send(true).unwrap(),
+                SessionEvent::State(ConnectionState::Connected(_)) => break,
+                SessionEvent::State(ConnectionState::Failed(msg)) => panic!("{msg}"),
+                _ => {}
+            }
+        }
+        let (control2, mut events2) = control1.split(TerminalSize::default()).unwrap();
+        loop {
+            match event(&mut events2).await {
+                SessionEvent::State(ConnectionState::Connected(_)) => break,
+                SessionEvent::State(ConnectionState::Failed(msg)) => panic!("{msg}"),
+                _ => {}
+            }
+        }
+        let mut tree = PaneTree::Leaf(1);
+        assert!(tree.split(1, 2, SplitAxis::Horizontal));
+
+        assert!(control2.command(TerminalCommand::Text("\x04".into())));
+        assert!(matches!(
+            event(&mut events2).await,
+            SessionEvent::State(ConnectionState::Exited)
+        ));
+        drop(control2);
+        // Removing pane 2 leaves pane 1 alive in the tab.
+        assert_eq!(tree.remove(2), Some(1));
+        assert!(control1.command(TerminalCommand::Text("pane1-ok".into())));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                events1.frames.changed().await.unwrap();
+                let sample = events1.frames.borrow_and_update();
+                if let Some(frame) = sample.as_ref() {
+                    let text: String = frame.cells.iter().map(|cell| cell.ch).collect();
+                    if text.contains("pane1-ok") {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        // Clean exit on the last pane signals Exited and removes the final leaf (closing the tab).
+        assert!(control1.command(TerminalCommand::Text("\x04".into())));
+        assert!(matches!(
+            event(&mut events1).await,
+            SessionEvent::State(ConnectionState::Exited)
+        ));
+        assert_eq!(tree.remove(1), None);
+        drop(control1);
+
+        // 2. Unexpected transport drop (TCP connection severed mid-session) must emit Failed, NOT Exited.
+        let proxy_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+        let proxy = tokio::spawn(async move {
+            let (mut client_side, _) = proxy_listener.accept().await.unwrap();
+            let mut server_side = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let _ = tokio::io::copy_bidirectional(&mut client_side, &mut server_side).await;
+        });
+        let (_control_drop, mut events_drop) = client.start(
+            ConnectionRequest {
+                host: Host {
+                    alias: "drop-fixture".into(),
+                    address: "127.0.0.1".into(),
+                    user: Some("fixture".into()),
+                    port: proxy_port,
+                    auth: AuthMethod::Password,
+                    ..Host::default()
+                },
+                saved_id: None,
+                inline_secret: Some(Zeroizing::new(b"fixture-password".to_vec())),
+                probe: false,
+            },
+            TerminalSize::default(),
+        );
+        loop {
+            match event(&mut events_drop).await {
+                SessionEvent::HostKey(challenge) => challenge.decision.send(true).unwrap(),
+                SessionEvent::State(ConnectionState::Connected(_)) => break,
+                SessionEvent::State(ConnectionState::Failed(msg)) => panic!("{msg}"),
+                _ => {}
+            }
+        }
+        proxy.abort();
+        let final_state = event(&mut events_drop).await;
+        assert!(
+            matches!(final_state, SessionEvent::State(ConnectionState::Failed(_))),
+            "expected Failed on unexpected transport drop"
+        );
+        let _ = timeout(Duration::from_secs(5), server).await;
     });
 }

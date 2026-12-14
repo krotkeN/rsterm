@@ -1,4 +1,9 @@
-use std::{io, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    io,
+    path::PathBuf,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use tokio::{
     runtime::{Handle, Runtime},
@@ -11,7 +16,7 @@ use crate::{
 };
 
 use super::{
-    client::{self, VaultAccess},
+    client::{self, Connection, SshError, VaultAccess},
     session,
     sftp::SftpAccess,
     terminal::{TerminalCommand, TerminalFrame, TerminalSize},
@@ -90,6 +95,7 @@ pub enum ConnectionState {
     WaitingForHostKey,
     Authenticating,
     Connected(ConnectionInfo),
+    Exited,
     Disconnected,
     Failed(String),
 }
@@ -108,6 +114,7 @@ impl ConnectionState {
             Self::WaitingForHostKey => "Waiting for host key verification",
             Self::Authenticating => "Authenticating…",
             Self::Connected(_) => "Connected",
+            Self::Exited => "Session ended",
             Self::Disconnected => "Disconnected",
             Self::Failed(_) => "Connection failed",
         }
@@ -147,6 +154,7 @@ pub enum SessionEvent {
     Credential(CredentialChallenge),
     Clipboard(String),
     Latency(Duration),
+    InputWarning(&'static str),
 }
 
 pub struct SessionEvents {
@@ -158,12 +166,25 @@ pub struct SessionControl {
     commands: mpsc::Sender<TerminalCommand>,
     resize: watch::Sender<TerminalSize>,
     cancel: Option<oneshot::Sender<()>>,
-    sftp: SftpAccess,
+    access: SessionAccess,
 }
 
 impl SessionControl {
     pub fn sftp(&self) -> SftpAccess {
-        self.sftp.clone()
+        SftpAccess::new(self.access.runtime.clone(), self.access.live.clone())
+    }
+
+    pub fn access(&self) -> SessionAccess {
+        self.access.clone()
+    }
+
+    pub fn split(&self, size: TerminalSize) -> Option<(SessionControl, SessionEvents)> {
+        let connection = self.access.connection()?;
+        let (control, events, pane) = open_pane(self.access.clone(), size);
+        self.access.runtime.spawn(async move {
+            pane.run(&connection).await;
+        });
+        Some((control, events))
     }
 
     pub fn command(&self, command: TerminalCommand) -> bool {
@@ -188,71 +209,128 @@ impl Drop for SessionControl {
     }
 }
 
+#[derive(Clone)]
+pub struct SessionAccess {
+    pub(super) runtime: Handle,
+    live: watch::Receiver<Option<Weak<Connection>>>,
+}
+
+impl SessionAccess {
+    pub(super) fn connection(&self) -> Option<Arc<Connection>> {
+        self.live.borrow().as_ref().and_then(Weak::upgrade)
+    }
+}
+
+struct PendingPane {
+    events: mpsc::Sender<SessionEvent>,
+    frames: watch::Sender<Option<Arc<TerminalFrame>>>,
+    commands: mpsc::Receiver<TerminalCommand>,
+    sizes: watch::Receiver<TerminalSize>,
+    canceled: oneshot::Receiver<()>,
+}
+
+impl PendingPane {
+    async fn run(self, connection: &Connection) {
+        let Self {
+            events,
+            frames,
+            commands,
+            sizes,
+            mut canceled,
+        } = self;
+        let result =
+            session::run(connection, &events, frames, commands, sizes, &mut canceled).await;
+        finish(&events, result).await;
+    }
+}
+
+async fn finish(
+    events: &mpsc::Sender<SessionEvent>,
+    result: Result<session::ExitReason, SshError>,
+) {
+    let state = match result {
+        Ok(session::ExitReason::Clean) => ConnectionState::Exited,
+        Ok(session::ExitReason::Canceled) => ConnectionState::Disconnected,
+        Err(error) => ConnectionState::Failed(error.to_string()),
+    };
+    let _ = events.send(SessionEvent::State(state)).await;
+}
+
+fn open_pane(
+    access: SessionAccess,
+    size: TerminalSize,
+) -> (SessionControl, SessionEvents, PendingPane) {
+    let (events, messages) = mpsc::channel(24);
+    let (frames, frame_receiver) = watch::channel(None);
+    let (commands, command_receiver) = mpsc::channel(128);
+    let (resize, sizes) = watch::channel(size);
+    let (cancel, canceled) = oneshot::channel();
+    (
+        SessionControl {
+            commands,
+            resize,
+            cancel: Some(cancel),
+            access,
+        },
+        SessionEvents {
+            messages,
+            frames: frame_receiver,
+        },
+        PendingPane {
+            events,
+            frames,
+            commands: command_receiver,
+            sizes,
+            canceled,
+        },
+    )
+}
+
 impl SshClient {
     pub fn start(
         &self,
         request: ConnectionRequest,
         initial_size: TerminalSize,
     ) -> (SessionControl, SessionEvents) {
-        let (events, messages) = mpsc::channel(24);
-        let (frames, frame_receiver) = watch::channel(None);
-        let (commands, command_receiver) = mpsc::channel(128);
-        let (resize, sizes) = watch::channel(initial_size);
-        let (cancel, mut canceled) = oneshot::channel();
-        let (sftp_connection, connection_receiver) = watch::channel(None);
+        let (live, receiver) = watch::channel(None);
+        let access = SessionAccess {
+            runtime: self.handle.clone(),
+            live: receiver,
+        };
+        let (control, events, mut pane) = open_pane(access, initial_size);
         let vault = self.vault.clone();
         let keepalive = self.keepalive;
         self.handle.spawn(async move {
             let probe = request.probe;
-            let _ = events.send(SessionEvent::State(ConnectionState::Connecting)).await;
+            let _ = pane.events.send(SessionEvent::State(ConnectionState::Connecting)).await;
             let opened = tokio::select! {
-                result = client::connect(request, vault, keepalive, events.clone()) => Some(result),
-                _ = &mut canceled => None,
+                result = client::connect(request, vault, keepalive, pane.events.clone()) => Some(result),
+                _ = &mut pane.canceled => None,
             };
-            let state = match opened {
-                Some(Ok(connection)) => {
-                    if !probe {
-                        sftp_connection.send_replace(Some(Arc::downgrade(&connection.handle)));
-                    }
-                    let run = async {
-                        if probe {
-                            tokio::select! {
-                                result = connection.info(initial_size) => {
-                                    let info = result?;
-                                    client::emit(&events, SessionEvent::State(ConnectionState::Connected(info))).await
-                                }
-                                _ = &mut canceled => Ok(()),
-                            }
-                        } else {
-                            session::run(&connection, &events, frames, command_receiver, sizes, &mut canceled).await
-                        }
+            match opened {
+                Some(Ok(connection)) if probe => {
+                    let result = tokio::select! {
+                        result = connection.info(initial_size) => result.map(Some),
+                        _ = &mut pane.canceled => Ok(None),
                     };
-                    let result = run.await;
-                    sftp_connection.send_replace(None);
-                    connection.close().await;
                     match result {
-                        Ok(()) if probe => return,
-                        Ok(()) => ConnectionState::Disconnected,
-                        Err(error) => ConnectionState::Failed(error.to_string()),
+                        Ok(Some(info)) => {
+                            let _ = pane.events.send(SessionEvent::State(ConnectionState::Connected(info))).await;
+                        }
+                        Ok(None) => {}
+                        Err(error) => finish(&pane.events, Err(error)).await,
                     }
                 }
-                Some(Err(error)) => ConnectionState::Failed(error.to_string()),
-                None => ConnectionState::Disconnected,
-            };
-            let _ = events.send(SessionEvent::State(state)).await;
+                Some(Ok(connection)) => {
+                    let connection = Arc::new(connection);
+                    live.send_replace(Some(Arc::downgrade(&connection)));
+                    pane.run(&connection).await;
+                }
+                Some(Err(error)) => finish(&pane.events, Err(error)).await,
+                None => finish(&pane.events, Ok(session::ExitReason::Canceled)).await,
+            }
         });
-        (
-            SessionControl {
-                commands,
-                resize,
-                cancel: Some(cancel),
-                sftp: SftpAccess::new(self.handle.clone(), connection_receiver),
-            },
-            SessionEvents {
-                messages,
-                frames: frame_receiver,
-            },
-        )
+        (control, events)
     }
 }
 

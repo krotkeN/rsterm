@@ -47,7 +47,7 @@ fn icon_slot(name: IconName, color: Hsla) -> Div {
         .child(icon(name, color))
 }
 
-fn icon_button(id: &'static str, name: IconName, color: Hsla, cx: &App) -> Stateful<Div> {
+fn icon_button(id: impl Into<ElementId>, name: IconName, color: Hsla, cx: &App) -> Stateful<Div> {
     let hover = cx.theme().popover;
     icon_slot(name, color)
         .id(id)

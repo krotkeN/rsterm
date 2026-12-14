@@ -57,4 +57,34 @@ impl VaultWorker {
                 .map_err(|_| "The vault worker stopped unexpectedly.".to_owned())?
         }
     }
+
+    pub fn run_blocking<T, F>(&self, operation: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Vault) -> Result<T, String> + Send + 'static,
+    {
+        let (reply, result) = oneshot::channel();
+        let job: Job = Box::new(move |vault, path| {
+            let response = (|| {
+                if vault.is_none() {
+                    let opened = match path {
+                        Some(path) => Vault::open_native_at(path),
+                        None => Vault::open_native(),
+                    };
+                    *vault = Some(opened.map_err(|error| error.to_string())?);
+                }
+                operation(vault.as_mut().expect("vault opened above"))
+            })();
+            let _ = reply.send(response);
+        });
+        let Some(sender) = self.0.as_ref() else {
+            return Err("The vault worker is unavailable.".to_owned());
+        };
+        sender
+            .try_send(job)
+            .map_err(|_| "The vault worker is busy.".to_owned())?;
+        result
+            .blocking_recv()
+            .map_err(|_| "The vault worker stopped unexpectedly.".to_owned())?
+    }
 }

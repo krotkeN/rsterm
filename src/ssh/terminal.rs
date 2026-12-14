@@ -69,6 +69,18 @@ pub struct KeyStroke {
     pub shift: bool,
 }
 
+impl KeyStroke {
+    pub fn tab(shift: bool) -> Self {
+        Self {
+            key: "tab".into(),
+            text: None,
+            ctrl: false,
+            alt: false,
+            shift,
+        }
+    }
+}
+
 pub fn encode_key(key: &KeyStroke, mode: TermMode) -> Vec<u8> {
     let name = key.key.as_str();
     let modifier = 1 + u8::from(key.shift) + 2 * u8::from(key.alt) + 4 * u8::from(key.ctrl);
@@ -185,6 +197,22 @@ pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     }
 }
 
+pub fn encode_snippet(
+    command: &str,
+    execute: bool,
+    mode: TermMode,
+) -> Result<Vec<u8>, &'static str> {
+    let command = crate::domain::snippet::command_text(command);
+    if !execute && command.contains('\n') && !mode.contains(TermMode::BRACKETED_PASTE) {
+        return Err("The shell must enable bracketed paste to insert a multi-line snippet safely.");
+    }
+    let mut bytes = encode_paste(&command, mode);
+    if execute {
+        bytes.push(b'\r');
+    }
+    Ok(bytes)
+}
+
 #[derive(Clone, Copy)]
 pub struct CellPosition {
     pub row: usize,
@@ -196,6 +224,7 @@ pub enum TerminalCommand {
     Key(KeyStroke),
     Text(String),
     Paste(String),
+    Snippet { command: String, execute: bool },
     Copy,
     Scroll(i32),
     SelectStart(CellPosition),
@@ -345,19 +374,22 @@ impl Terminal {
         self.term.scroll_display(Scroll::Delta(delta));
     }
 
-    pub fn input(&mut self, command: TerminalCommand) -> Vec<u8> {
+    pub fn input(&mut self, command: TerminalCommand) -> Result<Vec<u8>, &'static str> {
         let mode = *self.term.mode();
         let bytes = match command {
             TerminalCommand::Key(key) => encode_key(&key, mode),
             TerminalCommand::Text(text) => text.into_bytes(),
             TerminalCommand::Paste(text) => encode_paste(&text, mode),
+            TerminalCommand::Snippet { command, execute } => {
+                encode_snippet(&command, execute, mode)?
+            }
             _ => Vec::new(),
         };
         if !bytes.is_empty() {
             self.term.selection = None;
             self.term.scroll_display(Scroll::Bottom);
         }
-        bytes
+        Ok(bytes)
     }
 
     pub fn replies(&self) -> Vec<String> {
@@ -407,6 +439,102 @@ mod tests {
         key.text = Some("é".into());
         assert_eq!(encode_key(&key, TermMode::empty()), "é".as_bytes());
         assert_eq!(encode_key(&stroke("backspace"), TermMode::empty()), [127]);
+    }
+
+    #[test]
+    fn encodes_terminal_navigation_and_interrupt() {
+        let mode = TermMode::empty();
+        assert_eq!(encode_key(&KeyStroke::tab(false), mode), b"\t");
+        assert_eq!(encode_key(&KeyStroke::tab(true), mode), b"\x1b[Z");
+        assert_eq!(encode_key(&stroke("escape"), mode), b"\x1b");
+        assert_eq!(encode_key(&stroke("enter"), mode), b"\r");
+        assert_eq!(encode_key(&stroke("space"), mode), b" ");
+        let mut interrupt = stroke("c");
+        interrupt.ctrl = true;
+        assert_eq!(encode_key(&interrupt, mode), [3]);
+    }
+
+    #[test]
+    fn terminal_input_captures_tab_esc_navigation_and_snippet_injection() {
+        let mut term = Terminal::new(TerminalSize::default());
+        assert_eq!(
+            term.input(TerminalCommand::Key(KeyStroke::tab(false)))
+                .unwrap(),
+            b"\t"
+        );
+        assert_eq!(
+            term.input(TerminalCommand::Key(KeyStroke::tab(true)))
+                .unwrap(),
+            b"\x1b[Z"
+        );
+        assert_eq!(
+            term.input(TerminalCommand::Key(stroke("escape"))).unwrap(),
+            b"\x1b"
+        );
+        assert_eq!(
+            term.input(TerminalCommand::Key(stroke("space"))).unwrap(),
+            b" "
+        );
+        assert_eq!(
+            term.input(TerminalCommand::Key(stroke("enter"))).unwrap(),
+            b"\r"
+        );
+        assert_eq!(
+            term.input(TerminalCommand::Key(stroke("backspace")))
+                .unwrap(),
+            [127]
+        );
+        assert_eq!(
+            term.input(TerminalCommand::Key(stroke("down"))).unwrap(),
+            b"\x1b[B"
+        );
+        let mut sigint = stroke("c");
+        sigint.ctrl = true;
+        assert_eq!(term.input(TerminalCommand::Key(sigint)).unwrap(), [3]);
+
+        // Multi-line paste-only snippet requires bracketed paste mode.
+        assert!(
+            term.input(TerminalCommand::Snippet {
+                command: "echo a\necho b".into(),
+                execute: false,
+            })
+            .is_err()
+        );
+        // Enable bracketed paste via DEC private mode 2004.
+        term.feed(b"\x1b[?2004h");
+        assert_eq!(
+            term.input(TerminalCommand::Snippet {
+                command: "echo a\necho b\n".into(),
+                execute: false,
+            })
+            .unwrap(),
+            b"\x1b[200~echo a\necho b\x1b[201~"
+        );
+        assert_eq!(
+            term.input(TerminalCommand::Snippet {
+                command: "echo a\necho b\n".into(),
+                execute: true,
+            })
+            .unwrap(),
+            b"\x1b[200~echo a\necho b\x1b[201~\r"
+        );
+    }
+
+    #[test]
+    fn snippets_trim_trailing_returns_and_execute_outside_the_paste_envelope() {
+        assert_eq!(
+            encode_snippet("echo hello\r\n\n", false, TermMode::empty()).unwrap(),
+            b"echo hello"
+        );
+        assert!(encode_snippet("one\ntwo", false, TermMode::empty()).is_err());
+        assert_eq!(
+            encode_snippet("one\r\ntwo\n", true, TermMode::BRACKETED_PASTE).unwrap(),
+            b"\x1b[200~one\ntwo\x1b[201~\r",
+        );
+        assert_eq!(
+            encode_snippet("one\ntwo\n", true, TermMode::empty()).unwrap(),
+            b"one\rtwo\r"
+        );
     }
 
     #[test]

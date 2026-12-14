@@ -20,11 +20,12 @@ use crate::ui::{
     sftp_pane::SftpPane, states::HostKeyVerifyDialog,
 };
 
-use super::{Overlay, SessionTab, TabTarget, WorkspaceMain};
+use super::{Overlay, SessionPane, SessionTab, TabTarget, WorkspaceMain};
+use rsterm::domain::panes::PaneTree;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Owner {
-    Tab(usize),
+pub(super) enum Owner {
+    Pane(usize, usize),
     Probe(usize),
 }
 
@@ -105,7 +106,7 @@ impl WorkspaceMain {
         }
         let existing = self.tabs.iter().position(|tab| tab.target == target);
         if let Some(index) = existing
-            && self.tabs[index].state.is_open()
+            && self.tabs[index].is_open()
         {
             let id = self.tabs[index].id;
             self.select_tab(id, window, cx);
@@ -132,16 +133,17 @@ impl WorkspaceMain {
                 inline_secret: None,
                 probe: false,
             },
-            self.terminal_size,
+            TerminalSize::default(),
         );
         let sftp = cx.new(|_| SftpPane::new(control.sftp()));
         let tab = SessionTab {
             id,
             target,
-            state: ConnectionState::Connecting,
-            control: Some(control),
-            frame: None,
+            tree: PaneTree::Leaf(id),
+            panes: vec![SessionPane::new(id, control, TerminalSize::default(), cx)],
+            active_pane: id,
             sftp,
+            tunnels: Vec::new(),
         };
         if let Some(index) = existing {
             self.tabs[index] = tab;
@@ -152,7 +154,7 @@ impl WorkspaceMain {
         if let Some(id) = saved_id {
             self.remember_host(id, cx);
         }
-        self.listen(Owner::Tab(id), events, window, cx);
+        self.listen(Owner::Pane(id, id), events, window, cx);
     }
 
     pub(in crate::ui) fn start_probe(
@@ -164,7 +166,7 @@ impl WorkspaceMain {
     ) {
         let id = self.next_tab;
         self.next_tab += 1;
-        let (control, events) = self.ssh.start(request, self.terminal_size);
+        let (control, events) = self.ssh.start(request, TerminalSize::default());
         self.probe = Some(Probe {
             id,
             editor,
@@ -173,7 +175,7 @@ impl WorkspaceMain {
         self.listen(Owner::Probe(id), events, window, cx);
     }
 
-    fn listen(
+    pub(super) fn listen(
         &self,
         owner: Owner,
         events: SessionEvents,
@@ -204,14 +206,16 @@ impl WorkspaceMain {
         })
         .detach();
 
-        if let Owner::Tab(id) = owner {
+        if let Owner::Pane(tab_id, pane_id) = owner {
             cx.spawn(async move |this, cx| {
                 while frames.changed().await.is_ok() {
                     let frame = frames.borrow_and_update().clone();
                     let result = this.update(cx, |workspace, cx| {
-                        if let Some(tab) = workspace.tabs.iter_mut().find(|tab| tab.id == id) {
-                            tab.frame = frame;
-                            if workspace.active_tab == Some(id) {
+                        if let Some(tab) = workspace.tabs.iter_mut().find(|tab| tab.id == tab_id)
+                            && let Some(pane) = tab.panes.iter_mut().find(|pane| pane.id == pane_id)
+                        {
+                            pane.frame = frame;
+                            if workspace.active_tab == Some(tab_id) {
                                 cx.notify();
                             }
                         }
@@ -261,19 +265,36 @@ impl WorkspaceMain {
                     cx,
                 );
             }
+            SessionEvent::State(ConnectionState::Exited) => match owner {
+                Owner::Pane(tab_id, pane_id) => {
+                    self.close_pane_in_tab(tab_id, pane_id, window, cx);
+                }
+                Owner::Probe(_) => {
+                    if let Some(probe) = &self.probe {
+                        let _ = probe.editor.update(cx, |editor, cx| {
+                            editor.probe_state(&ConnectionState::Exited, cx)
+                        });
+                    }
+                }
+            },
             SessionEvent::State(state) => {
                 match owner {
-                    Owner::Tab(id) => {
-                        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
-                            let connected = matches!(state, ConnectionState::Connected(_));
-                            tab.sftp
-                                .update(cx, |pane, cx| pane.set_online(connected, cx));
+                    Owner::Pane(tab_id, pane_id) => {
+                        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id)
+                            && let Some(pane) = tab.panes.iter_mut().find(|pane| pane.id == pane_id)
+                        {
                             if !state.is_open() {
-                                tab.control = None;
+                                pane.control = None;
                             }
-                            tab.state = state;
+                            pane.state = state;
+                            let connected = tab.is_connected();
+                            if !tab.is_open() {
+                                tab.tunnels.clear();
+                            }
+                            tab.sftp
+                                .update(cx, |browser, cx| browser.set_online(connected, cx));
                         }
-                        if self.active_tab == Some(id) {
+                        if self.active_tab == Some(tab_id) {
                             self.open_sftp_if_visible(cx);
                         }
                     }
@@ -289,17 +310,25 @@ impl WorkspaceMain {
                 cx.notify();
             }
             SessionEvent::Clipboard(text) => {
-                if matches!(owner, Owner::Tab(id) if self.active_tab == Some(id)) {
+                if matches!(owner, Owner::Pane(tab, pane) if self.active_ssh_tab().is_some_and(|active| active.id == tab && active.active_pane == pane))
+                {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             }
+            SessionEvent::InputWarning(message) => {
+                if matches!(owner, Owner::Pane(tab, _) if self.active_tab == Some(tab)) {
+                    self.terminal_feedback = Some(message);
+                    cx.notify();
+                }
+            }
             SessionEvent::Latency(latency) => {
-                if let Owner::Tab(id) = owner
-                    && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id)
-                    && let ConnectionState::Connected(info) = &mut tab.state
+                if let Owner::Pane(tab_id, pane_id) = owner
+                    && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id)
+                    && let Some(pane) = tab.panes.iter_mut().find(|pane| pane.id == pane_id)
+                    && let ConnectionState::Connected(info) = &mut pane.state
                 {
                     info.latency = latency;
-                    if Some(id) == self.active_tab {
+                    if Some(tab_id) == self.active_tab {
                         cx.notify();
                     }
                 }
@@ -309,10 +338,13 @@ impl WorkspaceMain {
 
     fn owns(&self, owner: Owner) -> bool {
         match owner {
-            Owner::Tab(id) => self
-                .tabs
-                .iter()
-                .any(|tab| tab.id == id && tab.control.is_some()),
+            Owner::Pane(tab, pane) => self.tabs.iter().any(|entry| {
+                entry.id == tab
+                    && entry
+                        .panes
+                        .iter()
+                        .any(|view| view.id == pane && view.control.is_some())
+            }),
             Owner::Probe(id) => self.probe.as_ref().is_some_and(|probe| probe.id == id),
         }
     }
@@ -374,8 +406,9 @@ impl WorkspaceMain {
             Some(Prompt::Credential { input, .. }) => input.read(cx).focus_handle(cx),
             None => match &self.overlay {
                 Overlay::HostEditor(editor) => editor.read(cx).focus_handle_for_alias(cx),
+                Overlay::Management(editor) => editor.read(cx).initial_focus(cx),
                 Overlay::QuickConnect => self.command_input.read(cx).focus_handle(cx),
-                _ => self.terminal_focus.clone(),
+                _ => self.active_focus(),
             },
         };
         focus.focus(window, cx);
@@ -455,15 +488,18 @@ impl WorkspaceMain {
         )
     }
 
-    pub(in crate::ui) fn terminal_input(
+    pub(in crate::ui) fn terminal_input_for(
         &mut self,
+        pane_id: Option<usize>,
         command: TerminalCommand,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(control) = self
             .active_ssh_tab()
-            .filter(|tab| matches!(tab.state, ConnectionState::Connected(_)))
-            .and_then(|tab| tab.control.as_ref())
+            .map(SessionTab::pane)
+            .filter(|pane| pane_id.is_none_or(|id| pane.id == id))
+            .filter(|pane| matches!(pane.state, ConnectionState::Connected(_)))
+            .and_then(|pane| pane.control.as_ref())
         else {
             return false;
         };
@@ -487,15 +523,17 @@ impl WorkspaceMain {
         size: TerminalSize,
         cx: &mut Context<Self>,
     ) {
-        if self.active_tab != Some(id) {
-            return;
-        }
-        self.terminal_size = size;
-        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
-            if let Some(control) = &tab.control {
+        if let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| Some(tab.id) == self.active_tab)
+            && let Some(pane) = tab.panes.iter_mut().find(|pane| pane.id == id)
+        {
+            pane.size = size;
+            if let Some(control) = &pane.control {
                 control.resize(size);
             }
-            if let ConnectionState::Connected(info) = &mut tab.state {
+            if let ConnectionState::Connected(info) = &mut pane.state {
                 info.size = size;
                 cx.notify();
             }
@@ -508,9 +546,16 @@ impl WorkspaceMain {
             .iter_mut()
             .find(|tab| Some(tab.id) == self.active_tab)
         {
-            tab.control = None;
-            tab.state = ConnectionState::Disconnected;
-            tab.sftp.update(cx, |pane, cx| pane.set_online(false, cx));
+            if let Some(pane) = tab.panes.iter_mut().find(|pane| pane.id == tab.active_pane) {
+                pane.control = None;
+                pane.state = ConnectionState::Disconnected;
+            }
+            let connected = tab.is_connected();
+            if !tab.is_open() {
+                tab.tunnels.clear();
+            }
+            tab.sftp
+                .update(cx, |browser, cx| browser.set_online(connected, cx));
         }
         self.prune_prompts(window, cx);
         cx.notify();

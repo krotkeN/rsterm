@@ -142,7 +142,9 @@ impl StatesReference {
                                 ("Active", TabItemState::Active),
                                 ("Disconnected", TabItemState::Disconnected),
                             ]
-                            .map(|(label, state)| {
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, (label, state))| {
                                 column()
                                     .id((ElementId::from("TabItemVariant"), label))
                                     .flex_1()
@@ -152,13 +154,13 @@ impl StatesReference {
                                     )
                                     .child(
                                         TabItem::element(
-                                            0,
+                                            index,
                                             host.alias.clone(),
                                             state,
                                             state != TabItemState::Disconnected,
                                             cx,
                                         )
-                                        .child(TabItem::close_icon(cx)),
+                                        .child(TabItem::close_icon(index, cx)),
                                     )
                             }),
                         ),
