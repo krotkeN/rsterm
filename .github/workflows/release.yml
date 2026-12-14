@@ -36,6 +36,12 @@ jobs:
           - platform: linux-x64
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            linux_arch: x86_64
+            formats: deb,pacman,appimage
+          - platform: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            linux_arch: aarch64
             formats: deb,pacman,appimage
           - platform: macos-arm64
             os: macos-latest
@@ -45,7 +51,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Resolve release tag and target config
+      - name: Resolve release tag and target config (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $tag = "${{ github.event_name == 'push' && github.ref_name || inputs.tag }}"
@@ -69,6 +76,34 @@ jobs:
           $content = $content -replace '(?m)^binaries-dir\s*=\s*"[^"]+"', "binaries-dir = `"$targetBinDir`""
           Set-Content -Path Packager.toml -Value $content -NoNewline
           Select-String -Path Packager.toml -Pattern '^(version|binaries-dir)\s*='
+
+      - name: Resolve release tag and target config (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ github.event_name == 'push' && github.ref_name || inputs.tag }}"
+          if [[ -z "${tag// }" ]]; then
+            cargo_ver=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+            tag="v${cargo_ver}-dryrun.${{ github.run_number }}"
+          fi
+          clean_ver="${tag#v}"
+          echo "RELEASE_TAG=${tag}" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=${clean_ver}" >> "$GITHUB_ENV"
+          echo "Packaging release tag: ${tag} (version: ${clean_ver}, target: ${{ matrix.target }})"
+
+          python3 - "$clean_ver" "target/${{ matrix.target }}/release" <<'PY'
+          import pathlib, re, sys
+          clean_ver, target_bin_dir = sys.argv[1], sys.argv[2]
+          path = pathlib.Path("Packager.toml")
+          text = path.read_text(encoding="utf-8")
+          if re.fullmatch(r"\d+\.\d+\.\d+", clean_ver):
+              text = re.sub(r'(?m)^version\s*=\s*"[^"]+"', f'version = "{clean_ver}"', text, count=1)
+          # cargo-packager v0.11.8 ignores `--binaries-dir` on the CLI, so update Packager.toml directly.
+          text = re.sub(r'(?m)^binaries-dir\s*=\s*"[^"]+"', f'binaries-dir = "{target_bin_dir}"', text, count=1)
+          path.write_text(text, encoding="utf-8")
+          PY
+          grep -E '^(version|binaries-dir)[[:space:]]*=' Packager.toml
 
       - name: Configure Windows x64 build environment
         if: matrix.platform == 'windows-x64'
@@ -156,6 +191,16 @@ jobs:
             sudo apt-get install -y --no-install-recommends libfuse2
           echo "APPIMAGE_EXTRACT_AND_RUN=1" >> "$GITHUB_ENV"
 
+          # Pre-seed AppRun with 0755 permissions: cargo-packager v0.11.8 writes AppRun as 0764
+          # (missing group/other +x), which current appimagetool rejects during AppDir validation.
+          appimage_cache="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+          mkdir -p "$appimage_cache"
+          apprun_path="$appimage_cache/AppRun-${{ matrix.linux_arch }}"
+          curl -fsSL \
+            "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-${{ matrix.linux_arch }}" \
+            -o "$apprun_path"
+          chmod 0755 "$apprun_path"
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -216,9 +261,9 @@ jobs:
           test -n "$deb_file"
           test -n "$appimage_file"
 
-          cp "$deb_file" "$stage/rsterm-${RELEASE_TAG}-linux-x64.deb"
-          cp "$appimage_file" "$stage/rsterm-${RELEASE_TAG}-linux-x64.AppImage"
-          chmod +x "$stage/rsterm-${RELEASE_TAG}-linux-x64.AppImage"
+          cp "$deb_file" "$stage/rsterm-${RELEASE_TAG}-${{ matrix.platform }}.deb"
+          cp "$appimage_file" "$stage/rsterm-${RELEASE_TAG}-${{ matrix.platform }}.AppImage"
+          chmod +x "$stage/rsterm-${RELEASE_TAG}-${{ matrix.platform }}.AppImage"
 
           # Build directly installable Arch Linux / CachyOS package (.pkg.tar.zst) for `sudo pacman -U`.
           pkg_root="$(mktemp -d)"
@@ -239,7 +284,7 @@ jobs:
           builddate = ${build_date}
           packager = rsterm CI <noreply@github.com>
           size = ${pkg_size}
-          arch = x86_64
+          arch = ${{ matrix.linux_arch }}
           depend = fontconfig
           depend = freetype2
           depend = libxkbcommon
@@ -256,20 +301,20 @@ jobs:
               --format=mtree \
               --options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' \
               .PKGINFO usr
-            LANG=C bsdtar --zstd -cf "$GITHUB_WORKSPACE/$stage/rsterm-${RELEASE_TAG}-linux-x64.pkg.tar.zst" \
+            LANG=C bsdtar --zstd -cf "$GITHUB_WORKSPACE/$stage/rsterm-${RELEASE_TAG}-${{ matrix.platform }}.pkg.tar.zst" \
               .PKGINFO .MTREE usr
           )
           rm -rf "$pkg_root"
 
           # Build portable Linux tarball.
           portable_dir="$(mktemp -d)"
-          bundle_dir="$portable_dir/rsterm-${RELEASE_TAG}-linux-x64"
+          bundle_dir="$portable_dir/rsterm-${RELEASE_TAG}-${{ matrix.platform }}"
           mkdir -p "$bundle_dir"
           install -m755 "target/${{ matrix.target }}/release/rsterm" "$bundle_dir/rsterm"
           install -m644 "assets/linux/rsterm.desktop" "$bundle_dir/rsterm.desktop"
           install -m644 "assets/icon.png" "$bundle_dir/icon.png"
           install -m644 "assets/icon.svg" "$bundle_dir/icon.svg"
-          tar -czf "$stage/rsterm-${RELEASE_TAG}-linux-x64.tar.gz" -C "$portable_dir" "rsterm-${RELEASE_TAG}-linux-x64"
+          tar -czf "$stage/rsterm-${RELEASE_TAG}-${{ matrix.platform }}.tar.gz" -C "$portable_dir" "rsterm-${RELEASE_TAG}-${{ matrix.platform }}"
           rm -rf "$portable_dir"
 
           ls -lh "$stage"

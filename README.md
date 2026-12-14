@@ -16,20 +16,20 @@ Download the asset for your platform from the **GitHub Releases** page (every re
 
 - **Windows (x64 & Windows 11 ARM64):**
   - Run `rsterm-<tag>-windows-x64-setup.exe` or `rsterm-<tag>-windows-arm64-setup.exe` (per-user installer, no admin prompt required), or extract the matching portable `.zip` and launch `rsterm.exe`.
-- **Ubuntu / Debian (x64):**
+- **Ubuntu / Debian (x64 & ARM64):**
   ```bash
-  sudo apt install ./rsterm-<tag>-linux-x64.deb
+  sudo apt install ./rsterm-<tag>-linux-x64.deb     # or -linux-arm64.deb
   ```
-- **Arch Linux / CachyOS (x64):**
+- **Arch Linux / CachyOS (x64 & ARM64):**
   ```bash
-  sudo pacman -U rsterm-<tag>-linux-x64.pkg.tar.zst
+  sudo pacman -U rsterm-<tag>-linux-x64.pkg.tar.zst # or -linux-arm64.pkg.tar.zst
   ```
-- **Linux AppImage / Portable Tarball (x64):**
+- **Linux AppImage / Portable Tarball (x64 & ARM64):**
   ```bash
-  chmod +x rsterm-<tag>-linux-x64.AppImage
+  chmod +x rsterm-<tag>-linux-x64.AppImage          # or -linux-arm64.AppImage
   ./rsterm-<tag>-linux-x64.AppImage
   ```
-  *(Or extract `rsterm-<tag>-linux-x64.tar.gz` and run `./rsterm`.)*
+  *(Or extract `rsterm-<tag>-linux-<arch>.tar.gz` and run `./rsterm`.)*
 - **macOS (Apple Silicon / ARM64):**
   - Open `rsterm-<tag>-macos-arm64.dmg` and drag `rsterm.app` into `/Applications`.
   - Release builds are currently unsigned ad-hoc binaries; if macOS Gatekeeper blocks the first launch, clear the quarantine attribute once:
