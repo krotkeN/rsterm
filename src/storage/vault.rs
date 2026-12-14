@@ -21,7 +21,7 @@ use crate::domain::{
         RecordId, Saved,
     },
     snippet::Snippet,
-    window::WindowState,
+    window::{WindowState, clamp_terminal_font_size},
 };
 
 use super::keyring::{NativeSecretStore, Secret, SecretStore, SecretStoreError};
@@ -666,6 +666,40 @@ impl Vault {
         let payload = seal(&self.cipher, "app_settings:window_state", &plain)?;
         self.connection.execute(
             "INSERT INTO app_settings (key, payload) VALUES ('window_state', ?1)
+             ON CONFLICT(key) DO UPDATE SET payload = excluded.payload",
+            [payload],
+        )?;
+        Ok(())
+    }
+
+    pub fn terminal_font_size(&self) -> Result<Option<f32>> {
+        let payload: Option<Vec<u8>> = self
+            .connection
+            .query_row(
+                "SELECT payload FROM app_settings WHERE key = 'terminal_font_size'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        payload
+            .map(|bytes| {
+                let plain = open(&self.cipher, "app_settings:terminal_font_size", &bytes)?;
+                let value: f32 =
+                    serde_json::from_slice(&plain).map_err(|_| VaultError::Encoding)?;
+                Ok(clamp_terminal_font_size(value))
+            })
+            .transpose()
+    }
+
+    pub fn save_terminal_font_size(&mut self, size: f32) -> Result<()> {
+        if !size.is_finite() {
+            return Err(VaultError::Invalid("Terminal font size is invalid."));
+        }
+        let clamped = clamp_terminal_font_size(size);
+        let plain = serde_json::to_vec(&clamped).map_err(|_| VaultError::Encoding)?;
+        let payload = seal(&self.cipher, "app_settings:terminal_font_size", &plain)?;
+        self.connection.execute(
+            "INSERT INTO app_settings (key, payload) VALUES ('terminal_font_size', ?1)
              ON CONFLICT(key) DO UPDATE SET payload = excluded.payload",
             [payload],
         )?;

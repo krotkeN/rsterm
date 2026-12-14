@@ -4,6 +4,7 @@ pub const WORKSPACE_CONTEXT: &str = "WorkspaceMain";
 pub const QUICK_CONNECT_CONTEXT: &str = "QuickConnectPalette";
 pub const HOST_SIDEBAR_CONTEXT: &str = "HostSidebar";
 pub const TERMINAL_CONTEXT: &str = "SshTerminal";
+pub const TERMINAL_SEARCH_CONTEXT: &str = "TerminalSearch";
 
 actions!(
     workspace,
@@ -38,6 +39,14 @@ actions!(
         AcceptSshPrompt,
         TerminalCopy,
         TerminalPaste,
+        ToggleTerminalSearch,
+        SearchNext,
+        SearchPrev,
+        CloseTerminalSearch,
+        TerminalZoomIn,
+        TerminalZoomOut,
+        TerminalZoomReset,
+        ReconnectActivePane,
     ]
 );
 
@@ -85,6 +94,31 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", NextQuickConnectResult, palette_input),
         KeyBinding::new("tab", CompleteQuickConnect, palette_input),
         KeyBinding::new("enter", ConnectSelectedHost, Some(HOST_SIDEBAR_CONTEXT)),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-f"
+            } else {
+                "ctrl-shift-f"
+            },
+            ToggleTerminalSearch,
+            context,
+        ),
+        KeyBinding::new("f3", SearchNext, Some(TERMINAL_SEARCH_CONTEXT)),
+        KeyBinding::new("shift-f3", SearchPrev, Some(TERMINAL_SEARCH_CONTEXT)),
+        KeyBinding::new("escape", CloseTerminalSearch, Some(TERMINAL_SEARCH_CONTEXT)),
+        KeyBinding::new(shortcut!("="), TerminalZoomIn, context),
+        KeyBinding::new(shortcut!("+"), TerminalZoomIn, context),
+        KeyBinding::new(shortcut!("-"), TerminalZoomOut, context),
+        KeyBinding::new(shortcut!("0"), TerminalZoomReset, context),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-r"
+            } else {
+                "ctrl-shift-r"
+            },
+            ReconnectActivePane,
+            context,
+        ),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-c"

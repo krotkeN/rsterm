@@ -5,6 +5,19 @@ pub const DEFAULT_WINDOW_HEIGHT: f32 = 900.0;
 pub const MIN_WINDOW_WIDTH: f32 = 960.0;
 pub const MIN_WINDOW_HEIGHT: f32 = 640.0;
 
+pub const DEFAULT_TERMINAL_FONT_SIZE: f32 = 12.0;
+pub const MIN_TERMINAL_FONT_SIZE: f32 = 9.0;
+pub const MAX_TERMINAL_FONT_SIZE: f32 = 24.0;
+pub const TERMINAL_FONT_ZOOM_STEP: f32 = 1.0;
+
+pub fn clamp_terminal_font_size(size: f32) -> f32 {
+    if !size.is_finite() {
+        return DEFAULT_TERMINAL_FONT_SIZE;
+    }
+    size.clamp(MIN_TERMINAL_FONT_SIZE, MAX_TERMINAL_FONT_SIZE)
+        .round()
+}
+
 const MIN_VISIBLE_OVERLAP_X: f32 = 100.0;
 const MIN_VISIBLE_OVERLAP_Y: f32 = 60.0;
 const MAX_REASONABLE_EXTENT: f32 = 16384.0;
@@ -227,6 +240,21 @@ mod tests {
         assert_eq!(
             resolve_window_state(Some(nan), &[primary], Some(primary)),
             fallback
+        );
+    }
+
+    #[test]
+    fn clamps_terminal_font_size_to_safe_bounds() {
+        assert_eq!(clamp_terminal_font_size(5.0), MIN_TERMINAL_FONT_SIZE);
+        assert_eq!(clamp_terminal_font_size(40.0), MAX_TERMINAL_FONT_SIZE);
+        assert_eq!(clamp_terminal_font_size(14.4), 14.0);
+        assert_eq!(
+            clamp_terminal_font_size(f32::NAN),
+            DEFAULT_TERMINAL_FONT_SIZE
+        );
+        assert_eq!(
+            clamp_terminal_font_size(f32::INFINITY),
+            DEFAULT_TERMINAL_FONT_SIZE
         );
     }
 }

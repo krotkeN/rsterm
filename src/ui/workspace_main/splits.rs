@@ -9,13 +9,13 @@ use rsterm::domain::{
 };
 use rsterm::ssh::{
     runtime::{ConnectionState, SessionControl},
-    terminal::{TerminalFrame, TerminalSize},
+    terminal::{TerminalCommand, TerminalFrame, TerminalSize},
 };
 
 use crate::theme::tokens::SPACE_SM;
 use crate::ui::{
     HAIRLINE, column, row,
-    terminal_pane::{TerminalPane, TerminalPresentation, TerminalViewport},
+    terminal_pane::{TerminalPane, TerminalPresentation, TerminalSearchBar, TerminalViewport},
 };
 
 use super::{Overlay, SessionTab, WorkspaceMain, ssh::Owner};
@@ -87,15 +87,29 @@ impl WorkspaceMain {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut switched_from_search = false;
         if let Some(tab) = self
             .tabs
             .iter_mut()
             .find(|tab| Some(tab.id) == self.active_tab)
-            && let Some(view) = tab.panes.iter().find(|view| view.id == pane)
+            && tab.panes.iter().any(|view| view.id == pane)
         {
+            if tab.active_pane != pane && self.search_open {
+                if let Some(previous) = tab.panes.iter().find(|view| view.id == tab.active_pane)
+                    && let Some(control) = previous.control.as_ref()
+                {
+                    control.command(TerminalCommand::SearchClear);
+                }
+                switched_from_search = true;
+            }
             tab.active_pane = pane;
-            view.focus.focus(window, cx);
+            if let Some(view) = tab.panes.iter().find(|view| view.id == pane) {
+                view.focus.focus(window, cx);
+            }
             cx.notify();
+        }
+        if switched_from_search {
+            self.push_terminal_search(cx);
         }
     }
 
@@ -253,6 +267,18 @@ impl WorkspaceMain {
                             state: &pane.state,
                             frame: pane.frame.as_ref(),
                             can_close_split: tab.panes.len() > 1,
+                            font_size: px(self.terminal_font_size),
+                            search: (self.search_open && tab.active_pane == *id).then(|| {
+                                TerminalSearchBar {
+                                    input: &self.search_input,
+                                    case_sensitive: self.search_case_sensitive,
+                                    summary: pane
+                                        .frame
+                                        .as_ref()
+                                        .map(|frame| frame.search.clone())
+                                        .unwrap_or_default(),
+                                }
+                            }),
                         }),
                         &pane.focus,
                         &pane.viewport,

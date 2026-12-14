@@ -2,8 +2,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
-use crate::app::EditFailedAuth;
-use crate::theme::tokens::{RADIUS_MD, SPACE_MD};
+use crate::app::{EditFailedAuth, ReconnectActivePane};
+use crate::theme::tokens::{RADIUS_MD, SPACE_MD, SPACE_SM};
 use crate::ui::{HAIRLINE, components::ActionButton, icon, row};
 
 pub(in crate::ui) struct ConnectionErrorBanner;
@@ -33,9 +33,26 @@ impl ConnectionErrorBanner {
                     .child(message.into()),
             )
             .child(
-                ActionButton::element("EditAuth", "Edit Auth", false, cx)
+                row()
+                    .gap(SPACE_SM)
                     .flex_shrink_0()
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(EditFailedAuth), cx)),
+                    .child(
+                        ActionButton::with_icon(
+                            "ReconnectBanner",
+                            "Reconnect",
+                            IconName::RefreshCw,
+                            true,
+                            cx,
+                        )
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(ReconnectActivePane), cx)
+                        }),
+                    )
+                    .child(
+                        ActionButton::element("EditAuth", "Edit Auth", false, cx).on_click(
+                            |_, window, cx| window.dispatch_action(Box::new(EditFailedAuth), cx),
+                        ),
+                    ),
             )
     }
 }

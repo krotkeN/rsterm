@@ -120,12 +120,43 @@ async fn transport(
                         terminal.scroll(delta);
                         dirty = true;
                     }
+                    Some(TerminalCommand::Wheel {
+                        lines,
+                        row,
+                        col,
+                        modifiers,
+                    }) => {
+                        let bytes = terminal.wheel(lines, row, col, modifiers);
+                        if !bytes.is_empty() {
+                            write(&channel, bytes).await?;
+                        } else {
+                            dirty = true;
+                        }
+                    }
+                    Some(TerminalCommand::Mouse(event)) => {
+                        let bytes = terminal.mouse(event);
+                        if !bytes.is_empty() {
+                            write(&channel, bytes).await?;
+                        }
+                    }
                     Some(TerminalCommand::SelectStart(point)) => {
                         terminal.select(point, true);
                         dirty = true;
                     }
                     Some(TerminalCommand::SelectUpdate(point)) => {
                         terminal.select(point, false);
+                        dirty = true;
+                    }
+                    Some(TerminalCommand::SearchSet(query)) => {
+                        terminal.search_set(query);
+                        dirty = true;
+                    }
+                    Some(TerminalCommand::SearchStep { forward }) => {
+                        terminal.search_step(forward);
+                        dirty = true;
+                    }
+                    Some(TerminalCommand::SearchClear) => {
+                        terminal.search_clear();
                         dirty = true;
                     }
                     Some(input) => {

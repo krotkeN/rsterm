@@ -561,6 +561,86 @@ impl WorkspaceMain {
         cx.notify();
     }
 
+    pub(in crate::ui) fn reconnect_pane(
+        &mut self,
+        pane_id: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.states_preview {
+            return;
+        }
+        let Some(tab_index) = self
+            .tabs
+            .iter()
+            .position(|tab| Some(tab.id) == self.active_tab)
+        else {
+            return;
+        };
+        let Some(pane_index) = self.tabs[tab_index]
+            .panes
+            .iter()
+            .position(|pane| pane.id == pane_id)
+        else {
+            return;
+        };
+        if self.tabs[tab_index].panes[pane_index].state.is_open() {
+            return;
+        }
+        let tab_id = self.tabs[tab_index].id;
+        let pane_size = self.tabs[tab_index].panes[pane_index].size;
+
+        // If a sibling pane in the same tab is still connected, open a new PTY on its connection.
+        let sibling_split = self.tabs[tab_index]
+            .panes
+            .iter()
+            .find(|pane| pane.id != pane_id && matches!(pane.state, ConnectionState::Connected(_)))
+            .and_then(|pane| pane.control.as_ref())
+            .and_then(|control| control.split(pane_size));
+
+        let (control, events) = if let Some(opened) = sibling_split {
+            opened
+        } else {
+            let (host, saved_id) = match &self.tabs[tab_index].target {
+                TabTarget::Saved(id) => {
+                    let Some(saved) = self.saved_host(*id) else {
+                        return;
+                    };
+                    (saved.value.host.clone(), Some(*id))
+                }
+                TabTarget::AdHoc(host) => (host.clone(), None),
+            };
+            let (control, events) = self.ssh.start(
+                ConnectionRequest {
+                    host,
+                    saved_id,
+                    inline_secret: None,
+                    probe: false,
+                },
+                pane_size,
+            );
+            let sftp_access = control.sftp();
+            self.tabs[tab_index]
+                .sftp
+                .update(cx, |sftp, cx| sftp.reattach(sftp_access, cx));
+            (control, events)
+        };
+
+        let pane = &mut self.tabs[tab_index].panes[pane_index];
+        pane.state = ConnectionState::Connecting;
+        pane.control = Some(control);
+        pane.frame = None;
+        self.terminal_feedback = None;
+        self.focus_pane(pane_id, window, cx);
+        self.listen(Owner::Pane(tab_id, pane_id), events, window, cx);
+    }
+
+    pub(super) fn reconnect_active_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane_id) = self.active_ssh_tab().map(|tab| tab.active_pane) {
+            self.reconnect_pane(pane_id, window, cx);
+        }
+    }
+
     pub(super) fn edit_failed_auth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.states_preview {
             self.edit_selected_host(window, cx);

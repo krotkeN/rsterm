@@ -15,7 +15,8 @@ use gpui_kit::component::ThemeMode;
 use gpui_kit::*;
 use rsterm::{
     domain::window::{
-        MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, Rect, WindowMode, WindowState, resolve_window_state,
+        DEFAULT_TERMINAL_FONT_SIZE, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, Rect, WindowMode,
+        WindowState, clamp_terminal_font_size, resolve_window_state,
     },
     ssh::runtime::SshRuntime,
     storage::vault::Vault,
@@ -50,10 +51,10 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let states_preview = std::env::args_os()
         .skip(1)
         .any(|arg| arg == "--preview-states");
-    let saved_window = if states_preview {
-        None
+    let (saved_window, terminal_font_size) = if states_preview {
+        (None, DEFAULT_TERMINAL_FONT_SIZE)
     } else {
-        load_saved_window_state(vault_path.as_deref())
+        load_saved_startup_settings(vault_path.as_deref())
     };
 
     gpui_kit::application()
@@ -87,7 +88,16 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 },
                 cx,
                 move |window, cx| {
-                    cx.new(|cx| WorkspaceMain::new(states_preview, vault_path, ssh, window, cx))
+                    cx.new(|cx| {
+                        WorkspaceMain::new(
+                            states_preview,
+                            vault_path,
+                            terminal_font_size,
+                            ssh,
+                            window,
+                            cx,
+                        )
+                    })
                 },
             )
             .detach_and_log_err(cx);
@@ -97,23 +107,29 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
 }
 
-fn load_saved_window_state(vault_path: Option<&Path>) -> Option<WindowState> {
+fn load_saved_startup_settings(vault_path: Option<&Path>) -> (Option<WindowState>, f32) {
     let vault = match vault_path {
         Some(path) => {
             if !path.exists() {
-                return None;
+                return (None, DEFAULT_TERMINAL_FONT_SIZE);
             }
-            Vault::open_native_at(path).ok()?
+            Vault::open_native_at(path).ok()
         }
-        None => {
-            let default_path = dirs::data_local_dir()?.join("rsterm").join("vault.sqlite3");
-            if !default_path.exists() {
-                return None;
-            }
-            Vault::open_native().ok()?
-        }
+        None => dirs::data_local_dir()
+            .map(|dir| dir.join("rsterm").join("vault.sqlite3"))
+            .filter(|path| path.exists())
+            .and_then(|_| Vault::open_native().ok()),
     };
-    vault.window_state().ok().flatten()
+    let Some(vault) = vault else {
+        return (None, DEFAULT_TERMINAL_FONT_SIZE);
+    };
+    let window = vault.window_state().ok().flatten();
+    let font_size = vault
+        .terminal_font_size()
+        .ok()
+        .flatten()
+        .map_or(DEFAULT_TERMINAL_FONT_SIZE, clamp_terminal_font_size);
+    (window, font_size)
 }
 
 fn from_gpui_bounds(bounds: Bounds<Pixels>) -> Rect {

@@ -454,6 +454,38 @@ fn window_state_persists_across_reopen_and_rejects_invalid_bounds() {
     assert_eq!(vault.window_state().unwrap(), Some(saved));
 }
 
+#[test]
+fn terminal_font_size_persists_across_reopen_and_clamps_out_of_range() {
+    use crate::domain::window::{MAX_TERMINAL_FONT_SIZE, MIN_TERMINAL_FONT_SIZE};
+
+    let file = TestDatabase::new();
+    let secrets = Arc::new(MemorySecretStore::default());
+    {
+        let mut vault = Vault::open(&file.0, secrets.clone()).unwrap();
+        assert_eq!(vault.terminal_font_size().unwrap(), None);
+        assert!(matches!(
+            vault.save_terminal_font_size(f32::NAN),
+            Err(VaultError::Invalid(_))
+        ));
+
+        vault.save_terminal_font_size(40.0).unwrap();
+        assert_eq!(
+            vault.terminal_font_size().unwrap(),
+            Some(MAX_TERMINAL_FONT_SIZE)
+        );
+
+        vault.save_terminal_font_size(4.0).unwrap();
+        assert_eq!(
+            vault.terminal_font_size().unwrap(),
+            Some(MIN_TERMINAL_FONT_SIZE)
+        );
+
+        vault.save_terminal_font_size(15.0).unwrap();
+    }
+    let vault = Vault::open(&file.0, secrets).unwrap();
+    assert_eq!(vault.terminal_font_size().unwrap(), Some(15.0));
+}
+
 #[derive(Default)]
 struct FailingStore {
     memory: MemorySecretStore,

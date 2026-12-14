@@ -21,16 +21,23 @@ use gpui_kit::*;
 use rsterm::domain::{
     host::{Host, HostRecord, RecordId, Saved},
     panes::{Direction, PaneId, PaneTree, SplitAxis},
-    window::{Rect, WindowMode, WindowState},
+    window::{
+        DEFAULT_TERMINAL_FONT_SIZE, Rect, TERMINAL_FONT_ZOOM_STEP, WindowMode, WindowState,
+        clamp_terminal_font_size,
+    },
 };
-use rsterm::ssh::runtime::{ConnectionState, SshClient};
+use rsterm::ssh::{
+    runtime::{ConnectionState, SshClient},
+    terminal::{SearchQuery, TerminalCommand},
+};
 use rsterm::storage::{ssh_config::load_default_config, vault::VaultSnapshot};
 
 use crate::app::{
     AcceptSshPrompt, AddHost, CloseOverlay, CloseSession, ConnectSelectedHost, EditFailedAuth,
     EditHost, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, ImportSshConfig,
-    NextSession, PreviousSession, ShowHostKeyPreview, SplitHorizontal, SplitVertical,
-    ToggleHostSidebar, ToggleQuickConnect, ToggleSftpPane, ToggleTheme, WORKSPACE_CONTEXT,
+    NextSession, PreviousSession, ReconnectActivePane, ShowHostKeyPreview, SplitHorizontal,
+    SplitVertical, TerminalZoomIn, TerminalZoomOut, TerminalZoomReset, ToggleHostSidebar,
+    ToggleQuickConnect, ToggleSftpPane, ToggleTerminalSearch, ToggleTheme, WORKSPACE_CONTEXT,
 };
 use crate::theme::{
     self,
@@ -93,6 +100,10 @@ pub struct WorkspaceMain {
     sidebar_selection: Option<RecordId>,
     viewport: TerminalViewport,
     pub(super) split_bounds: Rc<Cell<Option<Size<Pixels>>>>,
+    pub(super) terminal_font_size: f32,
+    pub(super) search_open: bool,
+    pub(super) search_case_sensitive: bool,
+    pub(super) search_input: Entity<InputState>,
     terminal_feedback: Option<&'static str>,
     terminal_focus: FocusHandle,
     overlay_focus: FocusHandle,
@@ -101,7 +112,7 @@ pub struct WorkspaceMain {
     palette_selection: usize,
     palette_scroll: ScrollHandle,
     tab_scroll: ScrollHandle,
-    _input_subscriptions: [Subscription; 2],
+    _input_subscriptions: [Subscription; 3],
     _window_bounds_subscription: Subscription,
     last_window_state: Option<WindowState>,
     window_save_task: Option<Task<()>>,
@@ -121,6 +132,7 @@ impl WorkspaceMain {
     pub fn new(
         states_preview: bool,
         vault_path: Option<PathBuf>,
+        terminal_font_size: f32,
         ssh: SshClient,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -132,6 +144,8 @@ impl WorkspaceMain {
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter hosts or tags…"));
         let command_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("ssh user@host or search…"));
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Find in terminal…"));
         let subscriptions = [
             cx.subscribe_in(
                 &host_filter,
@@ -157,6 +171,18 @@ impl WorkspaceMain {
                         if let Some(result) = results.into_iter().nth(index) {
                             this.activate_palette(result.choice, window, cx);
                         }
+                    }
+                    _ => {}
+                }
+            }),
+            cx.subscribe_in(&search_input, window, |this, _, event, _, cx| {
+                if !this.search_open {
+                    return;
+                }
+                match event {
+                    InputEvent::Change => this.push_terminal_search(cx),
+                    InputEvent::PressEnter { secondary, shift } => {
+                        this.step_terminal_search(!(*secondary || *shift), cx);
                     }
                     _ => {}
                 }
@@ -205,6 +231,10 @@ impl WorkspaceMain {
             sidebar_selection: None,
             viewport: TerminalViewport::default(),
             split_bounds: Rc::new(Cell::new(None)),
+            terminal_font_size: clamp_terminal_font_size(terminal_font_size),
+            search_open: false,
+            search_case_sensitive: false,
+            search_input,
             terminal_feedback: None,
             terminal_focus,
             overlay_focus: cx.focus_handle(),
@@ -411,7 +441,101 @@ impl WorkspaceMain {
         .detach();
     }
 
+    fn adjust_terminal_font_size(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.set_terminal_font_size(self.terminal_font_size + delta, cx);
+    }
+
+    fn reset_terminal_font_size(&mut self, cx: &mut Context<Self>) {
+        self.set_terminal_font_size(DEFAULT_TERMINAL_FONT_SIZE, cx);
+    }
+
+    fn set_terminal_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        let clamped = clamp_terminal_font_size(size);
+        if (clamped - self.terminal_font_size).abs() < f32::EPSILON {
+            return;
+        }
+        self.terminal_font_size = clamped;
+        if !self.states_preview {
+            let worker = self.worker.clone();
+            cx.spawn(async move |_, _| {
+                let _ = worker
+                    .request(move |vault| {
+                        vault
+                            .save_terminal_font_size(clamped)
+                            .map_err(|error| error.to_string())
+                    })
+                    .await;
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn toggle_terminal_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.overlay, Overlay::None)
+            || !self.prompts.is_empty()
+            || self.active_ssh_tab().is_none()
+        {
+            return;
+        }
+        if self.search_open {
+            self.search_input
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+            return;
+        }
+        self.search_open = true;
+        self.search_input
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
+        self.push_terminal_search(cx);
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn close_terminal_search(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.search_open {
+            return;
+        }
+        self.search_open = false;
+        self.terminal_input_for(None, TerminalCommand::SearchClear, cx);
+        self.active_focus().focus(window, cx);
+        cx.notify();
+    }
+
+    fn push_terminal_search(&mut self, cx: &mut Context<Self>) {
+        let pattern = self.search_input.read(cx).value().to_string();
+        self.terminal_input_for(
+            None,
+            TerminalCommand::SearchSet(SearchQuery {
+                pattern,
+                case_sensitive: self.search_case_sensitive,
+            }),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn step_terminal_search(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.terminal_input_for(None, TerminalCommand::SearchStep { forward }, cx);
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn toggle_terminal_search_case(&mut self, cx: &mut Context<Self>) {
+        self.search_case_sensitive = !self.search_case_sensitive;
+        self.push_terminal_search(cx);
+    }
+
     fn select_tab(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_open && self.active_tab != Some(id) {
+            self.terminal_input_for(None, TerminalCommand::SearchClear, cx);
+            self.search_open = false;
+        }
         self.active_tab = Some(id);
         if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
             self.tab_scroll.scroll_to_item(index);
@@ -1223,6 +1347,21 @@ impl Render for WorkspaceMain {
             )
             .on_action(cx.listener(|this, _: &ToggleQuickConnect, window, cx| {
                 this.toggle_palette(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTerminalSearch, window, cx| {
+                this.toggle_terminal_search(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &TerminalZoomIn, _, cx| {
+                this.adjust_terminal_font_size(TERMINAL_FONT_ZOOM_STEP, cx)
+            }))
+            .on_action(cx.listener(|this, _: &TerminalZoomOut, _, cx| {
+                this.adjust_terminal_font_size(-TERMINAL_FONT_ZOOM_STEP, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &TerminalZoomReset, _, cx| this.reset_terminal_font_size(cx)),
+            )
+            .on_action(cx.listener(|this, _: &ReconnectActivePane, window, cx| {
+                this.reconnect_active_pane(window, cx)
             }))
             .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| {
                 let mode = if cx.theme().mode == ThemeMode::Dark {

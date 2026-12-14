@@ -36,6 +36,7 @@ pub(super) struct SftpPane {
     access: SftpAccess,
     client: Option<SftpClient>,
     listing: Option<Listing>,
+    last_path: Option<RemotePath>,
     sort: SftpSort,
     show_hidden: bool,
     selected: Option<RemotePath>,
@@ -57,6 +58,7 @@ impl SftpPane {
             access,
             client: None,
             listing: None,
+            last_path: None,
             sort: SftpSort::default(),
             show_hidden: false,
             selected: None,
@@ -71,6 +73,14 @@ impl SftpPane {
             next_transfer: 1,
             scroll: ScrollHandle::new(),
         }
+    }
+
+    pub fn reattach(&mut self, access: SftpAccess, cx: &mut Context<Self>) {
+        self.access = access;
+        self.client = None;
+        self.error = None;
+        self.busy = false;
+        cx.notify();
     }
 
     pub fn set_online(&mut self, online: bool, cx: &mut Context<Self>) {
@@ -90,7 +100,8 @@ impl SftpPane {
 
     pub fn open_if_needed(&mut self, cx: &mut Context<Self>) {
         if self.listing.is_none() && self.error.is_none() {
-            self.load(None, cx);
+            let path = self.last_path.clone();
+            self.load(path, cx);
         }
     }
 
@@ -139,6 +150,7 @@ impl SftpPane {
                             pane.selected = None;
                         }
                         pane.sort.sort(&mut listing.entries);
+                        pane.last_path = Some(listing.path.clone());
                         pane.listing = Some(listing);
                     }
                     Ok(Err(error)) => pane.error = Some(error.to_string()),
