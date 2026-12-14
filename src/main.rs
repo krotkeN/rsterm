@@ -156,7 +156,6 @@ fn to_gpui_window_bounds(state: WindowState) -> WindowBounds {
 fn load_fonts(cx: &App) -> Result<()> {
     let fonts = [
         include_bytes!("../assets/fonts/inter/Inter.ttf").as_slice(),
-        include_bytes!("../assets/fonts/inter/Inter-Italic.ttf").as_slice(),
         include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono.ttf").as_slice(),
         include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono-Italic.ttf").as_slice(),
     ];

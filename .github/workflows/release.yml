@@ -72,7 +72,7 @@ jobs:
           }
           # cargo-packager v0.11.8 accepts `--binaries-dir` on the CLI but does not apply it
           # to the loaded config, so point `binaries-dir` in Packager.toml at the exact target dir.
-          $targetBinDir = "target/${{ matrix.target }}/release"
+          $targetBinDir = "target/${{ matrix.target }}/dist"
           $content = $content -replace '(?m)^binaries-dir\s*=\s*"[^"]+"', "binaries-dir = `"$targetBinDir`""
           Set-Content -Path Packager.toml -Value $content -NoNewline
           Select-String -Path Packager.toml -Pattern '^(version|binaries-dir)\s*='
@@ -92,7 +92,7 @@ jobs:
           echo "RELEASE_VERSION=${clean_ver}" >> "$GITHUB_ENV"
           echo "Packaging release tag: ${tag} (version: ${clean_ver}, target: ${{ matrix.target }})"
 
-          python3 - "$clean_ver" "target/${{ matrix.target }}/release" <<'PY'
+          python3 - "$clean_ver" "target/${{ matrix.target }}/dist" <<'PY'
           import pathlib, re, sys
           clean_ver, target_bin_dir = sys.argv[1], sys.argv[2]
           path = pathlib.Path("Packager.toml")
@@ -223,10 +223,10 @@ jobs:
         run: cargo install --locked cargo-packager
 
       - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        run: cargo build --profile dist --locked --target ${{ matrix.target }}
 
       - name: Package installers with cargo-packager
-        run: cargo packager --config Packager.toml --release --target ${{ matrix.target }} --binaries-dir target/${{ matrix.target }}/release --formats ${{ matrix.formats }}
+        run: cargo packager --config Packager.toml --profile dist --target ${{ matrix.target }} --binaries-dir target/${{ matrix.target }}/dist --formats ${{ matrix.formats }}
 
       - name: Stage Windows artifacts
         if: runner.os == 'Windows'
@@ -243,7 +243,7 @@ jobs:
 
           $portableDir = "portable-tmp"
           New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/rsterm.exe" (Join-Path $portableDir "rsterm.exe")
+          Copy-Item "target/${{ matrix.target }}/dist/rsterm.exe" (Join-Path $portableDir "rsterm.exe")
           Compress-Archive -Path "$portableDir\*" -DestinationPath (Join-Path $stage "rsterm-$env:RELEASE_TAG-${{ matrix.platform }}.zip") -Force
 
           Get-ChildItem $stage | Format-Table Name, Length
@@ -267,7 +267,7 @@ jobs:
 
           # Build directly installable Arch Linux / CachyOS package (.pkg.tar.zst) for `sudo pacman -U`.
           pkg_root="$(mktemp -d)"
-          install -Dm755 "target/${{ matrix.target }}/release/rsterm" "$pkg_root/usr/bin/rsterm"
+          install -Dm755 "target/${{ matrix.target }}/dist/rsterm" "$pkg_root/usr/bin/rsterm"
           install -Dm644 "assets/linux/rsterm.desktop" "$pkg_root/usr/share/applications/rsterm.desktop"
           install -Dm644 "assets/icon.png" "$pkg_root/usr/share/icons/hicolor/512x512/apps/rsterm.png"
           install -Dm644 "assets/icon.svg" "$pkg_root/usr/share/icons/hicolor/scalable/apps/rsterm.svg"
@@ -310,7 +310,7 @@ jobs:
           portable_dir="$(mktemp -d)"
           bundle_dir="$portable_dir/rsterm-${RELEASE_TAG}-${{ matrix.platform }}"
           mkdir -p "$bundle_dir"
-          install -m755 "target/${{ matrix.target }}/release/rsterm" "$bundle_dir/rsterm"
+          install -m755 "target/${{ matrix.target }}/dist/rsterm" "$bundle_dir/rsterm"
           install -m644 "assets/linux/rsterm.desktop" "$bundle_dir/rsterm.desktop"
           install -m644 "assets/icon.png" "$bundle_dir/icon.png"
           install -m644 "assets/icon.svg" "$bundle_dir/icon.svg"

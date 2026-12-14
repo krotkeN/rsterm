@@ -51,3 +51,23 @@ gpui-pre = { opt-level = 3 }
 gpui-pre-platform = { opt-level = 3 }
 # GPUI Kit 0.13 uses harfrust for shaping.
 harfrust = { opt-level = 3 }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = "symbols"
+
+# Keep maximum speed optimization on the hot GPU/terminal/shaping/crypto crates.
+[profile.release.package]
+gpui-pre = { opt-level = 3 }
+alacritty_terminal = { opt-level = 3 }
+vte = { opt-level = 3 }
+harfrust = { opt-level = 3 }
+taffy = { opt-level = 3 }
+aws-lc-sys = { opt-level = 3 }
+
+# Maximum-compression release profile used by CI GitHub Releases (keeps panic = "unwind" for Tokio task isolation).
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
