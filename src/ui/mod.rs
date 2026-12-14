@@ -1,11 +1,11 @@
 mod components;
 mod host_editor_drawer;
 mod host_sidebar;
-mod preview;
 mod quick_connect;
 mod sftp_pane;
 mod states;
 mod terminal_pane;
+mod vault_worker;
 mod workspace_main;
 
 use gpui_kit::assets::IconName;
@@ -67,7 +67,7 @@ fn tag(label: impl Into<SharedString>, cx: &App) -> Div {
         .rounded(RADIUS_SM)
         .bg(cx.theme().popover)
         .text_color(cx.theme().secondary_foreground)
-        .child(label.into())
+        .child(div().min_w_0().truncate().child(label.into()))
 }
 
 fn separator(cx: &App) -> Div {

@@ -1,8 +1,9 @@
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use crate::theme::tokens::{RADIUS_SM, SPACE_MD, SPACE_XS};
-use crate::ui::{HAIRLINE, row};
+use crate::ui::{HAIRLINE, icon, row};
 
 pub(in crate::ui) struct ActionButton;
 
@@ -10,6 +11,26 @@ impl ActionButton {
     pub fn element(
         id: &'static str,
         label: &'static str,
+        primary: bool,
+        cx: &App,
+    ) -> Stateful<Div> {
+        Self::button(id, label, None, primary, cx)
+    }
+
+    pub fn with_icon(
+        id: &'static str,
+        label: &'static str,
+        glyph: IconName,
+        primary: bool,
+        cx: &App,
+    ) -> Stateful<Div> {
+        Self::button(id, label, Some(glyph), primary, cx)
+    }
+
+    fn button(
+        id: &'static str,
+        label: &'static str,
+        glyph: Option<IconName>,
         primary: bool,
         cx: &App,
     ) -> Stateful<Div> {
@@ -41,6 +62,7 @@ impl ActionButton {
             .whitespace_nowrap()
             .cursor_pointer()
             .hover(move |style| style.border_color(focus))
+            .children(glyph.map(|glyph| icon(glyph, foreground)))
             .child(label)
     }
 }

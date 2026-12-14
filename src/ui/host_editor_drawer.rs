@@ -1,52 +1,370 @@
+use std::path::PathBuf;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _,
+    ActiveTheme as _, IndexPath, Sizable as _,
     input::{Input, InputState},
+    select::{Select, SelectState},
+    tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rsterm::domain::host::{AuthMethod, Host, HostPlacement, HostRecord, RecordId, Saved};
+use rsterm::storage::vault::{SecretChange, Vault, VaultSnapshot};
+use zeroize::Zeroizing;
 
 use crate::app::{CloseOverlay, ShowHostKeyPreview};
 use crate::theme::tokens::{RADIUS_LG, RADIUS_MD, RADIUS_SM, SPACE_LG, SPACE_SM, SPACE_XS};
 use crate::ui::{
-    HAIRLINE, column, components::ActionButton, icon, icon_button, mono, preview::Host, row,
-    separator, tag,
+    HAIRLINE, WorkspaceMain, column, components::ActionButton, icon, icon_button, mono, row,
+    separator, vault_worker::VaultWorker,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AuthMethod {
-    Key,
-    Agent,
-    Password,
-}
-
 pub(super) struct HostEditorDrawer {
-    host: Option<Host>,
+    original: Option<Saved<HostRecord>>,
+    workspace: WeakEntity<WorkspaceMain>,
+    worker: Option<VaultWorker>,
     alias: Entity<InputState>,
     address: Entity<InputState>,
+    user: Entity<InputState>,
     port: Entity<InputState>,
+    folder: Entity<InputState>,
+    tags: Entity<InputState>,
     password: Entity<InputState>,
+    passphrase: Entity<InputState>,
+    proxy_jump: Entity<InputState>,
+    snippet: Entity<SelectState<Vec<SharedString>>>,
+    snippet_ids: Vec<Option<RecordId>>,
+    identity_files: Vec<PathBuf>,
     auth: AuthMethod,
     advanced: bool,
     forward_agent: bool,
+    clear_secret: bool,
+    deleting: bool,
+    pending: bool,
+    picking_key: bool,
+    status: Option<(String, bool)>,
 }
 
 impl HostEditorDrawer {
-    pub fn new(host: Option<Host>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self {
-            host,
-            alias: cx.new(|cx| {
-                InputState::new(window, cx).default_value(host.map_or("", |host| host.alias))
-            }),
-            address: cx.new(|cx| {
-                InputState::new(window, cx).default_value(host.map_or("", |host| host.address))
-            }),
-            port: cx.new(|cx| InputState::new(window, cx).default_value("22")),
-            password: cx.new(|cx| InputState::new(window, cx).masked(true)),
-            auth: AuthMethod::Key,
-            advanced: true,
-            forward_agent: false,
+    pub fn new(
+        original: Option<Saved<HostRecord>>,
+        snapshot: &VaultSnapshot,
+        worker: Option<VaultWorker>,
+        workspace: WeakEntity<WorkspaceMain>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let empty = Host::default();
+        let host = original
+            .as_ref()
+            .map_or(&empty, |record| &record.value.host);
+        let mut input = |value: &str, placeholder: &'static str| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(value.to_owned())
+                    .placeholder(placeholder)
+            })
+        };
+        let alias = input(&host.alias, "Host name in the sidebar");
+        let address = input(&host.address, "example.com");
+        let user = input(host.user.as_deref().unwrap_or_default(), "Local username");
+        let port = input(&host.port.to_string(), "22");
+        let folder = input(
+            &snapshot
+                .folder_path(original.as_ref().and_then(|record| record.value.folder))
+                .join("/"),
+            "None · use / for subfolders",
+        );
+        let tags = input(
+            &original
+                .as_ref()
+                .map(|record| {
+                    snapshot
+                        .tag_names(&record.value.tags)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default(),
+            "Separate tags with commas",
+        );
+        let proxy_jump = input(&host.proxy_jump.join(","), "None");
+        let auth = host.auth;
+        let identity_files = host.identity_files.clone();
+        let forward_agent = host.forward_agent;
+        let credential_hint = |method| {
+            credential_placeholder(original.as_ref().is_some_and(|record| {
+                record.value.has_secret && host.keeps_credential(method, &identity_files)
+            }))
+        };
+        let password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(credential_hint(AuthMethod::Password))
+        });
+        let passphrase = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(credential_hint(AuthMethod::Key))
+        });
+        let mut snippet_titles = vec![SharedString::from("None")];
+        let mut snippet_ids = vec![None];
+        for entry in &snapshot.snippets {
+            snippet_titles.push(entry.value.name.clone().into());
+            snippet_ids.push(Some(entry.id));
         }
+        let current_snippet = original
+            .as_ref()
+            .and_then(|record| record.value.startup_snippet);
+        let selected = snippet_ids
+            .iter()
+            .position(|id| *id == current_snippet)
+            .unwrap_or_default();
+        let snippet = cx
+            .new(|cx| SelectState::new(snippet_titles, Some(IndexPath::new(selected)), window, cx));
+        Self {
+            original,
+            workspace,
+            worker,
+            alias,
+            address,
+            user,
+            port,
+            folder,
+            tags,
+            password,
+            passphrase,
+            proxy_jump,
+            snippet,
+            snippet_ids,
+            identity_files,
+            auth,
+            advanced: true,
+            forward_agent,
+            clear_secret: false,
+            deleting: false,
+            pending: false,
+            picking_key: false,
+            status: None,
+        }
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.pending
+    }
+
+    pub fn focus_handle_for_alias(&self, cx: &App) -> FocusHandle {
+        self.alias.read(cx).focus_handle(cx)
+    }
+
+    fn host(&self, cx: &App) -> Result<Host, &'static str> {
+        let alias = self.alias.read(cx).value().trim().to_owned();
+        let address = self.address.read(cx).value().trim().to_owned();
+        let user = self.user.read(cx).value().trim().to_owned();
+        if alias.is_empty() || address.is_empty() {
+            return Err("Enter an alias and a hostname or IP address.");
+        }
+        if address
+            .chars()
+            .chain(user.chars())
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+            || address.contains(['@', '/', '\\'])
+            || user.contains('@')
+        {
+            return Err("Enter the hostname and username in their own fields.");
+        }
+        let port = self
+            .port
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port > 0)
+            .ok_or("Enter a port between 1 and 65535.")?;
+        if self.auth == AuthMethod::Key && self.identity_files.is_empty() {
+            return Err("Choose a private key file for SSH Key authentication.");
+        }
+        Ok(Host {
+            alias,
+            address,
+            user: (!user.is_empty()).then_some(user),
+            port,
+            auth: self.auth,
+            identity_files: self.identity_files.clone(),
+            proxy_jump: split_field(&self.proxy_jump.read(cx).value(), ','),
+            forward_agent: self.forward_agent,
+            forward_agent_socket: self
+                .forward_agent
+                .then(|| {
+                    self.original
+                        .as_ref()
+                        .and_then(|record| record.value.host.forward_agent_socket.clone())
+                })
+                .flatten(),
+        })
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending || self.picking_key {
+            return;
+        }
+        let Ok(host) = self.host(cx).inspect_err(|message| {
+            self.status = Some(((*message).into(), true));
+            cx.notify();
+        }) else {
+            return;
+        };
+        let placement = HostPlacement {
+            folder_path: split_field(&self.folder.read(cx).value(), '/'),
+            tags: split_field(&self.tags.read(cx).value(), ','),
+            startup_snippet: self
+                .snippet
+                .read(cx)
+                .selected_index(cx)
+                .and_then(|index| self.snippet_ids.get(index.row).copied().flatten()),
+        };
+        let field = match self.auth {
+            AuthMethod::Key => Some(&self.passphrase),
+            AuthMethod::Password => Some(&self.password),
+            AuthMethod::Agent => None,
+        };
+        let value = field.map(|field| field.read(cx).value());
+        let secret = match value.filter(|value| !value.is_empty()) {
+            Some(value) => SecretChange::Set(Zeroizing::new(value.as_bytes().to_vec())),
+            None if self.clear_secret => SecretChange::Remove,
+            None => SecretChange::Keep,
+        };
+        let id = self.original.as_ref().map(|record| record.id);
+        self.persist(window, cx, move |vault| {
+            vault.save_host(id, host, &placement, secret)?;
+            Ok(None)
+        });
+    }
+
+    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        let Some(id) = self.original.as_ref().map(|record| record.id) else {
+            return;
+        };
+        self.persist(window, cx, move |vault| {
+            vault.delete_host(id)?;
+            Ok(Some(id))
+        });
+    }
+
+    fn persist(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        operation: impl FnOnce(
+            &mut Vault,
+        ) -> Result<Option<RecordId>, rsterm::storage::vault::VaultError>
+        + Send
+        + 'static,
+    ) {
+        let Some(worker) = &self.worker else {
+            self.status = Some(("Changes are disabled in the preview.".into(), false));
+            cx.notify();
+            return;
+        };
+        self.pending = true;
+        self.status = None;
+        cx.notify();
+        let workspace = self.workspace.clone();
+        let task = worker.request(move |vault| {
+            let removed = operation(vault).map_err(|error| error.to_string())?;
+            Ok((vault.snapshot().map_err(|error| error.to_string()), removed))
+        });
+        cx.spawn_in(window, async move |this, cx| match task.await {
+            Ok((snapshot, removed)) => {
+                let _ = this.update_in(cx, |drawer, _, cx| {
+                    drawer.pending = false;
+                    cx.notify();
+                });
+                let _ = workspace.update_in(cx, |workspace, window, cx| {
+                    workspace.editor_saved(snapshot, removed, window, cx);
+                });
+            }
+            Err(error) => {
+                let _ = this.update_in(cx, |drawer, _, cx| {
+                    drawer.pending = false;
+                    drawer.status = Some((error, true));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn test_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.worker.is_none() {
+            window.dispatch_action(Box::new(ShowHostKeyPreview), cx);
+            return;
+        }
+        let status = match self.host(cx) {
+            Ok(_) => (
+                "Host settings are valid. SSH testing is unavailable in this build.".to_owned(),
+                false,
+            ),
+            Err(error) => (error.to_owned(), true),
+        };
+        cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |drawer, cx| {
+                drawer.status = Some(status);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn pick_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picking_key || self.pending {
+            return;
+        }
+        self.picking_key = true;
+        cx.notify();
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select a private SSH key".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = picker.await;
+            let _ = this.update_in(cx, |drawer, window, cx| {
+                drawer.picking_key = false;
+                match result {
+                    Ok(Ok(Some(paths))) if !paths.is_empty() => {
+                        drawer.identity_files = paths;
+                        drawer.status = None;
+                        let placeholder = credential_placeholder(drawer.has_saved_secret());
+                        drawer.passphrase.update(cx, |input, cx| {
+                            input.set_placeholder(placeholder, window, cx)
+                        });
+                    }
+                    Ok(Ok(_)) => {}
+                    _ => {
+                        drawer.status =
+                            Some(("The key file picker could not be opened.".into(), true))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn has_saved_secret(&self) -> bool {
+        self.original.as_ref().is_some_and(|record| {
+            record.value.has_secret
+                && record
+                    .value
+                    .host
+                    .keeps_credential(self.auth, &self.identity_files)
+        })
     }
 
     fn control(cx: &App) -> Div {
@@ -71,39 +389,18 @@ impl HostEditorDrawer {
             .child(field)
     }
 
-    fn input(label: &'static str, input: &Entity<InputState>, cx: &App) -> Div {
+    fn input(&self, label: &'static str, input: &Entity<InputState>, cx: &App) -> Div {
         Self::field(
             label,
             Self::control(cx).child(
                 mono(cx).flex_1().min_w_0().child(
                     Input::new(input)
                         .appearance(false)
+                        .disabled(self.pending)
                         .text_size(cx.theme().font_size)
                         .p_0(),
                 ),
             ),
-            cx,
-        )
-    }
-
-    fn choice(label: &'static str, value: &str, monospaced: bool, cx: &App) -> Div {
-        Self::field(
-            label,
-            Self::control(cx)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .when(monospaced, |label| {
-                            label.font_family(cx.theme().mono_font_family.clone())
-                        })
-                        .when(value == "None", |label| {
-                            label.text_color(cx.theme().muted_foreground)
-                        })
-                        .child(SharedString::from(value.to_owned())),
-                )
-                .child(icon(IconName::ChevronDown, cx.theme().secondary_foreground)),
             cx,
         )
     }
@@ -114,45 +411,44 @@ impl HostEditorDrawer {
             .gap(SPACE_SM)
             .flex_shrink_0()
             .child(section_title("General"))
-            .child(Self::input("Alias", &self.alias, cx))
+            .child(self.input("Alias", &self.alias, cx))
             .child(
                 row()
                     .gap(SPACE_SM)
-                    .child(Self::input("Hostname/IP", &self.address, cx).flex_1())
+                    .child(self.input("Hostname/IP", &self.address, cx).flex_1())
                     .child(
-                        Self::input("Port", &self.port, cx)
+                        self.input("Port", &self.port, cx)
                             .w(px(80.0))
                             .flex_shrink_0(),
                     ),
             )
-            .child(Self::choice(
-                "Folder",
-                self.host.map_or("None", |host| host.folder),
-                false,
-                cx,
-            ))
-            .child(Self::field(
-                "Tags",
-                Self::control(cx)
-                    .children(
-                        self.host
-                            .map(|host| tag(host.tag, cx).h(px(20.0)).px(SPACE_SM)),
-                    )
-                    .when(
-                        self.host.is_some_and(|host| host.folder == "Homelab"),
-                        |row| row.child(tag("homelab", cx).h(px(20.0)).px(SPACE_SM)),
-                    )
-                    .child(
-                        div()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("+ Add tag"),
-                    ),
-                cx,
-            ))
+            .child(self.input("Username", &self.user, cx))
+            .child(self.input("Folder", &self.folder, cx))
+            .child(self.input("Tags", &self.tags, cx))
     }
 
     fn authentication(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let path_label = match self.identity_files.split_first() {
+            None => "Choose key file…".into(),
+            Some((path, others)) => {
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                if others.is_empty() {
+                    name.into_owned()
+                } else {
+                    format!("{name} (+{})", others.len())
+                }
+            }
+        };
+        let full_paths = self
+            .identity_files
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
         column()
             .id("Authentication")
             .gap(SPACE_SM)
@@ -192,8 +488,11 @@ impl HostEditorDrawer {
                                 })
                                 .child(label)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.auth = method;
-                                    cx.notify();
+                                    if !this.pending {
+                                        this.auth = method;
+                                        this.clear_secret = false;
+                                        cx.notify();
+                                    }
                                 }))
                         }),
                     ),
@@ -201,25 +500,50 @@ impl HostEditorDrawer {
             .child(match self.auth {
                 AuthMethod::Key => column()
                     .gap(SPACE_SM)
-                    .child(Self::choice(
+                    .child(Self::field(
                         "Key",
-                        if self.host.is_some_and(|host| host.folder == "Homelab") {
-                            "id_ed25519_homelab"
-                        } else {
-                            "None"
-                        },
-                        true,
+                        Self::control(cx)
+                            .id("PickKey")
+                            .cursor_pointer()
+                            .child(mono(cx).flex_1().min_w_0().truncate().child(path_label))
+                            .child(icon(IconName::Folder, theme.secondary_foreground))
+                            .when(!full_paths.is_empty(), |picker| {
+                                picker.tooltip(move |window, cx| {
+                                    Tooltip::new(full_paths.clone())
+                                        .max_w(rems(24.0))
+                                        .build(window, cx)
+                                })
+                            })
+                            .on_click(
+                                cx.listener(|drawer, _, window, cx| drawer.pick_key(window, cx)),
+                            ),
                         cx,
                     ))
-                    .child(
-                        div()
-                            .text_color(theme.muted_foreground)
-                            .child("Private key stays on this device."),
-                    ),
-                AuthMethod::Agent => div()
+                    .child(self.input("Key passphrase", &self.passphrase, cx)),
+                AuthMethod::Agent => column()
                     .text_color(theme.muted_foreground)
                     .child("Use a key from the local SSH agent."),
-                AuthMethod::Password => Self::input("Password", &self.password, cx),
+                AuthMethod::Password => self.input("Password", &self.password, cx),
+            })
+            .when(self.has_saved_secret(), |section| {
+                section.child(
+                    ActionButton::element(
+                        "ClearCredential",
+                        if self.clear_secret {
+                            "Keep saved credential"
+                        } else {
+                            "Remove saved credential"
+                        },
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(|drawer, _, _, cx| {
+                        if !drawer.pending {
+                            drawer.clear_secret = !drawer.clear_secret;
+                            cx.notify();
+                        }
+                    })),
+                )
             })
     }
 
@@ -259,8 +583,19 @@ impl HostEditorDrawer {
             )
             .when(self.advanced, |section| {
                 section
-                    .child(Self::choice("Jump Host / ProxyJump", "None", false, cx))
-                    .child(Self::choice("Startup Snippet", "None", false, cx))
+                    .child(self.input("Jump Host / ProxyJump", &self.proxy_jump, cx))
+                    .child(Self::field(
+                        "Startup Snippet",
+                        Self::control(cx).child(
+                            Select::new(&self.snippet)
+                                .small()
+                                .appearance(false)
+                                .disabled(self.pending)
+                                .accessibility_label("Startup Snippet")
+                                .w_full(),
+                        ),
+                        cx,
+                    ))
                     .child(
                         row()
                             .gap(SPACE_SM)
@@ -299,10 +634,107 @@ impl HostEditorDrawer {
                                         },
                                     ))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.forward_agent = !this.forward_agent;
-                                        cx.notify();
+                                        if !this.pending {
+                                            this.forward_agent = !this.forward_agent;
+                                            cx.notify();
+                                        }
                                     })),
                             ),
+                    )
+            })
+    }
+
+    fn footer(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        column()
+            .id("StickyFooter")
+            .flex_shrink_0()
+            .bg(theme.sidebar)
+            .border_t(HAIRLINE)
+            .border_color(theme.border)
+            .children(self.status.as_ref().map(|(message, error)| {
+                div()
+                    .px(SPACE_LG)
+                    .pt(SPACE_SM)
+                    .text_color(if *error {
+                        theme.danger
+                    } else {
+                        theme.secondary_foreground
+                    })
+                    .child(message.clone())
+            }))
+            .child(if self.deleting {
+                row()
+                    .h(px(56.0))
+                    .px(SPACE_LG)
+                    .gap(SPACE_SM)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(theme.danger)
+                            .child("Delete this host?"),
+                    )
+                    .child(
+                        ActionButton::element("CancelDelete", "Cancel", false, cx).on_click(
+                            cx.listener(|drawer, _, _, cx| {
+                                if !drawer.pending {
+                                    drawer.deleting = false;
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    )
+                    .child(
+                        ActionButton::element(
+                            "ConfirmDelete",
+                            if self.pending {
+                                "Deleting…"
+                            } else {
+                                "Delete"
+                            },
+                            false,
+                            cx,
+                        )
+                        .text_color(theme.danger)
+                        .on_click(cx.listener(|drawer, _, window, cx| drawer.delete(window, cx))),
+                    )
+            } else {
+                row()
+                    .h(px(56.0))
+                    .px(SPACE_LG)
+                    .gap(SPACE_SM)
+                    .children(self.original.as_ref().map(|_| {
+                        ActionButton::element("DeleteHost", "Delete", false, cx)
+                            .text_color(theme.danger)
+                            .on_click(cx.listener(|drawer, _, _, cx| {
+                                if !drawer.pending {
+                                    drawer.deleting = true;
+                                    cx.notify();
+                                }
+                            }))
+                    }))
+                    .child(
+                        ActionButton::element("TestConnection", "Test Connection", false, cx)
+                            .flex_1()
+                            .on_click(cx.listener(|drawer, _, window, cx| {
+                                if !drawer.pending {
+                                    drawer.test_connection(window, cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        ActionButton::element(
+                            "SaveHost",
+                            if self.pending {
+                                "Saving…"
+                            } else {
+                                "Save Host"
+                            },
+                            true,
+                            cx,
+                        )
+                        .flex_1()
+                        .on_click(cx.listener(|drawer, _, window, cx| drawer.save(window, cx))),
                     )
             })
     }
@@ -311,10 +743,10 @@ impl HostEditorDrawer {
 impl Render for HostEditorDrawer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let title = self
-            .host
-            .map(|host| format!("Edit Host — {}", host.alias))
-            .unwrap_or_else(|| "Add Host".into());
+        let title = self.original.as_ref().map_or_else(
+            || "Add Host".into(),
+            |host| format!("Edit Host · {}", host.value.host.alias),
+        );
         column()
             .id("HostEditorDrawer")
             .size_full()
@@ -359,31 +791,7 @@ impl Render for HostEditorDrawer {
                     .child(separator(cx))
                     .child(self.advanced(cx)),
             )
-            .child(
-                row()
-                    .id("StickyFooter")
-                    .h(px(56.0))
-                    .px(SPACE_LG)
-                    .gap(SPACE_SM)
-                    .flex_shrink_0()
-                    .bg(theme.sidebar)
-                    .border_t(HAIRLINE)
-                    .border_color(theme.border)
-                    .child(
-                        ActionButton::element("TestConnection", "Test Connection", false, cx)
-                            .flex_1()
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(ShowHostKeyPreview), cx)
-                            }),
-                    )
-                    .child(
-                        ActionButton::element("SaveHost", "Save Host", true, cx)
-                            .flex_1()
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(CloseOverlay), cx)
-                            }),
-                    ),
-            )
+            .child(self.footer(cx))
     }
 }
 
@@ -392,4 +800,21 @@ fn section_title(label: impl Into<SharedString>) -> Div {
         .text_size(px(13.0))
         .font_weight(FontWeight::MEDIUM)
         .child(label.into())
+}
+
+fn credential_placeholder(saved: bool) -> &'static str {
+    if saved {
+        "Leave blank to keep saved credential"
+    } else {
+        "Optional"
+    }
+}
+
+fn split_field(value: &str, delimiter: char) -> Vec<String> {
+    value
+        .split(delimiter)
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect()
 }

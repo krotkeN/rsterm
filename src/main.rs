@@ -2,13 +2,24 @@ mod app;
 pub mod theme;
 mod ui;
 
-use std::borrow::Cow;
+use std::{borrow::Cow, io, path::PathBuf};
 
 use gpui_kit::component::ThemeMode;
 use gpui_kit::*;
 use ui::WorkspaceMain;
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let vault_path = std::env::var_os("RSTERM_VAULT_PATH").map(PathBuf::from);
+    if vault_path
+        .as_ref()
+        .is_some_and(|path| path.as_os_str().is_empty())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "RSTERM_VAULT_PATH must name a SQLite file.",
+        )
+        .into());
+    }
     tracing_subscriber::fmt().try_init()?;
     let _runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -42,7 +53,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     ..Default::default()
                 },
                 cx,
-                move |window, cx| cx.new(|cx| WorkspaceMain::new(states_preview, window, cx)),
+                move |window, cx| {
+                    cx.new(|cx| WorkspaceMain::new(states_preview, vault_path, window, cx))
+                },
             )
             .detach_and_log_err(cx);
             cx.activate(true);

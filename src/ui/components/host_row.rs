@@ -1,9 +1,10 @@
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::theme::tokens::{RADIUS_SM, SPACE_SM, SPACE_XS};
-use crate::ui::{HAIRLINE, column, dot, mono, preview::Host, row, tag};
+use crate::ui::{HAIRLINE, column, dot, mono, row, tag};
+use rsterm::domain::host::{Host, RecordId};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui) enum HostRowState {
@@ -15,12 +16,21 @@ pub(in crate::ui) enum HostRowState {
 pub(in crate::ui) struct HostRow;
 
 impl HostRow {
-    pub fn element(host: Host, state: HostRowState, in_sidebar: bool, cx: &App) -> Stateful<Div> {
+    pub fn element(
+        id: RecordId,
+        host: &Host,
+        label: Option<&str>,
+        state: HostRowState,
+        in_sidebar: bool,
+        cx: &App,
+    ) -> Stateful<Div> {
         let theme = cx.theme();
         let selected = state == HostRowState::Selected;
         let background = theme.popover;
+        let endpoint = host.endpoint();
+        let description = format!("{}\n{endpoint}", host.alias);
         row()
-            .id((ElementId::from("HostRow"), host.alias))
+            .id(("HostRow", id as usize))
             .h(px(52.0))
             .w_full()
             .flex_shrink_0()
@@ -34,12 +44,13 @@ impl HostRow {
             .when(in_sidebar, |row| {
                 row.cursor_pointer()
                     .hover(move |style| style.bg(background))
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(description.clone())
+                            .max_w(rems(24.0))
+                            .build(window, cx)
+                    })
             })
-            .child(dot(if in_sidebar && host.latency.is_some() {
-                theme.success
-            } else {
-                theme.muted_foreground
-            }))
+            .child(dot(theme.muted_foreground))
             .child(
                 column()
                     .flex_1()
@@ -53,15 +64,19 @@ impl HostRow {
                             } else {
                                 theme.foreground
                             })
-                            .child(host.alias),
+                            .child(host.alias.clone()),
                     )
                     .child(
                         mono(cx)
                             .truncate()
                             .text_color(theme.secondary_foreground)
-                            .child(host.endpoint()),
+                            .child(endpoint),
                     ),
             )
-            .child(tag(host.tag, cx))
+            .children(label.map(|label| {
+                tag(SharedString::from(label.to_owned()), cx)
+                    .max_w(px(68.0))
+                    .overflow_hidden()
+            }))
     }
 }

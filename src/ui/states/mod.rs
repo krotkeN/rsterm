@@ -4,12 +4,13 @@ mod host_key_dialog;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
+use rsterm::domain::host::{AuthMethod, Folder, Host, HostRecord, Saved};
+use rsterm::storage::vault::VaultSnapshot;
 
 use crate::theme::tokens::{RADIUS_LG, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
 use crate::ui::{
     HAIRLINE, column,
     components::{HostRow, HostRowState, TabItem, TabItemState},
-    preview::PROXMOX,
     row,
 };
 
@@ -21,6 +22,40 @@ pub(super) use self::{
 pub(super) struct StatesReference;
 
 impl StatesReference {
+    pub fn vault() -> VaultSnapshot {
+        VaultSnapshot {
+            hosts: vec![Saved {
+                id: 1,
+                value: HostRecord {
+                    host: preview_host(),
+                    folder: Some(1),
+                    tags: vec![1, 2],
+                    startup_snippet: None,
+                    has_secret: false,
+                },
+            }],
+            folders: vec![Saved {
+                id: 1,
+                value: Folder {
+                    name: "Homelab".into(),
+                    parent: None,
+                },
+            }],
+            tags: vec![
+                Saved {
+                    id: 1,
+                    value: "pve".into(),
+                },
+                Saved {
+                    id: 2,
+                    value: "homelab".into(),
+                },
+            ],
+            recent: vec![1],
+            ..VaultSnapshot::default()
+        }
+    }
+
     pub fn element(focus: &FocusHandle, cx: &App) -> impl IntoElement {
         column()
             .id("StatesReference")
@@ -34,7 +69,7 @@ impl StatesReference {
                     .max_w_full()
                     .flex_shrink_0()
                     .gap(SPACE_LG)
-                    .child(EmptyVaultState::element(cx))
+                    .child(EmptyVaultState::element(false, cx))
                     .child(HostKeyVerifyDialog::element(cx))
                     .child(ConnectionErrorBanner::element(cx))
                     .child(Self::variants(cx)),
@@ -43,6 +78,7 @@ impl StatesReference {
 
     fn variants(cx: &App) -> impl IntoElement {
         let theme = cx.theme();
+        let host = preview_host();
         card(cx)
             .id("ComponentVariantsStrip")
             .child(
@@ -79,7 +115,14 @@ impl StatesReference {
                                     .child(
                                         div().text_color(theme.secondary_foreground).child(label),
                                     )
-                                    .child(HostRow::element(PROXMOX, state, false, cx))
+                                    .child(HostRow::element(
+                                        0,
+                                        &host,
+                                        Some("pve"),
+                                        state,
+                                        false,
+                                        cx,
+                                    ))
                             }),
                         ),
                     ),
@@ -108,13 +151,30 @@ impl StatesReference {
                                         div().text_color(theme.secondary_foreground).child(label),
                                     )
                                     .child(
-                                        TabItem::element(PROXMOX.alias, state, cx)
-                                            .child(TabItem::close_icon(cx)),
+                                        TabItem::element(
+                                            0,
+                                            host.alias.clone(),
+                                            state,
+                                            state != TabItemState::Disconnected,
+                                            cx,
+                                        )
+                                        .child(TabItem::close_icon(cx)),
                                     )
                             }),
                         ),
                     ),
             )
+    }
+}
+
+fn preview_host() -> Host {
+    Host {
+        alias: "proxmox-home".into(),
+        address: "192.168.1.10".into(),
+        user: Some("root".into()),
+        auth: AuthMethod::Key,
+        identity_files: vec!["id_ed25519_homelab".into()],
+        ..Host::default()
     }
 }
 

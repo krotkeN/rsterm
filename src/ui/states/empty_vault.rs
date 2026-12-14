@@ -2,14 +2,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
-use crate::app::AddHost;
+use crate::app::{AddHost, ImportSshConfig};
 use crate::theme::tokens::{RADIUS_LG, SPACE_MD, SPACE_SM, SPACE_XS};
 use crate::ui::{column, components::ActionButton, icon, row};
 
 pub(in crate::ui) struct EmptyVaultState;
 
 impl EmptyVaultState {
-    pub fn element(cx: &App) -> impl IntoElement {
+    pub fn element(importing: bool, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         super::card(cx)
             .id("EmptyVaultState")
@@ -28,6 +28,7 @@ impl EmptyVaultState {
                     .child(
                         column()
                             .gap(SPACE_XS)
+                            .flex_1()
                             .child(
                                 div()
                                     .text_size(px(13.0))
@@ -45,12 +46,21 @@ impl EmptyVaultState {
                 row()
                     .justify_end()
                     .gap(SPACE_SM)
-                    .child(ActionButton::element(
-                        "Import",
-                        "Import ~/.ssh/config",
-                        false,
-                        cx,
-                    ))
+                    .child(
+                        ActionButton::element(
+                            "Import",
+                            if importing {
+                                "Importing…"
+                            } else {
+                                "Import ~/.ssh/config"
+                            },
+                            false,
+                            cx,
+                        )
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(ImportSshConfig), cx)
+                        }),
+                    )
                     .child(
                         ActionButton::element("AddHost", "Add Host", true, cx).on_click(
                             |_, window, cx| window.dispatch_action(Box::new(AddHost), cx),

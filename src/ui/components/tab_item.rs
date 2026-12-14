@@ -16,7 +16,13 @@ pub(in crate::ui) enum TabItemState {
 pub(in crate::ui) struct TabItem;
 
 impl TabItem {
-    pub fn element(alias: &'static str, state: TabItemState, cx: &App) -> Stateful<Div> {
+    pub fn element(
+        id: usize,
+        alias: impl Into<SharedString>,
+        state: TabItemState,
+        connected: bool,
+        cx: &App,
+    ) -> Stateful<Div> {
         let theme = cx.theme();
         let color = match state {
             TabItemState::Inactive => theme.foreground,
@@ -24,7 +30,7 @@ impl TabItem {
             TabItemState::Disconnected => theme.muted_foreground,
         };
         row()
-            .id((ElementId::from("TabItem"), alias))
+            .id(("TabItem", id))
             .h(px(36.0))
             .gap(SPACE_SM)
             .px(SPACE_MD)
@@ -39,12 +45,20 @@ impl TabItem {
                     .border_r(HAIRLINE)
                     .border_color(theme.border)
             })
-            .child(dot(if state == TabItemState::Disconnected {
+            .child(dot(if connected {
+                theme.success
+            } else if state == TabItemState::Disconnected {
                 theme.danger
             } else {
-                theme.success
+                theme.muted_foreground
             }))
-            .child(mono(cx).min_w_0().truncate().text_color(color).child(alias))
+            .child(
+                mono(cx)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(color)
+                    .child(alias.into()),
+            )
     }
 
     pub fn close_icon(cx: &App) -> Stateful<Div> {

@@ -1,0 +1,810 @@
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
+
+use chacha20poly1305::{
+    XChaCha20Poly1305, XNonce,
+    aead::{Aead, KeyInit, Payload},
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::{Serialize, de::DeserializeOwned};
+use zeroize::Zeroizing;
+
+use crate::domain::{
+    host::{AuthMethod, Folder, Host, HostPlacement, HostRecord, KnownHostKey, RecordId, Saved},
+    snippet::Snippet,
+};
+
+use super::keyring::{NativeSecretStore, Secret, SecretStore, SecretStoreError};
+
+const MASTER_KEY: &str = "master-key-v1";
+const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+const NONCE_SIZE: usize = 24;
+const CHECK_VALUE: &[u8] = b"rsterm vault v1";
+
+const INITIAL_SCHEMA: &str = "
+    CREATE TABLE vault_check (id INTEGER PRIMARY KEY CHECK (id = 1), payload BLOB NOT NULL);
+    CREATE TABLE folders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        parent INTEGER REFERENCES folders(id) ON DELETE CASCADE,
+        payload BLOB NOT NULL
+    );
+    CREATE TABLE tags (id INTEGER PRIMARY KEY AUTOINCREMENT, payload BLOB NOT NULL);
+    CREATE TABLE snippets (id INTEGER PRIMARY KEY AUTOINCREMENT, payload BLOB NOT NULL);
+    CREATE TABLE known_host_keys (id INTEGER PRIMARY KEY AUTOINCREMENT, payload BLOB NOT NULL);
+    CREATE TABLE hosts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        folder INTEGER REFERENCES folders(id) ON DELETE SET NULL,
+        startup_snippet INTEGER REFERENCES snippets(id) ON DELETE SET NULL,
+        last_used INTEGER,
+        payload BLOB NOT NULL
+    );
+    CREATE TABLE host_tags (
+        host INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+        tag INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+        PRIMARY KEY (host, tag)
+    );
+    CREATE TABLE retired_credentials (name TEXT PRIMARY KEY);
+";
+const MIGRATIONS: &[&str] = &[INITIAL_SCHEMA];
+
+#[derive(Debug, thiserror::Error)]
+pub enum VaultError {
+    #[error("The application data directory is unavailable.")]
+    AppDataUnavailable,
+    #[error("The vault directory could not be created.")]
+    CreateDirectory(#[source] std::io::Error),
+    #[error("The vault database could not complete the operation.")]
+    Database(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Keyring(#[from] SecretStoreError),
+    #[error("The vault master key is missing from the credential store.")]
+    MissingKey,
+    #[error("The vault could not authenticate its encrypted data.")]
+    Authentication,
+    #[error("The vault record format is invalid.")]
+    Encoding,
+    #[error("The operating system could not supply secure randomness.")]
+    Random,
+    #[error("This vault was created by a newer version of rsterm.")]
+    NewerSchema,
+    #[error("The selected record no longer exists.")]
+    NotFound,
+    #[error("A host with this alias already exists.")]
+    DuplicateAlias,
+    #[error("A key entry for this host and algorithm already exists.")]
+    DuplicateHostKey,
+    #[error("A folder cannot contain itself.")]
+    FolderCycle,
+    #[error("{0}")]
+    Invalid(&'static str),
+}
+
+type Result<T> = std::result::Result<T, VaultError>;
+
+#[derive(Default)]
+pub struct VaultSnapshot {
+    pub hosts: Vec<Saved<HostRecord>>,
+    pub folders: Vec<Saved<Folder>>,
+    pub tags: Vec<Saved<String>>,
+    pub snippets: Vec<Saved<Snippet>>,
+    pub recent: Vec<RecordId>,
+}
+
+impl VaultSnapshot {
+    pub fn folder_path(&self, mut folder: Option<RecordId>) -> Vec<String> {
+        let mut path = Vec::new();
+        while let Some(entry) = folder.and_then(|id| self.folders.iter().find(|f| f.id == id)) {
+            path.push(entry.value.name.clone());
+            folder = entry.value.parent;
+        }
+        path.reverse();
+        path
+    }
+
+    pub fn tag_names<'a>(&'a self, ids: &'a [RecordId]) -> impl Iterator<Item = &'a str> + Clone {
+        self.tags
+            .iter()
+            .filter(|tag| ids.contains(&tag.id))
+            .map(|tag| tag.value.as_str())
+    }
+}
+
+pub enum SecretChange {
+    Keep,
+    Set(Secret),
+    Remove,
+}
+
+pub struct Vault {
+    connection: Connection,
+    cipher: XChaCha20Poly1305,
+    secrets: Arc<dyn SecretStore>,
+}
+
+impl Vault {
+    pub fn open_native() -> Result<Self> {
+        let directory = dirs::data_local_dir().ok_or(VaultError::AppDataUnavailable)?;
+        Self::open(
+            &directory.join("rsterm").join("vault.sqlite3"),
+            Arc::new(NativeSecretStore::default()),
+        )
+    }
+
+    /// Alternate vaults use a separate credential namespace from the app-data vault.
+    pub fn open_native_at(path: &Path) -> Result<Self> {
+        Self::open(path, Arc::new(NativeSecretStore::alternate_vault()))
+    }
+
+    pub fn open(path: &Path, secrets: Arc<dyn SecretStore>) -> Result<Self> {
+        if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
+            fs::create_dir_all(parent).map_err(VaultError::CreateDirectory)?;
+        }
+        Self::initialize(Connection::open(path)?, secrets)
+    }
+
+    pub fn in_memory(secrets: Arc<dyn SecretStore>) -> Result<Self> {
+        Self::initialize(Connection::open_in_memory()?, secrets)
+    }
+
+    fn initialize(mut connection: Connection, secrets: Arc<dyn SecretStore>) -> Result<Self> {
+        connection.busy_timeout(Duration::from_secs(5))?;
+        connection.pragma_update(None, "foreign_keys", true)?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if !(0..=SCHEMA_VERSION).contains(&version) {
+            return Err(VaultError::NewerSchema);
+        }
+
+        let key = match secrets.get(MASTER_KEY)? {
+            Some(key) => key,
+            None if version == 0 => {
+                let mut key = Zeroizing::new(vec![0; 32]);
+                getrandom::fill(&mut key).map_err(|_| VaultError::Random)?;
+                secrets.set(MASTER_KEY, &key)?;
+                key
+            }
+            None => return Err(VaultError::MissingKey),
+        };
+        let cipher =
+            XChaCha20Poly1305::new_from_slice(&key).map_err(|_| VaultError::Authentication)?;
+
+        if version != 0 {
+            let check: Vec<u8> =
+                tx.query_row("SELECT payload FROM vault_check WHERE id = 1", [], |row| {
+                    row.get(0)
+                })?;
+            if open(&cipher, "vault_check:1", &check)?.as_slice() != CHECK_VALUE {
+                return Err(VaultError::Authentication);
+            }
+        }
+        for (index, migration) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+            tx.execute_batch(migration)?;
+            tx.pragma_update(None, "user_version", index as i64 + 1)?;
+        }
+        if version == 0 {
+            let check = seal(&cipher, "vault_check:1", CHECK_VALUE)?;
+            tx.execute("INSERT INTO vault_check VALUES (1, ?1)", [check])?;
+        }
+        tx.commit()?;
+        let vault = Self {
+            connection,
+            cipher,
+            secrets,
+        };
+        vault.purge_retired_credentials();
+        Ok(vault)
+    }
+
+    pub fn snapshot(&mut self) -> Result<VaultSnapshot> {
+        let tx = self.connection.transaction()?;
+        let tags = list_records(&tx, &self.cipher, Table::Tags)?;
+        let mut links = HashMap::<RecordId, Vec<RecordId>>::new();
+        let mut statement = tx.prepare("SELECT host, tag FROM host_tags ORDER BY tag")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        for entry in rows {
+            let (host, tag) = entry?;
+            links.entry(host).or_default().push(tag);
+        }
+        let mut recent = Vec::new();
+        let mut hosts = Vec::new();
+        let mut statement = tx.prepare(
+            "SELECT id, payload, folder, startup_snippet, last_used FROM hosts ORDER BY last_used DESC, id",
+        )?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let id = row.get(0)?;
+            let data: HostData =
+                decode_record(&self.cipher, Table::Hosts, id, &row.get::<_, Vec<u8>>(1)?)?;
+            if row.get::<_, Option<i64>>(4)?.is_some() {
+                recent.push(id);
+            }
+            hosts.push(Saved {
+                id,
+                value: HostRecord {
+                    host: data.host,
+                    folder: row.get(2)?,
+                    tags: links.remove(&id).unwrap_or_default(),
+                    startup_snippet: row.get(3)?,
+                    has_secret: data.credential.is_some(),
+                },
+            });
+        }
+        hosts.sort_by_cached_key(|host| host.value.host.alias.to_lowercase());
+        Ok(VaultSnapshot {
+            hosts,
+            folders: folders(&tx, &self.cipher)?,
+            tags,
+            snippets: list_records(&tx, &self.cipher, Table::Snippets)?,
+            recent,
+        })
+    }
+
+    pub fn save_host(
+        &mut self,
+        id: Option<RecordId>,
+        host: Host,
+        placement: &HostPlacement,
+        secret: SecretChange,
+    ) -> Result<RecordId> {
+        validate_host(&host)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let known_hosts = list_records::<HostData>(&tx, &self.cipher, Table::Hosts)?;
+        if known_hosts.iter().any(|entry| {
+            Some(entry.id) != id && folded(&entry.value.host.alias) == folded(&host.alias)
+        }) {
+            return Err(VaultError::DuplicateAlias);
+        }
+        let previous = id
+            .map(|id| {
+                known_hosts
+                    .into_iter()
+                    .find(|entry| entry.id == id)
+                    .map(|entry| entry.value)
+                    .ok_or(VaultError::NotFound)
+            })
+            .transpose()?;
+        let mut folder = None;
+        let existing_folders = folders(&tx, &self.cipher)?;
+        for name in &placement.folder_path {
+            folder = Some(find_or_create_folder(
+                &tx,
+                &self.cipher,
+                &existing_folders,
+                folder,
+                name,
+            )?);
+        }
+        let existing_tags = list_records::<String>(&tx, &self.cipher, Table::Tags)?;
+        let mut tags = HashSet::new();
+        let mut seen_labels = HashSet::new();
+        for name in &placement.tags {
+            validate_tag(name)?;
+            if seen_labels.insert(folded(name)) {
+                let id = match existing_tags
+                    .iter()
+                    .find(|tag| folded(&tag.value) == folded(name))
+                {
+                    Some(tag) => tag.id,
+                    None => put_record(&tx, &self.cipher, Table::Tags, None, &name.trim())?,
+                };
+                tags.insert(id);
+            }
+        }
+
+        let old_credential = previous
+            .as_ref()
+            .and_then(|entry| entry.credential.as_deref());
+        let pending = match (&secret, host.auth) {
+            (SecretChange::Set(value), AuthMethod::Key | AuthMethod::Password)
+                if !value.is_empty() =>
+            {
+                let mut id = [0; 16];
+                getrandom::fill(&mut id).map_err(|_| VaultError::Random)?;
+                Some((format!("host-{:032x}", u128::from_le_bytes(id)), value))
+            }
+            (SecretChange::Set(_), _) => {
+                return Err(VaultError::Invalid(
+                    "Choose SSH Key or Password and supply a credential.",
+                ));
+            }
+            _ => None,
+        };
+        let credential = if let Some((name, _)) = &pending {
+            Some(name.clone())
+        } else if matches!(secret, SecretChange::Keep)
+            && previous
+                .as_ref()
+                .is_some_and(|entry| entry.host.keeps_credential(host.auth, &host.identity_files))
+        {
+            old_credential.map(str::to_owned)
+        } else {
+            None
+        };
+        if let Some(name) = old_credential.filter(|name| Some(*name) != credential.as_deref()) {
+            retire_credential(&tx, name)?;
+        }
+
+        let data = HostData {
+            host,
+            credential,
+            imported_alias: previous.and_then(|entry| entry.imported_alias),
+        };
+        let id = put_record(&tx, &self.cipher, Table::Hosts, id, &data)?;
+        tx.execute(
+            "UPDATE hosts SET folder = ?1, startup_snippet = ?2 WHERE id = ?3",
+            params![folder, placement.startup_snippet, id],
+        )?;
+        tx.execute("DELETE FROM host_tags WHERE host = ?1", [id])?;
+        for tag in tags {
+            tx.execute("INSERT INTO host_tags VALUES (?1, ?2)", params![id, tag])?;
+        }
+
+        if let Some((name, value)) = &pending
+            && let Err(error) = self.secrets.set(name, value)
+        {
+            let _ = self.secrets.remove(name);
+            return Err(error.into());
+        }
+        if let Err(error) = tx.commit() {
+            if let Some((name, _)) = pending {
+                let _ = self.secrets.remove(&name);
+            }
+            return Err(error.into());
+        }
+        self.purge_retired_credentials();
+        Ok(id)
+    }
+
+    pub fn host_secret(&self, id: RecordId) -> Result<Option<Secret>> {
+        let data: HostData = read_record(&self.connection, &self.cipher, Table::Hosts, id)?;
+        match data.credential {
+            Some(name) => Ok(self.secrets.get(&name)?),
+            None => Ok(None),
+        }
+    }
+
+    pub fn delete_host(&mut self, id: RecordId) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let data: HostData = read_record(&tx, &self.cipher, Table::Hosts, id)?;
+        if let Some(name) = data.credential {
+            retire_credential(&tx, &name)?;
+        }
+        delete_record(&tx, Table::Hosts, id)?;
+        tx.commit()?;
+        self.purge_retired_credentials();
+        Ok(())
+    }
+
+    fn purge_retired_credentials(&self) {
+        // The metadata change has already committed. Leave inaccessible entries queued for retry.
+        let _ = (|| -> Result<()> {
+            let mut query = self
+                .connection
+                .prepare("SELECT name FROM retired_credentials")?;
+            let names = query
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for name in names {
+                if self.secrets.remove(&name).is_ok() {
+                    self.connection
+                        .execute("DELETE FROM retired_credentials WHERE name = ?1", [name])?;
+                }
+            }
+            Ok(())
+        })();
+    }
+
+    pub fn mark_host_used(&self, id: RecordId) -> Result<()> {
+        let changed = self.connection.execute(
+            "UPDATE hosts SET last_used = (SELECT COALESCE(MAX(last_used), 0) + 1 FROM hosts) WHERE id = ?1",
+            [id],
+        )?;
+        require_changed(changed)
+    }
+
+    pub fn import_hosts(&mut self, hosts: Vec<Host>) -> Result<ImportReport> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut aliases = list_records::<HostData>(&tx, &self.cipher, Table::Hosts)?
+            .into_iter()
+            .flat_map(|record| {
+                [
+                    Some(folded(&record.value.host.alias)),
+                    record.value.imported_alias,
+                ]
+                .into_iter()
+                .flatten()
+            })
+            .collect::<HashSet<_>>();
+        let mut report = ImportReport::default();
+        for host in hosts {
+            validate_host(&host)?;
+            let alias = folded(&host.alias);
+            if aliases.insert(alias.clone()) {
+                let data = HostData {
+                    host,
+                    credential: None,
+                    imported_alias: Some(alias),
+                };
+                put_record(&tx, &self.cipher, Table::Hosts, None, &data)?;
+                report.added += 1;
+            } else {
+                report.skipped += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(report)
+    }
+
+    pub fn save_folder(&mut self, id: Option<RecordId>, folder: &Folder) -> Result<RecordId> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let all = folders(&tx, &self.cipher)?;
+        let mut ancestor = folder.parent;
+        while let Some(parent) = ancestor {
+            if Some(parent) == id {
+                return Err(VaultError::FolderCycle);
+            }
+            ancestor = all
+                .iter()
+                .find(|entry| entry.id == parent)
+                .ok_or(VaultError::NotFound)?
+                .value
+                .parent;
+        }
+        if all.iter().any(|entry| {
+            Some(entry.id) != id
+                && entry.value.parent == folder.parent
+                && folded(&entry.value.name) == folded(&folder.name)
+        }) {
+            return Err(VaultError::Invalid(
+                "A folder with this name already exists here.",
+            ));
+        }
+        let id = put_folder(&tx, &self.cipher, id, folder.parent, &folder.name)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn delete_folder(&self, id: RecordId) -> Result<()> {
+        // Descendant folders are removed with their parent. Their hosts are retained ungrouped.
+        delete_record(&self.connection, Table::Folders, id)
+    }
+
+    pub fn save_tag(&mut self, id: Option<RecordId>, name: &str) -> Result<RecordId> {
+        let name = name.trim();
+        validate_tag(name)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if list_records::<String>(&tx, &self.cipher, Table::Tags)?
+            .iter()
+            .any(|tag| Some(tag.id) != id && folded(&tag.value) == folded(name))
+        {
+            return Err(VaultError::Invalid("A tag with this name already exists."));
+        }
+        let id = put_record(&tx, &self.cipher, Table::Tags, id, &name)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn delete_tag(&self, id: RecordId) -> Result<()> {
+        delete_record(&self.connection, Table::Tags, id)
+    }
+
+    pub fn save_snippet(&mut self, id: Option<RecordId>, snippet: &Snippet) -> Result<RecordId> {
+        if snippet.name.trim().is_empty() || snippet.command.trim().is_empty() {
+            return Err(VaultError::Invalid("A snippet needs a name and a command."));
+        }
+        let tx = self.connection.transaction()?;
+        let id = put_record(&tx, &self.cipher, Table::Snippets, id, snippet)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn delete_snippet(&self, id: RecordId) -> Result<()> {
+        delete_record(&self.connection, Table::Snippets, id)
+    }
+
+    pub fn known_host_keys(&self) -> Result<Vec<Saved<KnownHostKey>>> {
+        list_records(&self.connection, &self.cipher, Table::KnownKeys)
+    }
+
+    pub fn save_known_host_key(
+        &mut self,
+        id: Option<RecordId>,
+        key: &KnownHostKey,
+    ) -> Result<RecordId> {
+        if key.address.trim().is_empty()
+            || key.port == 0
+            || key.algorithm.trim().is_empty()
+            || key.fingerprint.trim().is_empty()
+        {
+            return Err(VaultError::Invalid(
+                "A known host key needs an address, port, algorithm and fingerprint.",
+            ));
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if list_records::<KnownHostKey>(&tx, &self.cipher, Table::KnownKeys)?
+            .iter()
+            .any(|entry| {
+                Some(entry.id) != id
+                    && folded(&entry.value.address) == folded(&key.address)
+                    && entry.value.port == key.port
+                    && entry.value.algorithm == key.algorithm
+            })
+        {
+            return Err(VaultError::DuplicateHostKey);
+        }
+        let id = put_record(&tx, &self.cipher, Table::KnownKeys, id, key)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn delete_known_host_key(&self, id: RecordId) -> Result<()> {
+        delete_record(&self.connection, Table::KnownKeys, id)
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ImportReport {
+    pub added: usize,
+    pub skipped: usize,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HostData {
+    host: Host,
+    credential: Option<String>,
+    #[serde(default)]
+    imported_alias: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Table {
+    Folders,
+    Tags,
+    Snippets,
+    Hosts,
+    KnownKeys,
+}
+
+impl Table {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Folders => "folders",
+            Self::Tags => "tags",
+            Self::Snippets => "snippets",
+            Self::Hosts => "hosts",
+            Self::KnownKeys => "known_host_keys",
+        }
+    }
+
+    fn aad(self, id: RecordId) -> String {
+        format!("{}:{id}", self.name())
+    }
+}
+
+fn folders(connection: &Connection, cipher: &XChaCha20Poly1305) -> Result<Vec<Saved<Folder>>> {
+    let mut statement =
+        connection.prepare("SELECT id, parent, payload FROM folders ORDER BY id")?;
+    let mut rows = statement.query([])?;
+    let mut folders = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id = row.get(0)?;
+        folders.push(Saved {
+            id,
+            value: Folder {
+                parent: row.get(1)?,
+                name: decode_record(cipher, Table::Folders, id, &row.get::<_, Vec<u8>>(2)?)?,
+            },
+        });
+    }
+    folders.sort_by_cached_key(|folder| folder.value.name.to_lowercase());
+    Ok(folders)
+}
+
+fn find_or_create_folder(
+    connection: &Transaction<'_>,
+    cipher: &XChaCha20Poly1305,
+    existing: &[Saved<Folder>],
+    parent: Option<RecordId>,
+    name: &str,
+) -> Result<RecordId> {
+    match existing
+        .iter()
+        .find(|entry| entry.value.parent == parent && folded(&entry.value.name) == folded(name))
+    {
+        Some(entry) => Ok(entry.id),
+        None => put_folder(connection, cipher, None, parent, name),
+    }
+}
+
+fn put_folder(
+    tx: &Transaction<'_>,
+    cipher: &XChaCha20Poly1305,
+    id: Option<RecordId>,
+    parent: Option<RecordId>,
+    name: &str,
+) -> Result<RecordId> {
+    let name = name.trim();
+    if name.is_empty() || name.contains('/') {
+        return Err(VaultError::Invalid(
+            "Use a nonempty folder name without slashes.",
+        ));
+    }
+    let id = put_record(tx, cipher, Table::Folders, id, &name)?;
+    tx.execute(
+        "UPDATE folders SET parent = ?1 WHERE id = ?2",
+        params![parent, id],
+    )?;
+    Ok(id)
+}
+
+fn retire_credential(tx: &Transaction<'_>, name: &str) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO retired_credentials VALUES (?1)",
+        [name],
+    )?;
+    Ok(())
+}
+
+fn validate_host(host: &Host) -> Result<()> {
+    if host.alias.trim().is_empty() || host.address.trim().is_empty() {
+        return Err(VaultError::Invalid(
+            "Enter an alias and a hostname or IP address.",
+        ));
+    }
+    if host.port == 0 {
+        return Err(VaultError::Invalid("Enter a port between 1 and 65535."));
+    }
+    Ok(())
+}
+
+fn validate_tag(name: &str) -> Result<()> {
+    if name.trim().is_empty() || name.contains(',') {
+        return Err(VaultError::Invalid(
+            "Use a nonempty tag name without commas.",
+        ));
+    }
+    Ok(())
+}
+
+fn folded(value: &str) -> String {
+    value.trim().to_lowercase()
+}
+
+fn require_changed(changed: usize) -> Result<()> {
+    if changed == 0 {
+        return Err(VaultError::NotFound);
+    }
+    Ok(())
+}
+
+fn put_record<T: Serialize>(
+    tx: &Transaction<'_>,
+    cipher: &XChaCha20Poly1305,
+    table: Table,
+    id: Option<RecordId>,
+    value: &T,
+) -> Result<RecordId> {
+    let name = table.name();
+    let id = match id {
+        Some(id) => id,
+        None => {
+            tx.execute(&format!("INSERT INTO {name} (payload) VALUES (X'')"), [])?;
+            tx.last_insert_rowid()
+        }
+    };
+    let bytes = Zeroizing::new(serde_json::to_vec(value).map_err(|_| VaultError::Encoding)?);
+    let sealed = seal(cipher, &table.aad(id), &bytes)?;
+    require_changed(tx.execute(
+        &format!("UPDATE {name} SET payload = ?1 WHERE id = ?2"),
+        params![sealed, id],
+    )?)?;
+    Ok(id)
+}
+
+fn read_record<T: DeserializeOwned>(
+    connection: &Connection,
+    cipher: &XChaCha20Poly1305,
+    table: Table,
+    id: RecordId,
+) -> Result<T> {
+    let bytes: Vec<u8> = connection
+        .query_row(
+            &format!("SELECT payload FROM {} WHERE id = ?1", table.name()),
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(VaultError::NotFound)?;
+    decode_record(cipher, table, id, &bytes)
+}
+
+fn list_records<T: DeserializeOwned>(
+    connection: &Connection,
+    cipher: &XChaCha20Poly1305,
+    table: Table,
+) -> Result<Vec<Saved<T>>> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT id, payload FROM {} ORDER BY id",
+        table.name()
+    ))?;
+    let mut rows = statement.query([])?;
+    let mut records = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id = row.get(0)?;
+        records.push(Saved {
+            id,
+            value: decode_record(cipher, table, id, &row.get::<_, Vec<u8>>(1)?)?,
+        });
+    }
+    Ok(records)
+}
+
+fn delete_record(connection: &Connection, table: Table, id: RecordId) -> Result<()> {
+    require_changed(
+        connection.execute(&format!("DELETE FROM {} WHERE id = ?1", table.name()), [id])?,
+    )
+}
+
+fn decode_record<T: DeserializeOwned>(
+    cipher: &XChaCha20Poly1305,
+    table: Table,
+    id: RecordId,
+    bytes: &[u8],
+) -> Result<T> {
+    let plaintext = open(cipher, &table.aad(id), bytes)?;
+    serde_json::from_slice(&plaintext).map_err(|_| VaultError::Encoding)
+}
+
+fn seal(cipher: &XChaCha20Poly1305, aad: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
+    let mut nonce = [0; NONCE_SIZE];
+    getrandom::fill(&mut nonce).map_err(|_| VaultError::Random)?;
+    let ciphertext = cipher
+        .encrypt(
+            &XNonce::from(nonce),
+            Payload {
+                msg: plaintext,
+                aad: aad.as_bytes(),
+            },
+        )
+        .map_err(|_| VaultError::Authentication)?;
+    let mut output = Vec::with_capacity(nonce.len() + ciphertext.len());
+    output.extend_from_slice(&nonce);
+    output.extend_from_slice(&ciphertext);
+    Ok(output)
+}
+
+fn open(cipher: &XChaCha20Poly1305, aad: &str, bytes: &[u8]) -> Result<Secret> {
+    let (nonce, ciphertext) = bytes
+        .split_first_chunk::<NONCE_SIZE>()
+        .ok_or(VaultError::Authentication)?;
+    cipher
+        .decrypt(
+            &XNonce::from(*nonce),
+            Payload {
+                msg: ciphertext,
+                aad: aad.as_bytes(),
+            },
+        )
+        .map(Zeroizing::new)
+        .map_err(|_| VaultError::Authentication)
+}
+
+#[cfg(test)]
+mod tests;
