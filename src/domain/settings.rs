@@ -28,8 +28,19 @@ pub const DEFAULT_KEEPALIVE_SECONDS: u64 = 30;
 pub const MAX_KEEPALIVE_SECONDS: u64 = 3_600;
 pub const DEFAULT_SSH_PORT: u16 = 22;
 /// Minimum width (in logical px) shared identically by `HostSidebar`, center `TerminalPane`,
-/// and right-docked `SftpPane` (as well as the minimum height for bottom-docked `SftpPane`).
+/// and right-docked `SftpPane`.
 pub const MIN_PANE_WIDTH: f32 = 220.0;
+/// Maximum default width (in logical px) for unset (`None`) side panes so the center terminal
+/// remains dominant on large displays.
+pub const MAX_DEFAULT_SIDE_PANE_WIDTH: f32 = 300.0;
+/// Default share of workspace width assigned to each unset (`None`) side pane (`20%`).
+pub const DEFAULT_SIDE_PANE_RATIO: f32 = 0.20;
+/// Minimum height (in logical px) for bottom-docked `SftpPane`.
+pub const MIN_BOTTOM_PANE_HEIGHT: f32 = 180.0;
+/// Maximum default height (in logical px) for unset (`None`) bottom-docked `SftpPane`.
+pub const MAX_DEFAULT_BOTTOM_PANE_HEIGHT: f32 = 320.0;
+/// Default share of workspace height assigned to an unset (`None`) bottom-docked `SftpPane` (`30%`).
+pub const DEFAULT_BOTTOM_PANE_RATIO: f32 = 0.30;
 /// Maximum fraction of workspace width any single side pane (`HostSidebar` or `SftpPane`) may take.
 pub const MAX_SIDE_PANE_RATIO: f32 = 0.45;
 /// Absolute safety upper bound when normalizing a persisted custom pane size without viewport bounds.
@@ -327,8 +338,16 @@ impl AppSettings {
         self.scrollback_lines = clamp_scrollback_lines(self.scrollback_lines);
         self.keepalive_seconds = clamp_keepalive_seconds(self.keepalive_seconds);
         self.default_ssh_port = clamp_default_ssh_port(self.default_ssh_port);
-        self.sidebar_width = self.sidebar_width.and_then(sanitize_saved_pane_size);
-        self.sftp_pane_size = self.sftp_pane_size.and_then(sanitize_saved_pane_size);
+        self.sidebar_width = self
+            .sidebar_width
+            .and_then(|size| sanitize_saved_pane_size(size, MIN_PANE_WIDTH));
+        let min_sftp = match self.workspace.sftp_dock {
+            SftpDockSide::Right => MIN_PANE_WIDTH,
+            SftpDockSide::Bottom => MIN_BOTTOM_PANE_HEIGHT,
+        };
+        self.sftp_pane_size = self
+            .sftp_pane_size
+            .and_then(|size| sanitize_saved_pane_size(size, min_sftp));
         self.workspace = self.workspace.normalized();
         self
     }
@@ -481,11 +500,11 @@ pub fn clamp_default_ssh_port(port: u16) -> u16 {
     if port == 0 { DEFAULT_SSH_PORT } else { port }
 }
 
-fn sanitize_saved_pane_size(size: f32) -> Option<f32> {
+fn sanitize_saved_pane_size(size: f32, min_size: f32) -> Option<f32> {
     if !size.is_finite() {
         return None;
     }
-    Some(size.round().clamp(MIN_PANE_WIDTH, MAX_SAVED_PANE_SIZE))
+    Some(size.round().clamp(min_size, MAX_SAVED_PANE_SIZE))
 }
 
 /// Symmetrical width clamp shared identically by `HostSidebar` and right-docked `SftpPane`.
@@ -516,25 +535,25 @@ pub fn clamp_side_pane_width(
     width.round().clamp(MIN_PANE_WIDTH, max_width)
 }
 
-/// Vertical height clamp for bottom-docked `SftpPane`, protecting `MIN_PANE_WIDTH` (`220px`)
-/// for both the terminal and SFTP panes.
+/// Vertical height clamp for bottom-docked `SftpPane`, protecting `MIN_BOTTOM_PANE_HEIGHT` (`180px`)
+/// for SFTP and `MIN_PANE_WIDTH` (`220px`) for the terminal pane.
 pub fn clamp_bottom_pane_height(
     height: f32,
     workspace_height: Option<f32>,
     divider_height: f32,
 ) -> f32 {
     if !height.is_finite() {
-        return MIN_PANE_WIDTH;
+        return MIN_BOTTOM_PANE_HEIGHT;
     }
     let max_height = workspace_height
         .filter(|value| value.is_finite() && *value > 0.0)
         .map(|total| {
             (total - divider_height - MIN_PANE_WIDTH)
                 .floor()
-                .max(MIN_PANE_WIDTH)
+                .max(MIN_BOTTOM_PANE_HEIGHT)
         })
         .unwrap_or(MAX_SAVED_PANE_SIZE);
-    height.round().clamp(MIN_PANE_WIDTH, max_height)
+    height.round().clamp(MIN_BOTTOM_PANE_HEIGHT, max_height)
 }
 
 /// Route raw `Ctrl+D` inside a focused terminal.
@@ -712,14 +731,14 @@ mod tests {
             );
         }
 
-        // Non-finite inputs safely fall back to MIN_PANE_WIDTH.
+        // Non-finite inputs safely fall back to their pane minimums.
         assert_eq!(
             clamp_side_pane_width(f32::NAN, Some(1440.0), None, 5.0),
             MIN_PANE_WIDTH
         );
         assert_eq!(
             clamp_bottom_pane_height(f32::INFINITY, Some(800.0), 5.0),
-            MIN_PANE_WIDTH
+            MIN_BOTTOM_PANE_HEIGHT
         );
 
         // When both horizontal side panes are open at 960px (10px dividers) and one pane is 432px,
@@ -729,14 +748,18 @@ mod tests {
             960.0 - 10.0 - 432.0 - MIN_PANE_WIDTH
         );
 
-        // Bottom dock protects >= 220px for both terminal and SFTP panes.
+        // Bottom dock protects >= 180px for SFTP and >= 220px for the terminal pane.
+        assert_eq!(
+            clamp_bottom_pane_height(100.0, Some(800.0), 5.0),
+            MIN_BOTTOM_PANE_HEIGHT
+        );
         assert_eq!(
             clamp_bottom_pane_height(700.0, Some(800.0), 5.0),
             800.0 - 5.0 - MIN_PANE_WIDTH
         );
         assert_eq!(
             clamp_bottom_pane_height(500.0, Some(300.0), 5.0),
-            MIN_PANE_WIDTH
+            MIN_BOTTOM_PANE_HEIGHT
         );
     }
 

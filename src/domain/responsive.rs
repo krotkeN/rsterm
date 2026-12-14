@@ -5,8 +5,9 @@
 
 use crate::domain::{
     settings::{
-        MAX_SIDE_PANE_RATIO, MIN_PANE_WIDTH, SftpDockSide, clamp_bottom_pane_height,
-        clamp_side_pane_width,
+        DEFAULT_BOTTOM_PANE_RATIO, DEFAULT_SIDE_PANE_RATIO, MAX_DEFAULT_BOTTOM_PANE_HEIGHT,
+        MAX_DEFAULT_SIDE_PANE_WIDTH, MAX_SIDE_PANE_RATIO, MIN_BOTTOM_PANE_HEIGHT, MIN_PANE_WIDTH,
+        SftpDockSide, clamp_bottom_pane_height, clamp_side_pane_width,
     },
     transfer::RemotePath,
 };
@@ -25,10 +26,11 @@ pub struct WorkspacePaneSizes {
 /// from the live workspace bounds.
 ///
 /// - **3-pane horizontal (`HostSidebar` | `TerminalPane` | `SftpPane` right):** When unset (`None`),
-///   all three panes share `(workspace_width - 2 * divider_width) / 3.0` within 1px rounding and
-///   never drop below `MIN_PANE_WIDTH` (`220px`).
-/// - **Bottom-docked SFTP:** When unset (`None`), `HostSidebar` uses `workspace_width / 3.0` and
-///   `TerminalPane` / `SftpPane` split `workspace_height` evenly `50% / 50%`.
+///   both side panes use the identical `(workspace_width * 0.20).round().clamp(220, 300)` width
+///   (capped so the center terminal retains at least 50% of the workspace width and
+///   `>= MIN_PANE_WIDTH`), leaving `TerminalPane` dominant at ~60%–70% in the middle.
+/// - **Bottom-docked SFTP:** When unset (`None`), `HostSidebar` uses `default_side_width` while
+///   `TerminalPane` / `SftpPane` split height ~70% / 30% (`(workspace_height * 0.30).round().clamp(180, 320)`).
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_workspace_panes(
     workspace_width: f32,
@@ -50,54 +52,61 @@ pub fn resolve_workspace_panes(
     let sftp_right = sftp_open && sftp_dock == SftpDockSide::Right;
     let sftp_bottom = sftp_open && sftp_dock == SftpDockSide::Bottom;
     let h_dividers = (usize::from(sidebar_open) + usize::from(sftp_right)) as f32 * divider;
+    let max_default_for_center = ((width - h_dividers) * 0.25).floor().max(MIN_PANE_WIDTH);
+    let default_side_width = (width * DEFAULT_SIDE_PANE_RATIO)
+        .round()
+        .clamp(MIN_PANE_WIDTH, MAX_DEFAULT_SIDE_PANE_WIDTH)
+        .min(max_default_for_center);
 
     let (sidebar_width, right_width) = match (sidebar_open, sftp_right) {
-        (true, true) => {
-            let equal = ((width - h_dividers) / 3.0).round();
-            match (saved_sidebar_width, saved_sftp_size) {
-                (None, None) => {
-                    let side = clamp_side_pane_width(equal, Some(width), Some(equal), h_dividers);
-                    (side, side)
-                }
-                (Some(sw), None) => {
-                    let left =
-                        clamp_side_pane_width(sw, Some(width), Some(MIN_PANE_WIDTH), h_dividers);
-                    let right = clamp_side_pane_width(equal, Some(width), Some(left), h_dividers);
-                    (left, right)
-                }
-                (None, Some(rw)) => {
-                    let right =
-                        clamp_side_pane_width(rw, Some(width), Some(MIN_PANE_WIDTH), h_dividers);
-                    let left = clamp_side_pane_width(equal, Some(width), Some(right), h_dividers);
-                    (left, right)
-                }
-                (Some(sw), Some(rw)) => {
-                    let ratio_max = (width * MAX_SIDE_PANE_RATIO).floor().max(MIN_PANE_WIDTH);
-                    let mut left = sw.round().clamp(MIN_PANE_WIDTH, ratio_max);
-                    let mut right = rw.round().clamp(MIN_PANE_WIDTH, ratio_max);
-                    let available_sides = (width - h_dividers - MIN_PANE_WIDTH)
-                        .floor()
-                        .max(2.0 * MIN_PANE_WIDTH);
-                    if left + right > available_sides {
-                        let excess = left + right - available_sides;
-                        let left_slack = (left - MIN_PANE_WIDTH).max(0.0);
-                        let right_slack = (right - MIN_PANE_WIDTH).max(0.0);
-                        let total_slack = left_slack + right_slack;
-                        if total_slack > 0.0 {
-                            let trim_left = (excess * (left_slack / total_slack)).round();
-                            let trim_right = excess - trim_left;
-                            left = (left - trim_left).max(MIN_PANE_WIDTH);
-                            right = (right - trim_right).max(MIN_PANE_WIDTH);
-                        }
-                    }
-                    (left, right)
-                }
+        (true, true) => match (saved_sidebar_width, saved_sftp_size) {
+            (None, None) => {
+                let side = clamp_side_pane_width(
+                    default_side_width,
+                    Some(width),
+                    Some(default_side_width),
+                    h_dividers,
+                );
+                (side, side)
             }
-        }
+            (Some(sw), None) => {
+                let left = clamp_side_pane_width(sw, Some(width), Some(MIN_PANE_WIDTH), h_dividers);
+                let right =
+                    clamp_side_pane_width(default_side_width, Some(width), Some(left), h_dividers);
+                (left, right)
+            }
+            (None, Some(rw)) => {
+                let right =
+                    clamp_side_pane_width(rw, Some(width), Some(MIN_PANE_WIDTH), h_dividers);
+                let left =
+                    clamp_side_pane_width(default_side_width, Some(width), Some(right), h_dividers);
+                (left, right)
+            }
+            (Some(sw), Some(rw)) => {
+                let ratio_max = (width * MAX_SIDE_PANE_RATIO).floor().max(MIN_PANE_WIDTH);
+                let mut left = sw.round().clamp(MIN_PANE_WIDTH, ratio_max);
+                let mut right = rw.round().clamp(MIN_PANE_WIDTH, ratio_max);
+                let available_sides = (width - h_dividers - MIN_PANE_WIDTH)
+                    .floor()
+                    .max(2.0 * MIN_PANE_WIDTH);
+                if left + right > available_sides {
+                    let excess = left + right - available_sides;
+                    let left_slack = (left - MIN_PANE_WIDTH).max(0.0);
+                    let right_slack = (right - MIN_PANE_WIDTH).max(0.0);
+                    let total_slack = left_slack + right_slack;
+                    if total_slack > 0.0 {
+                        let trim_left = (excess * (left_slack / total_slack)).round();
+                        let trim_right = excess - trim_left;
+                        left = (left - trim_left).max(MIN_PANE_WIDTH);
+                        right = (right - trim_right).max(MIN_PANE_WIDTH);
+                    }
+                }
+                (left, right)
+            }
+        },
         (true, false) => {
-            let default = (width / 3.0).round();
             let left = clamp_side_pane_width(
-                saved_sidebar_width.unwrap_or(default),
+                saved_sidebar_width.unwrap_or(default_side_width),
                 Some(width),
                 None,
                 h_dividers,
@@ -105,9 +114,8 @@ pub fn resolve_workspace_panes(
             (left, 0.0)
         }
         (false, true) => {
-            let default = (width / 3.0).round();
             let right = clamp_side_pane_width(
-                saved_sftp_size.unwrap_or(default),
+                saved_sftp_size.unwrap_or(default_side_width),
                 Some(width),
                 None,
                 h_dividers,
@@ -119,9 +127,14 @@ pub fn resolve_workspace_panes(
 
     let center_width = (width - h_dividers - sidebar_width - right_width).max(0.0);
     let (sftp_size, center_height) = if sftp_bottom {
-        let equal_h = ((height - divider) / 2.0).round();
-        let bottom_h =
-            clamp_bottom_pane_height(saved_sftp_size.unwrap_or(equal_h), Some(height), divider);
+        let default_bottom = (height * DEFAULT_BOTTOM_PANE_RATIO)
+            .round()
+            .clamp(MIN_BOTTOM_PANE_HEIGHT, MAX_DEFAULT_BOTTOM_PANE_HEIGHT);
+        let bottom_h = clamp_bottom_pane_height(
+            saved_sftp_size.unwrap_or(default_bottom),
+            Some(height),
+            divider,
+        );
         (bottom_h, (height - divider - bottom_h).max(0.0))
     } else {
         (right_width, height)
@@ -475,10 +488,15 @@ mod tests {
     }
 
     #[test]
-    fn equal_three_pane_symmetry_holds_at_1440_1280_and_960() {
+    fn symmetrical_sidebars_and_dominant_terminal_hold_at_960_1280_1440_and_1920() {
         use crate::domain::settings::PANE_RESIZE_HANDLE_WIDTH;
 
-        for window_width in [1440.0_f32, 1280.0, 960.0] {
+        for (window_width, expected_side, expected_center) in [
+            (960.0_f32, 220.0_f32, 510.0_f32),
+            (1280.0, 256.0, 758.0),
+            (1440.0, 288.0, 854.0),
+            (1920.0, 300.0, 1310.0),
+        ] {
             let layout = resolve_workspace_panes(
                 window_width,
                 830.0,
@@ -490,20 +508,26 @@ mod tests {
                 PANE_RESIZE_HANDLE_WIDTH,
             );
             assert_eq!(
+                layout.sidebar_width, expected_side,
+                "left sidebar width at {window_width}px"
+            );
+            assert_eq!(
+                layout.sftp_size, expected_side,
+                "right SFTP width at {window_width}px"
+            );
+            assert_eq!(
                 layout.sidebar_width, layout.sftp_size,
                 "left and right panes must match identically at {window_width}px"
             );
-            assert!(
-                (layout.sidebar_width - layout.center_width).abs() <= 1.0,
-                "left ({}) and center ({}) must match within 1px at {window_width}px",
-                layout.sidebar_width,
-                layout.center_width
+            assert_eq!(
+                layout.center_width, expected_center,
+                "center terminal width at {window_width}px"
             );
             assert!(
-                (layout.sftp_size - layout.center_width).abs() <= 1.0,
-                "right ({}) and center ({}) must match within 1px at {window_width}px",
-                layout.sftp_size,
-                layout.center_width
+                layout.center_width > layout.sidebar_width + layout.sftp_size,
+                "center ({}) must be dominant (> left + right = {}) at {window_width}px",
+                layout.center_width,
+                layout.sidebar_width + layout.sftp_size
             );
             assert!(layout.sidebar_width >= MIN_PANE_WIDTH);
             assert!(layout.center_width >= MIN_PANE_WIDTH);
@@ -519,12 +543,15 @@ mod tests {
     }
 
     #[test]
-    fn bottom_dock_splits_height_fifty_fifty_while_sidebar_uses_one_third_width() {
+    fn bottom_dock_splits_height_seventy_thirty_while_sidebar_uses_default_side_width() {
         use crate::domain::settings::PANE_RESIZE_HANDLE_WIDTH;
 
-        for (window_width, body_height) in
-            [(1440.0_f32, 830.0_f32), (1280.0, 730.0), (960.0, 570.0)]
-        {
+        for (window_width, body_height, expected_sidebar, expected_sftp_h) in [
+            (960.0_f32, 570.0_f32, 220.0_f32, 180.0_f32),
+            (1280.0, 730.0, 256.0, 219.0),
+            (1440.0, 830.0, 288.0, 249.0),
+            (1920.0, 1200.0, 300.0, 320.0),
+        ] {
             let layout = resolve_workspace_panes(
                 window_width,
                 body_height,
@@ -535,15 +562,11 @@ mod tests {
                 None,
                 PANE_RESIZE_HANDLE_WIDTH,
             );
-            assert_eq!(layout.sidebar_width, (window_width / 3.0).round());
-            assert!(
-                (layout.center_height - layout.sftp_size).abs() <= 1.0,
-                "terminal ({}) and bottom SFTP ({}) must split 50/50 within 1px at height {body_height}px",
-                layout.center_height,
-                layout.sftp_size
-            );
+            assert_eq!(layout.sidebar_width, expected_sidebar);
+            assert_eq!(layout.sftp_size, expected_sftp_h);
+            assert!(layout.center_height > layout.sftp_size * 2.0);
             assert!(layout.center_height >= MIN_PANE_WIDTH);
-            assert!(layout.sftp_size >= MIN_PANE_WIDTH);
+            assert!(layout.sftp_size >= MIN_BOTTOM_PANE_HEIGHT);
             assert_eq!(
                 layout.center_height + layout.sftp_size + PANE_RESIZE_HANDLE_WIDTH,
                 body_height
