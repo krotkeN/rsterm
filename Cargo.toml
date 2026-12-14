@@ -2,6 +2,7 @@
 name = "rsterm"
 version = "0.1.0"
 edition = "2024"
+description = "Native cross-platform SSH & SFTP desktop client built with Rust and GPUI"
 
 [features]
 default = ["desktop"]
@@ -33,6 +34,9 @@ tokio-util = { version = "=0.7.20", features = ["rt"], optional = true }
 tracing = { version = "=0.1.44", optional = true }
 tracing-subscriber = { version = "=0.3.23", optional = true }
 zeroize = "=1.9.2"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "=0.1.34"
 
 [lints.cargo]
 # Phase 0 pins the vault, SSH, SFTP, and terminal crates for later phases.

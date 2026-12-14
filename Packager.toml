@@ -1,0 +1,64 @@
+name = "rsterm"
+product-name = "rsterm"
+identifier = "dev.rsterm.client"
+version = "0.1.0"
+description = "Native cross-platform SSH & SFTP desktop client built with Rust and GPUI"
+long-description = """
+rsterm is a fast, genuinely native cross-platform SSH & SFTP desktop client written
+in Rust using GPUI, alacritty_terminal, and russh. It includes split terminal panes,
+an encrypted local vault with OS keychain integration, live SFTP browsing and transfers,
+command snippets, and Local/Remote/SOCKS5 port forwarding.
+"""
+category = "DeveloperTool"
+out-dir = "./dist"
+before-packaging-command = "cargo build --release --locked"
+
+icons = [
+  "assets/icon.png",
+  "assets/icon.ico",
+]
+
+# Build the default native formats for the current host OS:
+#   Windows: nsis (.exe)  |  Linux: deb, appimage, pacman  |  macOS: app, dmg
+# Override per run with e.g. `cargo packager --release --formats nsis` or `--formats deb,appimage,pacman`.
+formats = ["default"]
+
+[[binaries]]
+path = "target/release/rsterm"
+main = true
+
+[nsis]
+installer-icon = "assets/icon.ico"
+
+[deb]
+section = "net"
+desktop-template = "assets/linux/rsterm.desktop"
+depends = [
+  "libfontconfig1",
+  "libfreetype6",
+  "libxkbcommon0",
+  "libxkbcommon-x11-0",
+  "libxcb1",
+  "libxcb-render0",
+  "libxcb-shape0",
+  "libxcb-xfixes0",
+  "libwayland-client0",
+  "libvulkan1",
+  "libdbus-1-3",
+]
+
+[pacman]
+depends = [
+  "fontconfig",
+  "freetype2",
+  "libxkbcommon",
+  "libxkbcommon-x11",
+  "libxcb",
+  "wayland",
+  "vulkan-icd-loader",
+  "dbus",
+]
+
+[appimage]
+
+[dmg]

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=rsterm
+GenericName=SSH & SFTP Client
+Comment=Native cross-platform SSH & SFTP desktop client
+Exec=rsterm
+Icon=rsterm
+Terminal=false
+Categories=Network;System;TerminalEmulator;
+Keywords=ssh;sftp;terminal;shell;tunnel;remote;
+StartupNotify=true
+StartupWMClass=rsterm
