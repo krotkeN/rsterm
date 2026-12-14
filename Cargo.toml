@@ -1,0 +1,30 @@
+[package]
+name = "rsterm"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+alacritty_terminal = "=0.26.0"
+chacha20poly1305 = "=0.11.0"
+gpui-kit = "=0.13.0"
+keyring = "=4.2.0"
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
+russh = "=0.66.1"
+russh-sftp = "=4.0.0"
+tokio = { version = "=1.54.2", features = ["net", "rt-multi-thread", "time"] }
+tracing = "=0.1.44"
+tracing-subscriber = "=0.3.23"
+
+[lints.cargo]
+# Phase 0 pins the vault, SSH, SFTP, and terminal crates for later phases.
+unused_dependencies = "allow"
+
+[profile.dev.package]
+gpui-kit = { opt-level = 3 }
+gpui-component = { opt-level = 3 }
+gpui-kit-assets = { opt-level = 3 }
+# GPUI Kit depends on these package names as gpui and gpui_platform.
+gpui-pre = { opt-level = 3 }
+gpui-pre-platform = { opt-level = 3 }
+# GPUI Kit 0.13 uses harfrust for shaping.
+harfrust = { opt-level = 3 }

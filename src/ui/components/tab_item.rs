@@ -1,0 +1,59 @@
+use gpui_kit::assets::IconName;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::theme::tokens::{RADIUS_SM, SPACE_MD, SPACE_SM};
+use crate::ui::{HAIRLINE, dot, icon, mono, row, terminal_background, terminal_text};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::ui) enum TabItemState {
+    Inactive,
+    Active,
+    Disconnected,
+}
+
+pub(in crate::ui) struct TabItem;
+
+impl TabItem {
+    pub fn element(alias: &'static str, state: TabItemState, cx: &App) -> Stateful<Div> {
+        let theme = cx.theme();
+        let color = match state {
+            TabItemState::Inactive => theme.foreground,
+            TabItemState::Active => terminal_text(),
+            TabItemState::Disconnected => theme.muted_foreground,
+        };
+        row()
+            .id((ElementId::from("TabItem"), alias))
+            .h(px(36.0))
+            .gap(SPACE_SM)
+            .px(SPACE_MD)
+            .min_w_0()
+            .when(state == TabItemState::Active, |row| {
+                row.bg(terminal_background(cx))
+                    .border_t(HAIRLINE)
+                    .border_color(theme.ring)
+            })
+            .when(state != TabItemState::Active, |row| {
+                row.bg(theme.sidebar)
+                    .border_r(HAIRLINE)
+                    .border_color(theme.border)
+            })
+            .child(dot(if state == TabItemState::Disconnected {
+                theme.danger
+            } else {
+                theme.success
+            }))
+            .child(mono(cx).min_w_0().truncate().text_color(color).child(alias))
+    }
+
+    pub fn close_icon(cx: &App) -> Stateful<Div> {
+        let hover = cx.theme().popover;
+        row()
+            .id("CloseTab")
+            .rounded(RADIUS_SM)
+            .flex_shrink_0()
+            .hover(move |style| style.bg(hover))
+            .child(icon(IconName::X, cx.theme().secondary_foreground))
+    }
+}
