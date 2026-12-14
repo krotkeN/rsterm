@@ -10,6 +10,33 @@ A fast, genuinely native cross-platform SSH & SFTP desktop client built in **Rus
 - **Keychain, Snippets & Port Forwards** (`-L` Local, `-R` Remote, `-D` Dynamic SOCKS5) with live active tunnel counts and clean teardown
 - **Keyboard-first workflow** with `Cmd/Ctrl+K` Quick Connect command palette and Dark/Light themes
 
+## Installing from Releases
+
+Download the asset for your platform from the **GitHub Releases** page (every release includes a `SHA256SUMS.txt` file for checksum verification):
+
+- **Windows (x64 & Windows 11 ARM64):**
+  - Run `rsterm-<tag>-windows-x64-setup.exe` or `rsterm-<tag>-windows-arm64-setup.exe` (per-user installer, no admin prompt required), or extract the matching portable `.zip` and launch `rsterm.exe`.
+- **Ubuntu / Debian (x64):**
+  ```bash
+  sudo apt install ./rsterm-<tag>-linux-x64.deb
+  ```
+- **Arch Linux / CachyOS (x64):**
+  ```bash
+  sudo pacman -U rsterm-<tag>-linux-x64.pkg.tar.zst
+  ```
+- **Linux AppImage / Portable Tarball (x64):**
+  ```bash
+  chmod +x rsterm-<tag>-linux-x64.AppImage
+  ./rsterm-<tag>-linux-x64.AppImage
+  ```
+  *(Or extract `rsterm-<tag>-linux-x64.tar.gz` and run `./rsterm`.)*
+- **macOS (Apple Silicon / ARM64):**
+  - Open `rsterm-<tag>-macos-arm64.dmg` and drag `rsterm.app` into `/Applications`.
+  - Release builds are currently unsigned ad-hoc binaries; if macOS Gatekeeper blocks the first launch, clear the quarantine attribute once:
+    ```bash
+    xattr -cr /Applications/rsterm.app
+    ```
+
 ## Build Prerequisites
 
 ### Ubuntu / Debian
@@ -104,17 +131,25 @@ Ensure `~/.local/bin` is on your `PATH`.
 
 ## Packaging Installers (`cargo-packager`)
 
-Install [`cargo-packager`](https://github.com/crabnebula-dev/cargo-packager) and run from the repository root:
+Install [`cargo-packager`](https://github.com/crabnebula-dev/cargo-packager), build the release binary for your target, and package from the repository root:
 
 ```bash
 cargo install cargo-packager --locked
-cargo packager --release
+cargo build --release --locked
+cargo packager --config Packager.toml --release
 ```
 
-`Packager.toml` builds release binaries with `cargo build --release --locked` and outputs platform packages into `./dist`:
+For explicit or cross-compiled targets (for example Windows ARM64 from x64 Windows):
 
-- **Windows:** NSIS installer (`.exe`)
-- **Linux:** `.deb`, `.AppImage`, and Pacman `PKGBUILD` archive
+```powershell
+cargo build --release --locked --target aarch64-pc-windows-msvc
+cargo packager --config Packager.toml --release --target aarch64-pc-windows-msvc --binaries-dir target/aarch64-pc-windows-msvc/release --formats nsis
+```
+
+`Packager.toml` outputs platform packages into `./dist`:
+
+- **Windows (x64 / ARM64):** NSIS installer (`.exe`)
+- **Linux:** `.deb`, `.AppImage`, and Pacman `PKGBUILD` archive (GitHub Releases also builds a direct `.pkg.tar.zst` package)
 - **macOS:** `.app` bundle and `.dmg` disk image
 
 ## Verification

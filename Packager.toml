@@ -1,3 +1,17 @@
+# Native desktop packaging configuration for `cargo-packager`.
+#
+# Build the release binary for the desired target first so host and cross-target
+# builds always package the exact compiled artifact:
+#   Host build:
+#     cargo build --release --locked
+#     cargo packager --config Packager.toml --release
+#   Explicit target / cross-target (e.g. Windows ARM64):
+#     cargo build --release --locked --target aarch64-pc-windows-msvc
+#     cargo packager --config Packager.toml --release \
+#       --target aarch64-pc-windows-msvc \
+#       --binaries-dir target/aarch64-pc-windows-msvc/release \
+#       --formats nsis
+
 name = "rsterm"
 product-name = "rsterm"
 identifier = "dev.rsterm.client"
@@ -11,7 +25,9 @@ command snippets, and Local/Remote/SOCKS5 port forwarding.
 """
 category = "DeveloperTool"
 out-dir = "./dist"
-before-packaging-command = "cargo build --release --locked"
+# Default binary lookup directory for host release builds; override with
+# `--binaries-dir target/<triple>/release` when packaging explicit targets.
+binaries-dir = "target/release"
 
 icons = [
   "assets/icon.png",
@@ -20,15 +36,17 @@ icons = [
 
 # Build the default native formats for the current host OS:
 #   Windows: nsis (.exe)  |  Linux: deb, appimage, pacman  |  macOS: app, dmg
-# Override per run with e.g. `cargo packager --release --formats nsis` or `--formats deb,appimage,pacman`.
+# Override per run with `--formats nsis`, `--formats deb,pacman,appimage`, or `--formats dmg`.
 formats = ["default"]
 
 [[binaries]]
-path = "target/release/rsterm"
+# Relative to `binaries-dir`; `.exe` is appended automatically on Windows targets.
+path = "rsterm"
 main = true
 
 [nsis]
 installer-icon = "assets/icon.ico"
+installer-mode = "currentUser"
 
 [deb]
 section = "net"

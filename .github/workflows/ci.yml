@@ -69,3 +69,82 @@ jobs:
 
       - name: Run tests (no default features)
         run: cargo test --no-default-features --locked
+
+  windows-arm64:
+    name: Windows (ARM64)
+    # Cross-compiles on windows-latest so CI works on both private and public repos.
+    # On public repos, this can be swapped to `windows-11-arm` for native test execution.
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure MSVC ARM64 build tools and clang-cl
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -property installationPath
+          if (-not $vsPath) {
+            throw "Visual Studio installation not found"
+          }
+
+          $arm64Linker = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\arm64\link.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $clangCl = Get-Command clang-cl -ErrorAction SilentlyContinue
+          $clangCandidates = @(
+            "C:\Program Files\LLVM\bin\clang-cl.exe",
+            "$vsPath\VC\Tools\Llvm\x64\bin\clang-cl.exe",
+            "$vsPath\VC\Tools\Llvm\ARM64\bin\clang-cl.exe"
+          )
+          if (-not $clangCl) {
+            $foundClang = $clangCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          } else {
+            $foundClang = $clangCl.Source
+          }
+
+          $components = @()
+          if (-not $arm64Linker) {
+            $components += "Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+          }
+          if (-not $foundClang) {
+            $components += "Microsoft.VisualStudio.Component.VC.Llvm.Clang"
+          }
+
+          if ($components.Count -gt 0) {
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            $installerArgs = @("modify", "--installPath", $vsPath, "--quiet", "--wait", "--norestart")
+            foreach ($component in $components) {
+              $installerArgs += @("--add", $component)
+            }
+            Write-Host "Installing Visual Studio components: $($components -join ', ')"
+            $proc = Start-Process -FilePath $installer -ArgumentList $installerArgs -Wait -PassThru
+            if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
+              throw "vs_installer exited with code $($proc.ExitCode)"
+            }
+            $foundClang = $clangCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+
+          if (-not $foundClang) {
+            throw "clang-cl not found; aws-lc-sys requires clang-cl to assemble ARM64 .S files on aarch64-pc-windows-msvc"
+          }
+
+          $clangDir = Split-Path -Parent $foundClang
+          Write-Host "Using clang-cl from $clangDir"
+          $clangDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & $foundClang --version
+
+      - name: Install Rust toolchain (aarch64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-arm64
+
+      - name: Run Clippy (ARM64)
+        run: cargo clippy --target aarch64-pc-windows-msvc --all-targets -- -D warnings
+
+      - name: Build release (ARM64)
+        run: cargo build --release --locked --target aarch64-pc-windows-msvc

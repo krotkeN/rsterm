@@ -1,0 +1,330 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional tag label for dry-run packaging (uploads workflow artifacts without publishing a GitHub Release)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Package ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            formats: nsis
+          - platform: windows-arm64
+            os: windows-latest
+            target: aarch64-pc-windows-msvc
+            formats: nsis
+          - platform: linux-x64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            formats: deb,pacman,appimage
+          - platform: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            formats: dmg
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event_name == 'push' && github.ref_name || inputs.tag }}"
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            $cargoVer = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+            $tag = "v$cargoVer-dryrun.${{ github.run_number }}"
+          }
+          $cleanVer = $tag.TrimStart('v')
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "RELEASE_VERSION=$cleanVer" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Packaging release tag: $tag (version: $cleanVer)"
+
+          # Keep Packager.toml version in sync with strict SemVer tags (X.Y.Z).
+          if ($cleanVer -match '^\d+\.\d+\.\d+$') {
+            $content = Get-Content -Path Packager.toml -Raw
+            $updated = $content -replace '(?m)^version\s*=\s*"[^"]+"', "version = `"$cleanVer`""
+            Set-Content -Path Packager.toml -Value $updated -NoNewline
+          }
+
+      - name: Configure Windows x64 build environment
+        if: matrix.platform == 'windows-x64'
+        shell: pwsh
+        run: echo "AWS_LC_SYS_PREBUILT_NASM=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Ensure MSVC ARM64 build tools and clang-cl
+        if: matrix.platform == 'windows-arm64'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -property installationPath
+          if (-not $vsPath) {
+            throw "Visual Studio installation not found"
+          }
+
+          $arm64Linker = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\arm64\link.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $clangCl = Get-Command clang-cl -ErrorAction SilentlyContinue
+          $clangCandidates = @(
+            "C:\Program Files\LLVM\bin\clang-cl.exe",
+            "$vsPath\VC\Tools\Llvm\x64\bin\clang-cl.exe",
+            "$vsPath\VC\Tools\Llvm\ARM64\bin\clang-cl.exe"
+          )
+          if (-not $clangCl) {
+            $foundClang = $clangCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          } else {
+            $foundClang = $clangCl.Source
+          }
+
+          $components = @()
+          if (-not $arm64Linker) {
+            $components += "Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+          }
+          if (-not $foundClang) {
+            $components += "Microsoft.VisualStudio.Component.VC.Llvm.Clang"
+          }
+
+          if ($components.Count -gt 0) {
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            $installerArgs = @("modify", "--installPath", $vsPath, "--quiet", "--wait", "--norestart")
+            foreach ($component in $components) {
+              $installerArgs += @("--add", $component)
+            }
+            Write-Host "Installing Visual Studio components: $($components -join ', ')"
+            $proc = Start-Process -FilePath $installer -ArgumentList $installerArgs -Wait -PassThru
+            if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
+              throw "vs_installer exited with code $($proc.ExitCode)"
+            }
+            $foundClang = $clangCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+
+          if (-not $foundClang) {
+            throw "clang-cl not found; aws-lc-sys requires clang-cl to assemble ARM64 .S files on aarch64-pc-windows-msvc"
+          }
+
+          $clangDir = Split-Path -Parent $foundClang
+          Write-Host "Using clang-cl from $clangDir"
+          $clangDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & $foundClang --version
+
+      - name: Install Linux desktop build and packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig-dev \
+            libfreetype-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libwayland-dev \
+            libvulkan-dev \
+            libdbus-1-dev \
+            cmake \
+            pkg-config \
+            file \
+            squashfs-tools \
+            desktop-file-utils \
+            libarchive-tools \
+            zstd
+          sudo apt-get install -y --no-install-recommends libfuse2t64 || \
+            sudo apt-get install -y --no-install-recommends libfuse2
+          echo "APPIMAGE_EXTRACT_AND_RUN=1" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.platform }}
+
+      - name: Install cargo-packager (prebuilt)
+        id: install-packager
+        continue-on-error: true
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-packager
+
+      - name: Install cargo-packager (source fallback)
+        if: steps.install-packager.outcome != 'success'
+        run: cargo install --locked cargo-packager
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package installers with cargo-packager
+        run: cargo packager --config Packager.toml --release --target ${{ matrix.target }} --binaries-dir target/${{ matrix.target }}/release --formats ${{ matrix.formats }}
+
+      - name: Stage Windows artifacts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $stage = "release-stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          $installer = Get-ChildItem -Path "dist" -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $installer) {
+            throw "Expected NSIS *-setup.exe installer in ./dist"
+          }
+          Copy-Item $installer.FullName (Join-Path $stage "rsterm-$env:RELEASE_TAG-${{ matrix.platform }}-setup.exe")
+
+          $portableDir = "portable-tmp"
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/rsterm.exe" (Join-Path $portableDir "rsterm.exe")
+          Compress-Archive -Path "$portableDir\*" -DestinationPath (Join-Path $stage "rsterm-$env:RELEASE_TAG-${{ matrix.platform }}.zip") -Force
+
+          Get-ChildItem $stage | Format-Table Name, Length
+
+      - name: Stage Linux artifacts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="release-stage"
+          mkdir -p "$stage"
+
+          deb_file=$(find dist -maxdepth 1 -type f -name '*.deb' | head -n 1)
+          appimage_file=$(find dist -maxdepth 1 -type f -name '*.AppImage' | head -n 1)
+          test -n "$deb_file"
+          test -n "$appimage_file"
+
+          cp "$deb_file" "$stage/rsterm-${RELEASE_TAG}-linux-x64.deb"
+          cp "$appimage_file" "$stage/rsterm-${RELEASE_TAG}-linux-x64.AppImage"
+          chmod +x "$stage/rsterm-${RELEASE_TAG}-linux-x64.AppImage"
+
+          # Build directly installable Arch Linux / CachyOS package (.pkg.tar.zst) for `sudo pacman -U`.
+          pkg_root="$(mktemp -d)"
+          install -Dm755 "target/${{ matrix.target }}/release/rsterm" "$pkg_root/usr/bin/rsterm"
+          install -Dm644 "assets/linux/rsterm.desktop" "$pkg_root/usr/share/applications/rsterm.desktop"
+          install -Dm644 "assets/icon.png" "$pkg_root/usr/share/icons/hicolor/512x512/apps/rsterm.png"
+          install -Dm644 "assets/icon.svg" "$pkg_root/usr/share/icons/hicolor/scalable/apps/rsterm.svg"
+
+          arch_pkgver="${RELEASE_VERSION//-/_}"
+          pkg_size=$(du -sb "$pkg_root/usr" | awk '{print $1}')
+          build_date=$(date -u +%s)
+          cat > "$pkg_root/.PKGINFO" <<EOF
+          pkgname = rsterm
+          pkgbase = rsterm
+          pkgver = ${arch_pkgver}-1
+          pkgdesc = Native cross-platform SSH & SFTP desktop client built with Rust and GPUI
+          url = https://github.com/${GITHUB_REPOSITORY}
+          builddate = ${build_date}
+          packager = rsterm CI <noreply@github.com>
+          size = ${pkg_size}
+          arch = x86_64
+          depend = fontconfig
+          depend = freetype2
+          depend = libxkbcommon
+          depend = libxkbcommon-x11
+          depend = libxcb
+          depend = wayland
+          depend = vulkan-icd-loader
+          depend = dbus
+          EOF
+
+          (
+            cd "$pkg_root"
+            LANG=C bsdtar -czf .MTREE \
+              --format=mtree \
+              --options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' \
+              .PKGINFO usr
+            LANG=C bsdtar --zstd -cf "$GITHUB_WORKSPACE/$stage/rsterm-${RELEASE_TAG}-linux-x64.pkg.tar.zst" \
+              .PKGINFO .MTREE usr
+          )
+          rm -rf "$pkg_root"
+
+          # Build portable Linux tarball.
+          portable_dir="$(mktemp -d)"
+          bundle_dir="$portable_dir/rsterm-${RELEASE_TAG}-linux-x64"
+          mkdir -p "$bundle_dir"
+          install -m755 "target/${{ matrix.target }}/release/rsterm" "$bundle_dir/rsterm"
+          install -m644 "assets/linux/rsterm.desktop" "$bundle_dir/rsterm.desktop"
+          install -m644 "assets/icon.png" "$bundle_dir/icon.png"
+          install -m644 "assets/icon.svg" "$bundle_dir/icon.svg"
+          tar -czf "$stage/rsterm-${RELEASE_TAG}-linux-x64.tar.gz" -C "$portable_dir" "rsterm-${RELEASE_TAG}-linux-x64"
+          rm -rf "$portable_dir"
+
+          ls -lh "$stage"
+
+      - name: Stage macOS artifacts
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="release-stage"
+          mkdir -p "$stage"
+
+          dmg_file=$(find dist -maxdepth 1 -type f -name '*.dmg' | head -n 1)
+          test -n "$dmg_file"
+          cp "$dmg_file" "$stage/rsterm-${RELEASE_TAG}-macos-arm64.dmg"
+
+          ls -lh "$stage"
+
+      - name: Upload staged release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.platform }}
+          path: release-stage/*
+          if-no-files-found: error
+
+  publish:
+    name: Checksums & GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all staged artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd release-assets
+            find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' \
+              | LC_ALL=C sort \
+              | xargs sha256sum > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Upload SHA256SUMS.txt artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-checksums
+          path: release-assets/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
