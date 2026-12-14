@@ -45,7 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Resolve release tag
+      - name: Resolve release tag and target config
         shell: pwsh
         run: |
           $tag = "${{ github.event_name == 'push' && github.ref_name || inputs.tag }}"
@@ -56,14 +56,19 @@ jobs:
           $cleanVer = $tag.TrimStart('v')
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "RELEASE_VERSION=$cleanVer" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Packaging release tag: $tag (version: $cleanVer)"
+          Write-Host "Packaging release tag: $tag (version: $cleanVer, target: ${{ matrix.target }})"
 
+          $content = Get-Content -Path Packager.toml -Raw
           # Keep Packager.toml version in sync with strict SemVer tags (X.Y.Z).
           if ($cleanVer -match '^\d+\.\d+\.\d+$') {
-            $content = Get-Content -Path Packager.toml -Raw
-            $updated = $content -replace '(?m)^version\s*=\s*"[^"]+"', "version = `"$cleanVer`""
-            Set-Content -Path Packager.toml -Value $updated -NoNewline
+            $content = $content -replace '(?m)^version\s*=\s*"[^"]+"', "version = `"$cleanVer`""
           }
+          # cargo-packager v0.11.8 accepts `--binaries-dir` on the CLI but does not apply it
+          # to the loaded config, so point `binaries-dir` in Packager.toml at the exact target dir.
+          $targetBinDir = "target/${{ matrix.target }}/release"
+          $content = $content -replace '(?m)^binaries-dir\s*=\s*"[^"]+"', "binaries-dir = `"$targetBinDir`""
+          Set-Content -Path Packager.toml -Value $content -NoNewline
+          Select-String -Path Packager.toml -Pattern '^(version|binaries-dir)\s*='
 
       - name: Configure Windows x64 build environment
         if: matrix.platform == 'windows-x64'
