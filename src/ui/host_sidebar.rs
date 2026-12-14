@@ -10,7 +10,7 @@ use gpui_kit::*;
 use rsterm::domain::host::{Folder, HostRecord, RecordId, Saved};
 use rsterm::storage::vault::VaultSnapshot;
 
-use crate::app::{AddHost, ImportSshConfig};
+use crate::app::{AddHost, HOST_SIDEBAR_CONTEXT, ImportSshConfig};
 use crate::theme::tokens::{RADIUS_SM, SPACE_MD, SPACE_SM, SPACE_XS};
 use crate::ui::{
     HAIRLINE, WorkspaceMain, column,
@@ -26,6 +26,7 @@ impl HostSidebar {
         selected: Option<RecordId>,
         collapsed: &HashSet<RecordId>,
         filter: &Entity<InputState>,
+        focus: &FocusHandle,
         cx: &Context<WorkspaceMain>,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -38,6 +39,8 @@ impl HostSidebar {
         let no_matches = groups.is_empty() && !query.is_empty() && !vault.hosts.is_empty();
         column()
             .id("HostSidebar")
+            .key_context(HOST_SIDEBAR_CONTEXT)
+            .track_focus(focus)
             .w(px(240.0))
             .h_full()
             .flex_shrink_0()
@@ -296,9 +299,10 @@ impl<'a> HostTree<'a> {
                     cx,
                 )
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    this.select_saved_host(id, window, cx);
                     if event.click_count() == 2 {
-                        this.edit_saved_host(id, window, cx);
+                        this.connect_saved_host(id, window, cx);
+                    } else {
+                        this.highlight_saved_host(id, window, cx);
                     }
                 }))
                 .on_mouse_down(

@@ -103,3 +103,41 @@ pub struct KnownHostKey {
     pub algorithm: String,
     pub fingerprint: String,
 }
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum KnownHostStatus {
+    Match,
+    Unknown,
+    Changed { expected: String },
+}
+
+impl KnownHostKey {
+    pub fn status(&self, records: &[Saved<Self>]) -> KnownHostStatus {
+        let endpoint = records.iter().filter(|entry| {
+            let key = &entry.value;
+            key.port == self.port
+                && key
+                    .address
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case(self.address.trim_end_matches('.'))
+        });
+        if let Some(entry) = endpoint
+            .clone()
+            .find(|entry| entry.value.algorithm == self.algorithm)
+        {
+            return if entry.value.fingerprint == self.fingerprint {
+                KnownHostStatus::Match
+            } else {
+                KnownHostStatus::Changed {
+                    expected: entry.value.fingerprint.clone(),
+                }
+            };
+        }
+        match endpoint.into_iter().next() {
+            Some(entry) => KnownHostStatus::Changed {
+                expected: entry.value.fingerprint.clone(),
+            },
+            None => KnownHostStatus::Unknown,
+        }
+    }
+}

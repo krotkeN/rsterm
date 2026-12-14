@@ -1,4 +1,10 @@
-use std::{collections::HashSet, path::PathBuf};
+mod ssh;
+
+use std::{
+    collections::{HashSet, VecDeque},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -9,11 +15,16 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rsterm::domain::host::{Host, HostRecord, RecordId, Saved};
+use rsterm::ssh::{
+    runtime::{ConnectionState, SessionControl, SshClient},
+    terminal::{TerminalFrame, TerminalSize},
+};
 use rsterm::storage::{ssh_config::load_default_config, vault::VaultSnapshot};
 
 use crate::app::{
-    AddHost, CloseOverlay, CloseSession, EditHost, ImportSshConfig, ShowHostKeyPreview,
-    ToggleHostSidebar, ToggleQuickConnect, ToggleSftpPane, ToggleTheme, WORKSPACE_CONTEXT,
+    AcceptSshPrompt, AddHost, CloseOverlay, CloseSession, ConnectSelectedHost, EditFailedAuth,
+    EditHost, ImportSshConfig, ShowHostKeyPreview, ToggleHostSidebar, ToggleQuickConnect,
+    ToggleSftpPane, ToggleTheme, WORKSPACE_CONTEXT,
 };
 use crate::theme::{
     self,
@@ -29,8 +40,8 @@ use crate::ui::{
     quick_connect::{PaletteChoice, QuickConnectPalette},
     row,
     sftp_pane::SftpPane,
-    states::{EmptyVaultState, HostKeyVerifyDialog, StatesReference},
-    terminal_pane::TerminalPane,
+    states::{ConnectionErrorBanner, EmptyVaultState, HostKeyVerifyDialog, StatesReference},
+    terminal_pane::{TerminalPane, TerminalPresentation, TerminalViewport},
     vault_worker::VaultWorker,
 };
 
@@ -50,6 +61,9 @@ enum TabTarget {
 struct SessionTab {
     id: usize,
     target: TabTarget,
+    state: ConnectionState,
+    control: Option<SessionControl>,
+    frame: Option<Arc<TerminalFrame>>,
 }
 
 pub struct WorkspaceMain {
@@ -60,6 +74,15 @@ pub struct WorkspaceMain {
     tabs: Vec<SessionTab>,
     next_tab: usize,
     active_tab: Option<usize>,
+    ssh: SshClient,
+    probe: Option<ssh::Probe>,
+    prompts: VecDeque<ssh::PendingPrompt>,
+    prompt_focus: FocusHandle,
+    sidebar_focus: FocusHandle,
+    sidebar_selection: Option<RecordId>,
+    viewport: TerminalViewport,
+    terminal_size: TerminalSize,
+    terminal_feedback: Option<&'static str>,
     terminal_focus: FocusHandle,
     overlay_focus: FocusHandle,
     host_filter: Entity<InputState>,
@@ -79,6 +102,7 @@ impl WorkspaceMain {
     pub fn new(
         states_preview: bool,
         vault_path: Option<PathBuf>,
+        ssh: SshClient,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -90,11 +114,17 @@ impl WorkspaceMain {
         let command_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("ssh user@host or search…"));
         let subscriptions = [
-            cx.subscribe(&host_filter, |_, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
+            cx.subscribe_in(
+                &host_filter,
+                window,
+                |workspace, _, event, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => {
+                        workspace.connect_sidebar_selection(window, cx)
+                    }
+                    _ => {}
+                },
+            ),
             cx.subscribe_in(&command_input, window, |this, _, event, window, cx| {
                 if !matches!(this.overlay, Overlay::QuickConnect) {
                     return;
@@ -121,6 +151,15 @@ impl WorkspaceMain {
             tabs: Vec::new(),
             next_tab: 0,
             active_tab: None,
+            ssh,
+            probe: None,
+            prompts: VecDeque::new(),
+            prompt_focus: cx.focus_handle(),
+            sidebar_focus: cx.focus_handle(),
+            sidebar_selection: None,
+            viewport: TerminalViewport::default(),
+            terminal_size: TerminalSize::default(),
+            terminal_feedback: None,
             terminal_focus,
             overlay_focus: cx.focus_handle(),
             host_filter,
@@ -236,7 +275,11 @@ impl WorkspaceMain {
         self.notice = None;
         self.replace_snapshot(snapshot);
         if let Some(id) = removed {
+            if self.sidebar_selection == Some(id) {
+                self.sidebar_selection = None;
+            }
             self.tabs.retain(|tab| tab.target != TabTarget::Saved(id));
+            self.prune_prompts(window, cx);
             if !self.tabs.iter().any(|tab| Some(tab.id) == self.active_tab) {
                 self.active_tab = self.tabs.last().map(|tab| tab.id);
             }
@@ -266,17 +309,15 @@ impl WorkspaceMain {
         }
     }
 
-    pub(super) fn select_saved_host(
+    pub(super) fn highlight_saved_host(
         &mut self,
         id: RecordId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.saved_host(id).is_none() {
-            return;
-        }
-        self.select_target(TabTarget::Saved(id), window, cx);
-        self.remember_host(id, cx);
+        self.sidebar_selection = Some(id);
+        self.sidebar_focus.focus(window, cx);
+        cx.notify();
     }
 
     fn remember_host(&mut self, id: RecordId, cx: &mut Context<Self>) {
@@ -296,21 +337,10 @@ impl WorkspaceMain {
         .detach();
     }
 
-    fn select_target(&mut self, target: TabTarget, window: &mut Window, cx: &mut Context<Self>) {
-        let id = match self.tabs.iter().find(|tab| tab.target == target) {
-            Some(tab) => tab.id,
-            None => {
-                let id = self.next_tab;
-                self.next_tab += 1;
-                self.tabs.push(SessionTab { id, target });
-                id
-            }
-        };
-        self.select_tab(id, window, cx);
-    }
-
     fn select_tab(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active_tab = Some(id);
+        self.sidebar_selection = self.selected_host();
+        self.terminal_feedback = None;
         self.overlay = Overlay::None;
         self.terminal_focus.focus(window, cx);
         cx.notify();
@@ -345,7 +375,11 @@ impl WorkspaceMain {
             .first()
             .filter(|_| self.states_preview)
             .map(|host| host.id);
-        if let Some(id) = self.selected_host().or(preview_host) {
+        if let Some(id) = self
+            .sidebar_selection
+            .or(self.selected_host())
+            .or(preview_host)
+        {
             self.edit_saved_host(id, window, cx);
         } else {
             self.open_editor(window, cx);
@@ -358,18 +392,36 @@ impl WorkspaceMain {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_editor_for(host, None, false, window, cx);
+    }
+
+    fn show_editor_for(
+        &mut self,
+        host: Option<Saved<HostRecord>>,
+        draft: Option<Host>,
+        focus_auth: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.vault_busy || matches!(self.overlay, Overlay::HostEditor(_) | Overlay::HostKey(_)) {
             return;
         }
         let workspace = cx.entity().downgrade();
         let worker = (!self.states_preview).then(|| self.worker.clone());
-        let drawer =
-            cx.new(|cx| HostEditorDrawer::new(host, &self.vault, worker, workspace, window, cx));
+        let drawer = cx.new(|cx| {
+            HostEditorDrawer::new(host, draft, &self.vault, worker, workspace, window, cx)
+        });
         self.overlay_focus.focus(window, cx);
         let weak = drawer.downgrade();
         window.on_next_frame(move |window, cx| {
             if let Some(drawer) = weak.upgrade() {
-                drawer.read(cx).focus_handle_for_alias(cx).focus(window, cx);
+                let drawer = drawer.read(cx);
+                let focus = if focus_auth {
+                    drawer.focus_handle_for_auth(cx)
+                } else {
+                    drawer.focus_handle_for_alias(cx)
+                };
+                focus.focus(window, cx);
             }
         });
         self.overlay = Overlay::HostEditor(drawer);
@@ -445,8 +497,8 @@ impl WorkspaceMain {
         cx: &mut Context<Self>,
     ) {
         match choice {
-            PaletteChoice::SavedHost(id) => self.select_saved_host(id, window, cx),
-            PaletteChoice::AdHoc(host) => self.select_target(TabTarget::AdHoc(host), window, cx),
+            PaletteChoice::SavedHost(id) => self.connect_saved_host(id, window, cx),
+            PaletteChoice::AdHoc(host) => self.connect_target(TabTarget::AdHoc(host), window, cx),
             PaletteChoice::Snippet(id) => {
                 if let Some(snippet) = self.vault.snippets.iter().find(|snippet| snippet.id == id) {
                     cx.write_to_clipboard(ClipboardItem::new_string(snippet.value.command.clone()));
@@ -461,6 +513,10 @@ impl WorkspaceMain {
     }
 
     fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.prompts.is_empty() {
+            self.resolve_prompt(false, window, cx);
+            return;
+        }
         if matches!(&self.overlay, Overlay::HostEditor(editor) if editor.read(cx).is_pending()) {
             return;
         }
@@ -468,6 +524,10 @@ impl WorkspaceMain {
             Overlay::HostKey(editor) => {
                 editor.read(cx).focus_handle_for_alias(cx).focus(window, cx);
                 self.overlay = Overlay::HostEditor(editor);
+            }
+            Overlay::HostEditor(_) => {
+                self.probe = None;
+                self.terminal_focus.focus(window, cx);
             }
             _ => self.terminal_focus.focus(window, cx),
         }
@@ -479,6 +539,7 @@ impl WorkspaceMain {
             return;
         };
         self.tabs.remove(index);
+        self.prune_prompts(window, cx);
         if self.active_tab == Some(id) {
             self.active_tab = self
                 .tabs
@@ -490,10 +551,16 @@ impl WorkspaceMain {
         cx.notify();
     }
 
-    fn title_tab_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn title_tab_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let quick_key = if cfg!(target_os = "macos") {
             "Cmd+K"
+        } else if self.terminal_focus.is_focused(window)
+            && self
+                .active_ssh_tab()
+                .is_some_and(|tab| matches!(tab.state, ConnectionState::Connected(_)))
+        {
+            "Ctrl+Shift+K"
         } else {
             "Ctrl+K"
         };
@@ -523,13 +590,14 @@ impl WorkspaceMain {
                     .children(self.tabs.iter().filter_map(|tab| {
                         let id = tab.id;
                         let host = self.tab_host(tab)?;
-                        let state = if Some(id) == self.active_tab {
-                            TabItemState::Active
-                        } else {
-                            TabItemState::Disconnected
+                        let connected = matches!(tab.state, ConnectionState::Connected(_));
+                        let state = match (tab.state.is_open(), Some(id) == self.active_tab) {
+                            (true, true) => TabItemState::Active,
+                            (true, false) => TabItemState::Inactive,
+                            _ => TabItemState::Disconnected,
                         };
                         Some(
-                            TabItem::element(id, host.alias.clone(), state, false, cx)
+                            TabItem::element(id, host.alias.clone(), state, connected, cx)
                                 .min_w(px(100.0))
                                 .flex_shrink_1()
                                 .cursor_pointer()
@@ -625,6 +693,12 @@ impl WorkspaceMain {
 
     fn status_bar(&self, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
+        let tab = self.active_ssh_tab();
+        let connected = tab.and_then(|tab| match &tab.state {
+            ConnectionState::Connected(info) => Some(info),
+            _ => None,
+        });
+        let state = tab.map_or("Disconnected", |tab| tab.state.label());
         row()
             .id("StatusBar")
             .h(px(24.0))
@@ -638,9 +712,29 @@ impl WorkspaceMain {
             .child(
                 row()
                     .gap(SPACE_XS)
-                    .child(dot(theme.muted_foreground))
-                    .child("Disconnected"),
+                    .child(dot(if connected.is_some() {
+                        theme.success
+                    } else {
+                        theme.muted_foreground
+                    }))
+                    .child(div().truncate().child(connected.map_or_else(
+                        || state.into(),
+                        |info| format!("Connected • {}", info.authentication.label()),
+                    ))),
             )
+            .children(
+                self.terminal_feedback
+                    .map(|message| div().truncate().text_color(theme.warning).child(message)),
+            )
+            .child(div().flex_1())
+            .children(connected.map(|info| {
+                mono(cx).whitespace_nowrap().child(format!(
+                    "UTF-8 • {}×{} • {}ms",
+                    info.size.cols,
+                    info.size.rows,
+                    info.latency.as_millis()
+                ))
+            }))
     }
 
     fn vault_notice(&self, cx: &App) -> Option<Stateful<Div>> {
@@ -687,18 +781,19 @@ impl WorkspaceMain {
         )
     }
 
-    fn workspace(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn workspace(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let active = self
-            .tabs
-            .iter()
-            .find(|tab| Some(tab.id) == self.active_tab)
-            .and_then(|tab| self.tab_host(tab));
+        let tab = self.active_ssh_tab();
+        let active = tab.and_then(|tab| self.tab_host(tab));
+        let error = tab.and_then(|tab| match &tab.state {
+            ConnectionState::Failed(message) => Some(message.clone()),
+            _ => None,
+        });
         let show_vault_panel = !self.vault_ready || self.vault.hosts.is_empty();
         let show_panes = !show_vault_panel || active.is_some();
         column()
             .size_full()
-            .child(self.title_tab_bar(cx))
+            .child(self.title_tab_bar(window, cx))
             .child(
                 row()
                     .id("BodyRow")
@@ -708,9 +803,10 @@ impl WorkspaceMain {
                     .when(self.sidebar_open, |body| {
                         body.child(HostSidebar::element(
                             &self.vault,
-                            self.selected_host(),
+                            self.sidebar_selection,
                             &self.collapsed_folders,
                             &self.host_filter,
+                            &self.sidebar_focus,
                             cx,
                         ))
                     })
@@ -738,6 +834,13 @@ impl WorkspaceMain {
                                     )
                                 },
                             )
+                            .children(error.map(|message| {
+                                div()
+                                    .px(SPACE_LG)
+                                    .py(SPACE_SM)
+                                    .flex_shrink_0()
+                                    .child(ConnectionErrorBanner::for_error(message, cx))
+                            }))
                             .when(show_panes, |body| {
                                 body.child(
                                     row()
@@ -747,7 +850,13 @@ impl WorkspaceMain {
                                         .items_start()
                                         .child(TerminalPane::element(
                                             active,
+                                            tab.map(|tab| TerminalPresentation {
+                                                id: tab.id,
+                                                state: &tab.state,
+                                                frame: tab.frame.as_ref(),
+                                            }),
                                             &self.terminal_focus,
+                                            &self.viewport,
                                             cx,
                                         ))
                                         .when(self.sftp_open, |split| {
@@ -835,7 +944,7 @@ impl WorkspaceMain {
 }
 
 impl Render for WorkspaceMain {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         div()
             .id("WorkspaceMain")
@@ -866,13 +975,24 @@ impl Render for WorkspaceMain {
             .on_action(
                 cx.listener(|this, _: &EditHost, window, cx| this.edit_selected_host(window, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &EditFailedAuth, window, cx| {
+                    this.edit_failed_auth(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ConnectSelectedHost, window, cx| {
+                this.connect_sidebar_selection(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AcceptSshPrompt, window, cx| {
+                this.resolve_prompt(true, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &AddHost, window, cx| this.open_editor(window, cx)))
             .on_action(cx.listener(|this, _: &ImportSshConfig, _, cx| this.import(cx)))
             .on_action(
                 cx.listener(|this, _: &CloseOverlay, window, cx| this.close_overlay(window, cx)),
             )
             .on_action(cx.listener(|this, _: &CloseSession, window, cx| {
-                if matches!(this.overlay, Overlay::None) {
+                if matches!(this.overlay, Overlay::None) && this.prompts.is_empty() {
                     if let Some(tab) = this.active_tab {
                         this.close_session(tab, window, cx);
                     }
@@ -892,8 +1012,9 @@ impl Render for WorkspaceMain {
             .when_else(
                 self.states_preview,
                 |view| view.child(StatesReference::element(&self.terminal_focus, cx)),
-                |view| view.child(self.workspace(cx)),
+                |view| view.child(self.workspace(window, cx)),
             )
             .children(self.overlay_layer(cx))
+            .children(self.prompt_layer(cx))
     }
 }

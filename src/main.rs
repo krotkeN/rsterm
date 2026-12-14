@@ -2,10 +2,11 @@ mod app;
 pub mod theme;
 mod ui;
 
-use std::{borrow::Cow, io, path::PathBuf};
+use std::{borrow::Cow, io, path::PathBuf, time::Duration};
 
 use gpui_kit::component::ThemeMode;
 use gpui_kit::*;
+use rsterm::ssh::runtime::SshRuntime;
 use ui::WorkspaceMain;
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -21,9 +22,12 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .into());
     }
     tracing_subscriber::fmt().try_init()?;
-    let _runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
+    let keepalive = std::env::var("RSTERM_SSH_KEEPALIVE_SECONDS")
+        .ok()
+        .and_then(|seconds| seconds.parse::<u64>().ok())
+        .unwrap_or(15);
+    let runtime = SshRuntime::new((keepalive > 0).then(|| Duration::from_secs(keepalive)))?;
+    let ssh = runtime.client(vault_path.clone());
 
     let mode = if std::env::args_os().skip(1).any(|arg| arg == "--light") {
         ThemeMode::Light
@@ -54,7 +58,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 },
                 cx,
                 move |window, cx| {
-                    cx.new(|cx| WorkspaceMain::new(states_preview, vault_path, window, cx))
+                    cx.new(|cx| WorkspaceMain::new(states_preview, vault_path, ssh, window, cx))
                 },
             )
             .detach_and_log_err(cx);

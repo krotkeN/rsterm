@@ -15,7 +15,10 @@ use serde::{Serialize, de::DeserializeOwned};
 use zeroize::Zeroizing;
 
 use crate::domain::{
-    host::{AuthMethod, Folder, Host, HostPlacement, HostRecord, KnownHostKey, RecordId, Saved},
+    host::{
+        AuthMethod, Folder, Host, HostPlacement, HostRecord, KnownHostKey, KnownHostStatus,
+        RecordId, Saved,
+    },
     snippet::Snippet,
 };
 
@@ -364,7 +367,27 @@ impl Vault {
 
     pub fn host_secret(&self, id: RecordId) -> Result<Option<Secret>> {
         let data: HostData = read_record(&self.connection, &self.cipher, Table::Hosts, id)?;
-        match data.credential {
+        self.read_credential(data.credential)
+    }
+
+    /// Fetch only the credential reference that belongs to the requested SSH destination.
+    pub fn host_secret_for_connection(&self, id: RecordId, host: &Host) -> Result<Option<Secret>> {
+        let data: HostData = read_record(&self.connection, &self.cipher, Table::Hosts, id)?;
+        let saved = data.host;
+        if saved.address == host.address
+            && saved.port == host.port
+            && saved.user == host.user
+            && saved.proxy_jump == host.proxy_jump
+            && saved.keeps_credential(host.auth, &host.identity_files)
+        {
+            self.read_credential(data.credential)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn read_credential(&self, credential: Option<String>) -> Result<Option<Secret>> {
+        match credential {
             Some(name) => Ok(self.secrets.get(&name)?),
             None => Ok(None),
         }
@@ -519,6 +542,20 @@ impl Vault {
 
     pub fn known_host_keys(&self) -> Result<Vec<Saved<KnownHostKey>>> {
         list_records(&self.connection, &self.cipher, Table::KnownKeys)
+    }
+
+    /// Recheck the trust decision under the writer lock before adding an unknown key.
+    pub fn trust_unknown_host_key(&mut self, key: &KnownHostKey) -> Result<KnownHostStatus> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let status = key.status(&list_records(&tx, &self.cipher, Table::KnownKeys)?);
+        if status == KnownHostStatus::Unknown {
+            put_record(&tx, &self.cipher, Table::KnownKeys, None, key)?;
+            tx.commit()?;
+            return Ok(KnownHostStatus::Match);
+        }
+        Ok(status)
     }
 
     pub fn save_known_host_key(

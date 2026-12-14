@@ -2,6 +2,8 @@ use gpui_kit::*;
 
 pub const WORKSPACE_CONTEXT: &str = "WorkspaceMain";
 pub const QUICK_CONNECT_CONTEXT: &str = "QuickConnectPalette";
+pub const HOST_SIDEBAR_CONTEXT: &str = "HostSidebar";
+pub const TERMINAL_CONTEXT: &str = "SshTerminal";
 
 actions!(
     workspace,
@@ -16,9 +18,14 @@ actions!(
         AddHost,
         ImportSshConfig,
         EditHost,
+        EditFailedAuth,
         CloseOverlay,
         CloseSession,
         ShowHostKeyPreview,
+        ConnectSelectedHost,
+        AcceptSshPrompt,
+        TerminalCopy,
+        TerminalPaste,
     ]
 );
 
@@ -33,19 +40,55 @@ pub fn bind_keys(cx: &mut App) {
         };
     }
     let context = Some(WORKSPACE_CONTEXT);
+    let outside_terminal = Some("WorkspaceMain && !SshTerminal");
+    let workspace_shortcut = if cfg!(target_os = "macos") {
+        context
+    } else {
+        outside_terminal
+    };
     let palette_input = Some("QuickConnectPalette > Input");
     cx.bind_keys([
-        KeyBinding::new(shortcut!("b"), ToggleHostSidebar, context),
+        KeyBinding::new(shortcut!("b"), ToggleHostSidebar, workspace_shortcut),
         KeyBinding::new(shortcut!("shift-e"), ToggleSftpPane, context),
-        KeyBinding::new(shortcut!("k"), ToggleQuickConnect, context),
-        KeyBinding::new(shortcut!("t"), ToggleQuickConnect, context),
-        KeyBinding::new(shortcut!("n"), AddHost, context),
+        KeyBinding::new(shortcut!("k"), ToggleQuickConnect, workspace_shortcut),
+        KeyBinding::new(shortcut!("t"), ToggleQuickConnect, workspace_shortcut),
+        KeyBinding::new(shortcut!("n"), AddHost, workspace_shortcut),
         KeyBinding::new(shortcut!("shift-l"), ToggleTheme, context),
         KeyBinding::new(shortcut!("shift-h"), EditHost, context),
-        KeyBinding::new(shortcut!("w"), CloseSession, context),
-        KeyBinding::new("escape", CloseOverlay, context),
+        KeyBinding::new(shortcut!("w"), CloseSession, workspace_shortcut),
+        KeyBinding::new("escape", CloseOverlay, outside_terminal),
         KeyBinding::new("up", PreviousQuickConnectResult, palette_input),
         KeyBinding::new("down", NextQuickConnectResult, palette_input),
         KeyBinding::new("tab", CompleteQuickConnect, palette_input),
+        KeyBinding::new("enter", ConnectSelectedHost, Some(HOST_SIDEBAR_CONTEXT)),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-shift-c"
+            },
+            TerminalCopy,
+            Some(TERMINAL_CONTEXT),
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-v"
+            } else {
+                "ctrl-shift-v"
+            },
+            TerminalPaste,
+            Some(TERMINAL_CONTEXT),
+        ),
     ]);
+    if !cfg!(target_os = "macos") {
+        // A focused SSH shell receives the unshifted Ctrl chords.
+        let terminal = Some(TERMINAL_CONTEXT);
+        cx.bind_keys([
+            KeyBinding::new("ctrl-shift-b", ToggleHostSidebar, terminal),
+            KeyBinding::new("ctrl-shift-k", ToggleQuickConnect, terminal),
+            KeyBinding::new("ctrl-shift-t", ToggleQuickConnect, terminal),
+            KeyBinding::new("ctrl-shift-n", AddHost, terminal),
+            KeyBinding::new("ctrl-shift-w", CloseSession, terminal),
+        ]);
+    }
 }

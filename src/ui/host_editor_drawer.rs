@@ -10,6 +10,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rsterm::domain::host::{AuthMethod, Host, HostPlacement, HostRecord, RecordId, Saved};
+use rsterm::ssh::runtime::{ConnectionRequest, ConnectionState};
 use rsterm::storage::vault::{SecretChange, Vault, VaultSnapshot};
 use zeroize::Zeroizing;
 
@@ -44,18 +45,21 @@ pub(super) struct HostEditorDrawer {
     pending: bool,
     picking_key: bool,
     status: Option<(String, bool)>,
+    testing: bool,
+    auth_focus: FocusHandle,
 }
 
 impl HostEditorDrawer {
     pub fn new(
         original: Option<Saved<HostRecord>>,
+        draft: Option<Host>,
         snapshot: &VaultSnapshot,
         worker: Option<VaultWorker>,
         workspace: WeakEntity<WorkspaceMain>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let empty = Host::default();
+        let empty = draft.unwrap_or_default();
         let host = original
             .as_ref()
             .map_or(&empty, |record| &record.value.host);
@@ -146,6 +150,8 @@ impl HostEditorDrawer {
             pending: false,
             picking_key: false,
             status: None,
+            testing: false,
+            auth_focus: cx.focus_handle(),
         }
     }
 
@@ -155,6 +161,14 @@ impl HostEditorDrawer {
 
     pub fn focus_handle_for_alias(&self, cx: &App) -> FocusHandle {
         self.alias.read(cx).focus_handle(cx)
+    }
+
+    pub fn focus_handle_for_auth(&self, cx: &App) -> FocusHandle {
+        match self.auth {
+            AuthMethod::Agent => self.auth_focus.clone(),
+            AuthMethod::Key => self.passphrase.read(cx).focus_handle(cx),
+            AuthMethod::Password => self.password.read(cx).focus_handle(cx),
+        }
     }
 
     fn host(&self, cx: &App) -> Result<Host, &'static str> {
@@ -206,7 +220,7 @@ impl HostEditorDrawer {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending || self.picking_key {
+        if self.pending || self.picking_key || self.testing {
             return;
         }
         let Ok(host) = self.host(cx).inspect_err(|message| {
@@ -243,7 +257,7 @@ impl HostEditorDrawer {
     }
 
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending {
+        if self.pending || self.testing {
             return;
         }
         let Some(id) = self.original.as_ref().map(|record| record.id) else {
@@ -304,20 +318,72 @@ impl HostEditorDrawer {
             window.dispatch_action(Box::new(ShowHostKeyPreview), cx);
             return;
         }
-        let status = match self.host(cx) {
-            Ok(_) => (
-                "Host settings are valid. SSH testing is unavailable in this build.".to_owned(),
+        if self.testing {
+            return;
+        }
+        let host = match self.host(cx) {
+            Ok(host) => host,
+            Err(error) => {
+                self.status = Some((error.into(), true));
+                cx.notify();
+                return;
+            }
+        };
+        let inline_secret = match self.auth {
+            AuthMethod::Key => Some(self.passphrase.read(cx).value()),
+            AuthMethod::Password => Some(self.password.read(cx).value()),
+            AuthMethod::Agent => None,
+        }
+        .filter(|value| !value.is_empty())
+        .map(|value| Zeroizing::new(value.as_bytes().to_vec()));
+        let saved_id = self
+            .original
+            .as_ref()
+            .filter(|original| {
+                let saved = &original.value.host;
+                !self.clear_secret
+                    && saved.address == host.address
+                    && saved.port == host.port
+                    && saved.user == host.user
+                    && saved.proxy_jump == host.proxy_jump
+                    && saved.keeps_credential(host.auth, &host.identity_files)
+            })
+            .map(|original| original.id);
+        let request = ConnectionRequest {
+            host,
+            saved_id,
+            inline_secret,
+            probe: true,
+        };
+        self.testing = true;
+        self.status = Some(("Connecting…".into(), false));
+        let editor = cx.entity().downgrade();
+        let _ = self.workspace.update(cx, |workspace, cx| {
+            workspace.start_probe(request, editor, window, cx)
+        });
+        cx.notify();
+    }
+
+    pub(super) fn probe_state(&mut self, state: &ConnectionState, cx: &mut Context<Self>) {
+        self.testing = !matches!(
+            state,
+            ConnectionState::Connected(_)
+                | ConnectionState::Failed(_)
+                | ConnectionState::Disconnected
+        );
+        self.status = Some(match state {
+            ConnectionState::Connected(info) => (
+                format!(
+                    "Authenticated with {} • {:.1} ms RTT",
+                    info.authentication.label(),
+                    info.latency.as_secs_f64() * 1_000.0
+                ),
                 false,
             ),
-            Err(error) => (error.to_owned(), true),
-        };
-        cx.spawn(async move |this, cx| {
-            let _ = this.update(cx, |drawer, cx| {
-                drawer.status = Some(status);
-                cx.notify();
-            });
-        })
-        .detach();
+            ConnectionState::Failed(error) => (error.clone(), true),
+            state => (state.label().into(), false),
+        });
+        cx.notify();
     }
 
     fn pick_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -451,6 +517,7 @@ impl HostEditorDrawer {
             .join("\n");
         column()
             .id("Authentication")
+            .track_focus(&self.auth_focus)
             .gap(SPACE_SM)
             .flex_shrink_0()
             .child(section_title("Authentication"))
@@ -714,13 +781,22 @@ impl HostEditorDrawer {
                             }))
                     }))
                     .child(
-                        ActionButton::element("TestConnection", "Test Connection", false, cx)
-                            .flex_1()
-                            .on_click(cx.listener(|drawer, _, window, cx| {
-                                if !drawer.pending {
-                                    drawer.test_connection(window, cx);
-                                }
-                            })),
+                        ActionButton::element(
+                            "TestConnection",
+                            if self.testing {
+                                "Testing…"
+                            } else {
+                                "Test Connection"
+                            },
+                            false,
+                            cx,
+                        )
+                        .flex_1()
+                        .on_click(cx.listener(|drawer, _, window, cx| {
+                            if !drawer.pending {
+                                drawer.test_connection(window, cx);
+                            }
+                        })),
                     )
                     .child(
                         ActionButton::element(
