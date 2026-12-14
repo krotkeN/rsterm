@@ -13,6 +13,7 @@ use crate::{
 use super::{
     client::{self, VaultAccess},
     session,
+    sftp::SftpAccess,
     terminal::{TerminalCommand, TerminalFrame, TerminalSize},
 };
 
@@ -157,9 +158,14 @@ pub struct SessionControl {
     commands: mpsc::Sender<TerminalCommand>,
     resize: watch::Sender<TerminalSize>,
     cancel: Option<oneshot::Sender<()>>,
+    sftp: SftpAccess,
 }
 
 impl SessionControl {
+    pub fn sftp(&self) -> SftpAccess {
+        self.sftp.clone()
+    }
+
     pub fn command(&self, command: TerminalCommand) -> bool {
         self.commands.try_send(command).is_ok()
     }
@@ -193,6 +199,7 @@ impl SshClient {
         let (commands, command_receiver) = mpsc::channel(128);
         let (resize, sizes) = watch::channel(initial_size);
         let (cancel, mut canceled) = oneshot::channel();
+        let (sftp_connection, connection_receiver) = watch::channel(None);
         let vault = self.vault.clone();
         let keepalive = self.keepalive;
         self.handle.spawn(async move {
@@ -204,6 +211,9 @@ impl SshClient {
             };
             let state = match opened {
                 Some(Ok(connection)) => {
+                    if !probe {
+                        sftp_connection.send_replace(Some(Arc::downgrade(&connection.handle)));
+                    }
                     let run = async {
                         if probe {
                             tokio::select! {
@@ -218,6 +228,7 @@ impl SshClient {
                         }
                     };
                     let result = run.await;
+                    sftp_connection.send_replace(None);
                     connection.close().await;
                     match result {
                         Ok(()) if probe => return,
@@ -235,6 +246,7 @@ impl SshClient {
                 commands,
                 resize,
                 cancel: Some(cancel),
+                sftp: SftpAccess::new(self.handle.clone(), connection_receiver),
             },
             SessionEvents {
                 messages,

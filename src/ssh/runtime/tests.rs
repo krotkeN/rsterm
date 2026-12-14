@@ -48,6 +48,15 @@ impl server::Handler for Fixture {
         Ok(())
     }
 
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        _: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_failure(channel)
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn channel_open_direct_tcpip(
         &mut self,
@@ -246,6 +255,10 @@ fn loopback_pauses_for_trust_then_authenticates_resizes_and_detects_a_changed_ke
             panic!("missing connected state");
         };
         assert_eq!(info.authentication, Authentication::Password);
+        assert!(matches!(
+            control.sftp().open().await,
+            Err(crate::ssh::sftp::SftpError::Unavailable)
+        ));
         assert_eq!(
             timeout(Duration::from_secs(5), size_rx.recv())
                 .await

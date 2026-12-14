@@ -5,8 +5,8 @@ edition = "2024"
 
 [features]
 default = ["desktop"]
-desktop = ["ssh", "dep:gpui-kit", "dep:russh-sftp", "dep:tracing", "dep:tracing-subscriber"]
-ssh = ["dep:alacritty_terminal", "dep:russh", "dep:tokio"]
+desktop = ["ssh", "dep:gpui-kit", "dep:jiff", "dep:tracing", "dep:tracing-subscriber"]
+ssh = ["dep:alacritty_terminal", "dep:russh", "dep:russh-sftp", "dep:tokio", "dep:tokio-util"]
 
 [[bin]]
 name = "rsterm"
@@ -19,15 +19,17 @@ chacha20poly1305 = { version = "=0.11.0", features = ["zeroize"] }
 dirs = "=6.0.0"
 getrandom = "=0.4.4"
 gpui-kit = { version = "=0.13.0", optional = true }
+jiff = { version = "=0.2.46", default-features = false, features = ["std"], optional = true }
 keyring = { version = "=4.2.0", default-features = false, features = ["v1"] }
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
 russh = { version = "=0.66.1", optional = true }
-russh-sftp = { version = "=4.0.0", optional = true }
+russh-sftp = { version = "=4.0.0", features = ["raw-string"], optional = true }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 ssh2-config = { version = "=0.10.0", features = ["nolog"] }
 thiserror = "=2.0.21"
-tokio = { version = "=1.54.2", features = ["macros", "net", "rt-multi-thread", "sync", "time"], optional = true }
+tokio = { version = "=1.54.2", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"], optional = true }
+tokio-util = { version = "=0.7.20", features = ["rt"], optional = true }
 tracing = { version = "=0.1.44", optional = true }
 tracing-subscriber = { version = "=0.3.23", optional = true }
 zeroize = "=1.9.2"

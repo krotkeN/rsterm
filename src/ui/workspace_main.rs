@@ -64,6 +64,7 @@ struct SessionTab {
     state: ConnectionState,
     control: Option<SessionControl>,
     frame: Option<Arc<TerminalFrame>>,
+    sftp: Entity<SftpPane>,
 }
 
 pub struct WorkspaceMain {
@@ -342,7 +343,22 @@ impl WorkspaceMain {
         self.sidebar_selection = self.selected_host();
         self.terminal_feedback = None;
         self.overlay = Overlay::None;
+        self.open_sftp_if_visible(cx);
         self.terminal_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn open_sftp_if_visible(&self, cx: &mut Context<Self>) {
+        if self.sftp_open
+            && let Some(tab) = self.active_ssh_tab()
+        {
+            tab.sftp.update(cx, SftpPane::open_if_needed);
+        }
+    }
+
+    fn toggle_sftp(&mut self, cx: &mut Context<Self>) {
+        self.sftp_open = !self.sftp_open;
+        self.open_sftp_if_visible(cx);
         cx.notify();
     }
 
@@ -538,6 +554,9 @@ impl WorkspaceMain {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
+        self.tabs[index]
+            .sftp
+            .update(cx, |pane, cx| pane.set_online(false, cx));
         self.tabs.remove(index);
         self.prune_prompts(window, cx);
         if self.active_tab == Some(id) {
@@ -546,6 +565,7 @@ impl WorkspaceMain {
                 .get(index)
                 .or_else(|| self.tabs.last())
                 .map(|tab| tab.id);
+            self.open_sftp_if_visible(cx);
         }
         self.terminal_focus.focus(window, cx);
         cx.notify();
@@ -664,10 +684,7 @@ impl WorkspaceMain {
                             cx,
                         )
                         .when(self.sftp_open, |button| button.bg(theme.popover))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.sftp_open = !this.sftp_open;
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_sftp(cx))),
                     )
                     .child(
                         icon_button(
@@ -860,7 +877,14 @@ impl WorkspaceMain {
                                             cx,
                                         ))
                                         .when(self.sftp_open, |split| {
-                                            split.child(SftpPane::element(&[], cx))
+                                            if let Some(tab) = tab {
+                                                split.child(tab.sftp.clone())
+                                            } else {
+                                                split.child(SftpPane::inactive(
+                                                    "Connect to browse remote files.",
+                                                    cx,
+                                                ))
+                                            }
                                         }),
                                 )
                             }),
@@ -957,10 +981,7 @@ impl Render for WorkspaceMain {
             .on_action(cx.listener(|this, _: &ToggleHostSidebar, window, cx| {
                 this.toggle_sidebar(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ToggleSftpPane, _, cx| {
-                this.sftp_open = !this.sftp_open;
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &ToggleSftpPane, _, cx| this.toggle_sftp(cx)))
             .on_action(cx.listener(|this, _: &ToggleQuickConnect, window, cx| {
                 this.toggle_palette(window, cx)
             }))

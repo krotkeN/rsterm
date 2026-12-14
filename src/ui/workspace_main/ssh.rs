@@ -17,7 +17,7 @@ use crate::app::{AcceptSshPrompt, CloseOverlay};
 use crate::theme::tokens::{RADIUS_LG, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_SM};
 use crate::ui::{
     HAIRLINE, column, components::ActionButton, host_editor_drawer::HostEditorDrawer, mono, row,
-    states::HostKeyVerifyDialog,
+    sftp_pane::SftpPane, states::HostKeyVerifyDialog,
 };
 
 use super::{Overlay, SessionTab, TabTarget, WorkspaceMain};
@@ -134,12 +134,14 @@ impl WorkspaceMain {
             },
             self.terminal_size,
         );
+        let sftp = cx.new(|_| SftpPane::new(control.sftp()));
         let tab = SessionTab {
             id,
             target,
             state: ConnectionState::Connecting,
             control: Some(control),
             frame: None,
+            sftp,
         };
         if let Some(index) = existing {
             self.tabs[index] = tab;
@@ -263,10 +265,16 @@ impl WorkspaceMain {
                 match owner {
                     Owner::Tab(id) => {
                         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+                            let connected = matches!(state, ConnectionState::Connected(_));
+                            tab.sftp
+                                .update(cx, |pane, cx| pane.set_online(connected, cx));
                             if !state.is_open() {
                                 tab.control = None;
                             }
                             tab.state = state;
+                        }
+                        if self.active_tab == Some(id) {
+                            self.open_sftp_if_visible(cx);
                         }
                     }
                     Owner::Probe(_) => {
@@ -502,6 +510,7 @@ impl WorkspaceMain {
         {
             tab.control = None;
             tab.state = ConnectionState::Disconnected;
+            tab.sftp.update(cx, |pane, cx| pane.set_online(false, cx));
         }
         self.prune_prompts(window, cx);
         cx.notify();

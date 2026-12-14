@@ -216,7 +216,7 @@ pub(super) async fn emit(events: &Events, event: SessionEvent) -> Result<(), Ssh
 }
 
 pub(super) struct Connection {
-    pub handle: Handle<SshHandler>,
+    pub handle: Arc<Handle<SshHandler>>,
     jumps: Vec<Handle<SshHandler>>,
     endpoint: String,
     auth: Authentication,
@@ -371,7 +371,7 @@ pub(super) async fn connect(
     };
     let auth = authenticate(&mut handle, &request.host, secret, &events).await?;
     Ok(Connection {
-        handle,
+        handle: Arc::new(handle),
         jumps,
         endpoint: request.host.endpoint(),
         auth,
