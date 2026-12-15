@@ -170,3 +170,83 @@ async fn cancelling_a_live_download_removes_the_partial_file_and_preserves_the_d
         assert!(!file.file_name().to_string_lossy().ends_with(".part"));
     }
 }
+
+#[tokio::test]
+async fn upload_directory_recursively_and_overwrite_in_place() {
+    let local = TempDir::new().await;
+    let sftp = session().await;
+    let home = sftp.home().await.unwrap();
+
+    let bundle = local.join("site");
+    let nested = bundle.join("assets").join("css");
+    fs::create_dir_all(&nested).await.unwrap();
+    fs::write(bundle.join("index.html"), b"<h1>hello</h1>")
+        .await
+        .unwrap();
+    fs::write(nested.join("app.css"), b"body{margin:0}")
+        .await
+        .unwrap();
+
+    let (_dir_ctrl, mut dir_events) = start(
+        &sftp,
+        10,
+        TransferRequest::Upload {
+            local: bundle.clone(),
+            directory: home.clone(),
+        },
+    );
+    let outcome = finished(&mut dir_events).await;
+    assert_eq!(outcome.status, TransferStatus::Completed);
+    assert_eq!(
+        outcome.bytes,
+        (b"<h1>hello</h1>".len() + b"body{margin:0}".len()) as u64
+    );
+
+    let remote_css = home
+        .child("site")
+        .unwrap()
+        .child("assets")
+        .unwrap()
+        .child("css")
+        .unwrap()
+        .child("app.css")
+        .unwrap();
+    let edited_local = local.join("edited.css");
+    let bytes = sftp
+        .download_for_edit(&remote_css, &edited_local, 5 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"body{margin:0}".len() as u64);
+    assert_eq!(fs::read(&edited_local).await.unwrap(), b"body{margin:0}");
+
+    // Overwrite in place via UploadOverwrite.
+    fs::write(&edited_local, b"body{margin:8px;}")
+        .await
+        .unwrap();
+    let (_ov_ctrl, mut ov_events) = start(
+        &sftp,
+        11,
+        TransferRequest::UploadOverwrite {
+            local: edited_local.clone(),
+            remote: remote_css.clone(),
+            name: "app.css".into(),
+        },
+    );
+    assert_eq!(
+        finished(&mut ov_events).await.status,
+        TransferStatus::Completed
+    );
+
+    let verify = local.join("verify.css");
+    sftp.download_for_edit(&remote_css, &verify, 5 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(fs::read(&verify).await.unwrap(), b"body{margin:8px;}");
+
+    // Size cap rejects oversized edit download cleanly.
+    let err = sftp
+        .download_for_edit(&remote_css, &local.join("too_big.css"), 4)
+        .await
+        .expect_err("files exceeding max_bytes must fail");
+    assert!(matches!(err, SftpError::EditTooLarge { .. }));
+}

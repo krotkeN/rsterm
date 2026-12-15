@@ -6,6 +6,7 @@ mod hosts_page;
 mod quick_connect;
 mod settings_modal;
 mod sftp_pane;
+mod snippet_prompt_modal;
 mod states;
 mod terminal_pane;
 mod vault_worker;

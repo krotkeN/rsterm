@@ -15,8 +15,8 @@ use rsterm::domain::{
         AppSettings, CtrlDBehavior, DEFAULT_TERMINAL_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY,
         HostNavigationMode, MAX_KEEPALIVE_SECONDS, MAX_SCROLLBACK_LINES, MAX_TERMINAL_LINE_HEIGHT,
         MAX_UI_FONT_SIZE, MIN_SCROLLBACK_LINES, MIN_TERMINAL_LINE_HEIGHT, MIN_UI_FONT_SIZE,
-        Osc52Mode, SftpDockSide, StartupView, TerminalCursorStyle, export_settings_json,
-        import_settings_json, resolve_font_family,
+        Osc52Mode, SftpDockSide, SftpDoubleClickAction, StartupView, TerminalCursorStyle,
+        export_settings_json, import_settings_json, resolve_font_family,
     },
     theme::{
         ThemeDefinition, all_themes, export_theme_json, import_theme_json, is_builtin_theme_id,
@@ -109,6 +109,7 @@ pub struct SettingsModal {
     scrollback_input: Entity<InputState>,
     keepalive_input: Entity<InputState>,
     default_port_input: Entity<InputState>,
+    sftp_editor_input: Entity<InputState>,
     status_banner: Option<(SharedString, bool)>,
     confirm_reset: bool,
     picker_open: bool,
@@ -191,6 +192,11 @@ impl SettingsModal {
                 .default_value(settings.default_ssh_port.to_string())
                 .placeholder("22")
         });
+        let sftp_editor_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(settings.sftp_editor_command.clone())
+                .placeholder("OS default (e.g. code --wait)")
+        });
         let subscriptions = vec![
             cx.subscribe_in(&ui_theme_select, window, |this, select, event, _, cx| {
                 if let SelectEvent::Confirm(_) = event
@@ -251,6 +257,14 @@ impl SettingsModal {
                     this.commit_default_port(input.read(cx).value().as_str(), cx);
                 }
             }),
+            cx.subscribe_in(&sftp_editor_input, window, |this, input, event, _, cx| {
+                if matches!(event, InputEvent::Change | InputEvent::Blur) {
+                    let cmd = input.read(cx).value().trim().to_owned();
+                    if this.settings.sftp_editor_command != cmd {
+                        this.update_settings(cx, |s| s.sftp_editor_command = cmd);
+                    }
+                }
+            }),
         ];
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -271,6 +285,7 @@ impl SettingsModal {
             scrollback_input,
             keepalive_input,
             default_port_input,
+            sftp_editor_input,
             status_banner: None,
             confirm_reset: false,
             picker_open: false,
@@ -290,12 +305,15 @@ impl SettingsModal {
         let scrollback = self.settings.scrollback_lines.to_string();
         let keepalive = self.settings.keepalive_seconds.to_string();
         let port = self.settings.default_ssh_port.to_string();
+        let editor = self.settings.sftp_editor_command.clone();
         self.scrollback_input
             .update(cx, |input, cx| input.set_value(scrollback, window, cx));
         self.keepalive_input
             .update(cx, |input, cx| input.set_value(keepalive, window, cx));
         self.default_port_input
             .update(cx, |input, cx| input.set_value(port, window, cx));
+        self.sftp_editor_input
+            .update(cx, |input, cx| input.set_value(editor, window, cx));
         self.status_banner = None;
         self.confirm_reset = false;
         cx.notify();
@@ -1439,6 +1457,33 @@ impl SettingsModal {
             ))
             .child(separator(cx))
             .child(setting_row(
+                "SFTP File Double-Click Action",
+                "Choose whether double-clicking (or pressing Enter on) a remote file downloads it or opens it locally with edit-on-save.",
+                segmented_control(
+                    "SettingsSftpDoubleClick",
+                    &[
+                        ("Download", SftpDoubleClickAction::Download),
+                        ("Edit Locally", SftpDoubleClickAction::EditLocally),
+                    ],
+                    self.settings.sftp_double_click_action,
+                    cx,
+                    |value, this, _, cx| {
+                        this.update_settings(cx, |s| s.sftp_double_click_action = value);
+                    },
+                ),
+                cx,
+            ))
+            .child(separator(cx))
+            .child(setting_row(
+                "SFTP Local Editor Command",
+                "Optional command used by Edit Locally (e.g. code --wait). Leave empty to open with your OS default editor.",
+                div()
+                    .w(SETTINGS_CONTROL_WIDTH)
+                    .child(Input::new(&self.sftp_editor_input).control_md()),
+                cx,
+            ))
+            .child(separator(cx))
+            .child(setting_row(
                 "Confirm Before Closing Active SSH Tab",
                 "Ask for confirmation before closing a tab that has a live SSH connection.",
                 Switch::new("SettingsConfirmCloseTab")
@@ -1929,6 +1974,7 @@ fn shortcut_cheatsheet(settings: &AppSettings) -> Vec<(&'static str, &'static st
             ("Toggle SFTP Browser", "Cmd+Shift+E"),
             ("Split Pane Horizontally", "Cmd+D"),
             ("Split Pane Vertically", "Cmd+Shift+D"),
+            ("Toggle Broadcast Input (Split Panes)", "Cmd+Shift+B"),
             ("Close Active Pane / Tab", "Cmd+W"),
             ("Search Scrollback", "Cmd+F"),
             ("Reconnect Active Pane", "Cmd+R"),
@@ -1955,10 +2001,11 @@ fn shortcut_cheatsheet(settings: &AppSettings) -> Vec<(&'static str, &'static st
             ("Quick Connect / New Tab", "Ctrl+Shift+K / Ctrl+Shift+T"),
             ("Open Hosts / Vault Page", "Ctrl+Shift+H"),
             ("Open Settings", "Ctrl+,"),
-            ("Toggle Host Sidebar", "Ctrl+Shift+B"),
+            ("Toggle Host Sidebar", "Ctrl+B / Ctrl+Alt+B"),
             ("Toggle SFTP Browser", "Ctrl+Shift+E"),
             ("Split Pane Horizontally", split_h),
             ("Split Pane Vertically", "Ctrl+Shift+D"),
+            ("Toggle Broadcast Input (Split Panes)", "Ctrl+Shift+B"),
             ("Close Active Pane / Tab", "Ctrl+Shift+W"),
             ("Search Scrollback", "Ctrl+Shift+F"),
             ("Reconnect Active Pane", "Ctrl+Shift+R"),

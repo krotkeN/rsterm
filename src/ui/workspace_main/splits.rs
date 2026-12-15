@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rsterm::domain::{
     host::RecordId,
-    panes::{Direction, PaneId, PaneTree, SplitAxis},
+    panes::{Direction, PaneId, PaneTree, SplitAxis, should_keep_broadcast},
     trace::HandshakeTrace,
 };
 use rsterm::ssh::{
@@ -329,6 +329,7 @@ impl WorkspaceMain {
         }
         if let Some(next) = tab.tree.remove(pane) {
             tab.panes.retain(|pane_state| pane_state.id != pane);
+            tab.broadcast_input = should_keep_broadcast(tab.panes.len(), tab.broadcast_input);
             let connected = tab.is_sftp_connected();
             if !tab.is_open() {
                 tab.tunnels.clear();
@@ -410,17 +411,24 @@ impl WorkspaceMain {
                     !self.settings.cursor_blink || !focused || self.cursor_blink_on;
                 let bell_flash = self.bell_pane == Some(*id);
                 let scrollbar_active = self.scrollbar_active_pane == Some(*id);
+                let broadcasting = tab.broadcast_input && tab.panes.len() >= 2;
+                let broadcast_participating =
+                    broadcasting && matches!(pane.state, ConnectionState::Connected(_));
                 column()
                     .id(("SplitPane", *id))
                     .size_full()
                     .min_h_0()
                     .overflow_hidden()
                     .when(tab.panes.len() > 1, |border| {
-                        border.border(HAIRLINE).border_color(if focused {
-                            cx.theme().ring
-                        } else {
-                            cx.theme().border
-                        })
+                        border
+                            .border(HAIRLINE)
+                            .border_color(if broadcast_participating {
+                                cx.theme().warning
+                            } else if focused {
+                                cx.theme().ring
+                            } else {
+                                cx.theme().border
+                            })
                     })
                     .child(TerminalPane::element(
                         host,
@@ -430,6 +438,8 @@ impl WorkspaceMain {
                             frame: pane.frame.as_ref(),
                             title: pane.title.as_deref(),
                             can_close_split: tab.panes.len() > 1,
+                            broadcasting,
+                            broadcast_participating,
                             show_header: self.settings.workspace.show_pane_header,
                             show_split_buttons: self.settings.workspace.toolbar.show_split_buttons,
                             show_snippets_button: self

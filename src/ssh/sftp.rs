@@ -55,6 +55,10 @@ pub enum SftpError {
     DestinationExists,
     #[error("The remote item is not a regular file.")]
     InvalidRemoteFile,
+    #[error(
+        "File is too large for local editing ({actual} bytes exceeds the {limit} MiB limit). Download it instead."
+    )]
+    EditTooLarge { actual: u64, limit: u64 },
     #[error("The transfer was cancelled.")]
     Cancelled,
     #[error("Could not create a unique temporary file.")]
@@ -233,6 +237,83 @@ impl SftpClient {
         Ok(())
     }
 
+    pub async fn ensure_directory(&self, path: &RemotePath) -> Result<(), SftpError> {
+        match self.0.create_dir(path.as_bytes()).await {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                if self.is_directory(path).await.unwrap_or(false) {
+                    Ok(())
+                } else {
+                    Err(err.into())
+                }
+            }
+        }
+    }
+
+    /// Downloads a remote regular file into `local` for Edit-on-Save while enforcing `max_bytes`.
+    pub async fn download_for_edit(
+        &self,
+        remote: &RemotePath,
+        local: &Path,
+        max_bytes: u64,
+    ) -> Result<u64, SftpError> {
+        let metadata = self.0.metadata(remote.as_bytes()).await?;
+        if metadata.permissions.is_some() && !metadata.is_regular() {
+            return Err(SftpError::InvalidRemoteFile);
+        }
+        let limit_mib = (max_bytes / (1024 * 1024)).max(1);
+        if let Some(size) = metadata.size
+            && size > max_bytes
+        {
+            return Err(SftpError::EditTooLarge {
+                actual: size,
+                limit: limit_mib,
+            });
+        }
+        let mut source = self.0.open(remote.as_bytes()).await?;
+        let temporary = local.with_file_name(temporary_name()?);
+        let mut destination = File::create_new(&temporary).await?;
+        let mut buffer = vec![0u8; CHUNK_SIZE];
+        let mut total: u64 = 0;
+
+        let copied: Result<(), SftpError> = async {
+            loop {
+                let count = source.read(&mut buffer).await?;
+                if count == 0 {
+                    return Ok(());
+                }
+                total = total.saturating_add(count as u64);
+                if total > max_bytes {
+                    return Err(SftpError::EditTooLarge {
+                        actual: total,
+                        limit: limit_mib,
+                    });
+                }
+                destination.write_all(&buffer[..count]).await?;
+            }
+        }
+        .await;
+        let flushed = destination.flush().await;
+        drop(destination);
+        let result = async {
+            copied?;
+            flushed?;
+            source.close().await?;
+            fs::rename(&temporary, local).await?;
+            Ok(())
+        }
+        .await;
+        if let Err(failure) = result {
+            let cleanup = fs::remove_file(&temporary).await;
+            return Err(cleanup_error(
+                failure,
+                temporary.display().to_string(),
+                cleanup,
+            ));
+        }
+        Ok(total)
+    }
+
     pub async fn rename(&self, old: &RemotePath, new: &RemotePath) -> Result<(), SftpError> {
         if old != new {
             self.ensure_absent(new).await?;
@@ -270,12 +351,21 @@ impl SftpClient {
         if !metadata.is_file() {
             return Err(SftpError::InvalidLocalFile);
         }
+        reporter.start(Some(metadata.len()));
+        self.upload_file_no_start(local, remote, reporter).await
+    }
+
+    async fn upload_file_no_start(
+        &self,
+        local: &Path,
+        remote: &RemotePath,
+        reporter: &mut ProgressReporter,
+    ) -> Result<(), SftpError> {
         let mut source = File::open(local).await?;
         let metadata = source.metadata().await?;
         if !metadata.is_file() {
             return Err(SftpError::InvalidLocalFile);
         }
-        reporter.start(Some(metadata.len()));
         self.ensure_absent(remote).await?;
         reporter.check_cancelled()?;
         let parent = remote.parent().ok_or(PathError::InvalidName)?;
@@ -300,6 +390,63 @@ impl SftpClient {
         if let Err(failure) = result {
             let cleanup = self.0.remove_file(temporary.as_bytes()).await;
             return Err(cleanup_error(failure, temporary.to_string(), cleanup));
+        }
+        Ok(())
+    }
+
+    async fn upload_overwrite(
+        &self,
+        local: &Path,
+        remote: &RemotePath,
+        reporter: &mut ProgressReporter,
+    ) -> Result<(), SftpError> {
+        let mut source = File::open(local).await?;
+        let metadata = source.metadata().await?;
+        if !metadata.is_file() {
+            return Err(SftpError::InvalidLocalFile);
+        }
+        reporter.start(Some(metadata.len()));
+        reporter.check_cancelled()?;
+        let mut destination = self
+            .0
+            .open_with_flags(
+                remote.as_bytes(),
+                OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE,
+            )
+            .await?;
+        let copied = copy(&mut source, &mut destination, reporter).await;
+        let closed = destination.close().await;
+        copied?;
+        closed?;
+        reporter.check_cancelled()?;
+        Ok(())
+    }
+
+    async fn upload_directory(
+        &self,
+        local_root: &Path,
+        remote_root: &RemotePath,
+        reporter: &mut ProgressReporter,
+    ) -> Result<(), SftpError> {
+        let root_owned = local_root.to_path_buf();
+        let remote_owned = remote_root.clone();
+        let plan = tokio::task::spawn_blocking(move || {
+            collect_directory_upload_plan(&root_owned, &remote_owned)
+        })
+        .await
+        .map_err(|_| SftpError::InvalidLocalFile)??;
+
+        reporter.start(Some(plan.total_bytes));
+        reporter.check_cancelled()?;
+        self.ensure_directory(remote_root).await?;
+        for dir in &plan.directories {
+            reporter.check_cancelled()?;
+            self.ensure_directory(dir).await?;
+        }
+        for (local_file, remote_file) in &plan.files {
+            reporter.check_cancelled()?;
+            self.upload_file_no_start(local_file, remote_file, reporter)
+                .await?;
         }
         Ok(())
     }
@@ -370,6 +517,11 @@ pub enum TransferRequest {
         local: PathBuf,
         directory: RemotePath,
     },
+    UploadOverwrite {
+        local: PathBuf,
+        remote: RemotePath,
+        name: String,
+    },
     Download {
         remote: RemotePath,
         name: Vec<u8>,
@@ -384,13 +536,14 @@ impl TransferRequest {
                 || "Local file".into(),
                 |name| display_name(name.as_encoded_bytes()),
             ),
+            Self::UploadOverwrite { name, .. } => name.clone(),
             Self::Download { name, .. } => display_name(name),
         }
     }
 
     fn direction(&self) -> TransferDirection {
         match self {
-            Self::Upload { .. } => TransferDirection::Upload,
+            Self::Upload { .. } | Self::UploadOverwrite { .. } => TransferDirection::Upload,
             Self::Download { .. } => TransferDirection::Download,
         }
     }
@@ -496,7 +649,15 @@ async fn run_transfer(
             TransferRequest::Upload { local, directory } => {
                 let name = local.file_name().ok_or(SftpError::InvalidLocalFile)?;
                 let remote = directory.child(name.as_encoded_bytes())?;
-                sftp.upload(&local, &remote, &mut reporter).await
+                let meta = fs::symlink_metadata(&local).await?;
+                if meta.is_dir() {
+                    sftp.upload_directory(&local, &remote, &mut reporter).await
+                } else {
+                    sftp.upload(&local, &remote, &mut reporter).await
+                }
+            }
+            TransferRequest::UploadOverwrite { local, remote, .. } => {
+                sftp.upload_overwrite(&local, &remote, &mut reporter).await
             }
             TransferRequest::Download { remote, local, .. } => {
                 sftp.download(&remote, &local, &mut reporter).await
@@ -511,6 +672,44 @@ async fn run_transfer(
         Err(error) => TransferStatus::Failed(error.to_string()),
     });
     reporter.sender.send_replace(reporter.progress);
+}
+
+struct DirectoryUploadPlan {
+    directories: Vec<RemotePath>,
+    files: Vec<(PathBuf, RemotePath)>,
+    total_bytes: u64,
+}
+
+fn collect_directory_upload_plan(
+    local_root: &Path,
+    remote_root: &RemotePath,
+) -> Result<DirectoryUploadPlan, SftpError> {
+    let mut plan = DirectoryUploadPlan {
+        directories: Vec::new(),
+        files: Vec::new(),
+        total_bytes: 0,
+    };
+    let mut stack = vec![(local_root.to_path_buf(), remote_root.clone())];
+    while let Some((local_dir, remote_dir)) = stack.pop() {
+        let mut entries: Vec<_> = std::fs::read_dir(&local_dir)?.collect::<Result<_, _>>()?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            let remote_child = remote_dir.child(entry.file_name().as_encoded_bytes())?;
+            if meta.is_dir() {
+                plan.directories.push(remote_child.clone());
+                stack.push((path, remote_child));
+            } else if meta.is_file() {
+                plan.total_bytes = plan.total_bytes.saturating_add(meta.len());
+                plan.files.push((path, remote_child));
+            }
+        }
+    }
+    Ok(plan)
 }
 
 #[cfg(test)]

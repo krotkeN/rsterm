@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 
 use gpui_kit::assets::IconName;
@@ -14,7 +15,7 @@ use rsterm::{
         forward::{Destination, ForwardKind, ForwardRule},
         host::{AuthMethod, HostRecord, KnownHostKey, RecordId, Saved},
         settings::SidebarSection,
-        snippet::Snippet,
+        snippet::{Snippet, parse_snippet_variables, render_snippet_template},
     },
     ssh::{
         runtime::ConnectionState,
@@ -30,7 +31,9 @@ use crate::theme::tokens::{RADIUS_MD, RADIUS_SM, SPACE_LG, SPACE_MD, SPACE_SM, S
 use crate::ui::{
     HAIRLINE, WorkspaceMain, column,
     components::{ActionButton, ButtonVariant, ContextMenuExt as _, ControlStyle as _},
-    dot, icon, icon_button, menu_item, mono, row, separator, tag,
+    dot, icon, icon_button, menu_item, mono, row, separator,
+    snippet_prompt_modal::{SnippetPromptModal, SnippetPromptTarget},
+    tag,
     vault_worker::VaultWorker,
 };
 
@@ -156,7 +159,7 @@ impl ManagementEditor {
         let command = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .default_value(initial.command)
-                .placeholder("systemctl status nginx")
+                .placeholder("systemctl restart {{service:nginx}}")
                 .auto_grow(3, 8)
         });
         let description = cx.new(|cx| {
@@ -875,20 +878,93 @@ impl WorkspaceMain {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(command) = self
+        let Some(snippet) = self
             .vault
             .snippets
             .iter()
             .find(|entry| entry.id == id)
-            .map(|entry| entry.value.command.clone())
+            .map(|entry| entry.value.clone())
         else {
             return;
         };
+        let effective_broadcast = broadcast
+            || self
+                .active_ssh_tab()
+                .is_some_and(|tab| tab.broadcast_input && tab.panes.len() >= 2);
+        let variables = parse_snippet_variables(&snippet.command);
+        if variables.is_empty() {
+            let rendered = render_snippet_template(&snippet.command, &BTreeMap::new());
+            self.deliver_snippet_command(rendered, execute, effective_broadcast, window, cx);
+            return;
+        }
+        let target_panes = self.snippet_target_count(effective_broadcast);
+        if target_panes == 0 {
+            if !matches!(self.overlay, Overlay::None) {
+                self.overlay = Overlay::None;
+            }
+            self.terminal_feedback = Some("Connect to a host before inserting a snippet.");
+            self.active_focus().focus(window, cx);
+            cx.notify();
+            return;
+        }
+        let workspace = cx.entity().downgrade();
+        let modal = cx.new(|cx| {
+            SnippetPromptModal::new(
+                &snippet,
+                variables,
+                SnippetPromptTarget {
+                    execute,
+                    broadcast: effective_broadcast,
+                    target_panes,
+                },
+                workspace,
+                window,
+                cx,
+            )
+        });
+        if let Some(focus) = modal.read(cx).initial_focus(cx) {
+            focus.focus(window, cx);
+        }
+        self.overlay = Overlay::SnippetPrompt(modal);
+        cx.notify();
+    }
+
+    fn snippet_target_count(&self, broadcast: bool) -> usize {
+        let Some(tab) = self.active_ssh_tab() else {
+            return 0;
+        };
+        if broadcast {
+            tab.panes
+                .iter()
+                .filter(|pane| {
+                    matches!(pane.state, ConnectionState::Connected(_)) && pane.control.is_some()
+                })
+                .count()
+        } else {
+            let pane = tab.pane();
+            usize::from(
+                matches!(pane.state, ConnectionState::Connected(_)) && pane.control.is_some(),
+            )
+        }
+    }
+
+    pub(in crate::ui) fn deliver_snippet_command(
+        &mut self,
+        command: String,
+        execute: bool,
+        broadcast: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !matches!(self.overlay, Overlay::None) {
             self.overlay = Overlay::None;
         }
+        let effective_broadcast = broadcast
+            || self
+                .active_ssh_tab()
+                .is_some_and(|tab| tab.broadcast_input && tab.panes.len() >= 2);
         let sent = if let Some(tab) = self.active_ssh_tab() {
-            let controls: Vec<_> = if broadcast {
+            let controls: Vec<_> = if effective_broadcast {
                 tab.panes
                     .iter()
                     .filter(|pane| matches!(pane.state, ConnectionState::Connected(_)))

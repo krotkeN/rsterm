@@ -289,6 +289,35 @@ impl PaneTree {
     }
 }
 
+/// Resolves which pane IDs should receive a broadcastable input event.
+///
+/// When `broadcast` is enabled and the tab has at least 2 panes, returns every connected pane ID
+/// in order (cleanly skipping disconnected panes). Otherwise returns only `active_pane` if it is
+/// connected.
+pub fn resolve_broadcast_targets(
+    panes: &[(PaneId, bool)],
+    active_pane: PaneId,
+    broadcast: bool,
+) -> Vec<PaneId> {
+    if broadcast && panes.len() >= 2 {
+        panes
+            .iter()
+            .filter_map(|&(id, connected)| connected.then_some(id))
+            .collect()
+    } else {
+        panes
+            .iter()
+            .find(|&&(id, connected)| id == active_pane && connected)
+            .map(|&(id, _)| vec![id])
+            .unwrap_or_default()
+    }
+}
+
+/// Broadcast mode requires at least 2 panes in the tab; closing down to 1 pane disables it.
+pub fn should_keep_broadcast(pane_count: usize, broadcast: bool) -> bool {
+    broadcast && pane_count >= 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,5 +413,26 @@ mod tests {
             dragged,
             PaneTree::Split { fraction, .. } if (fraction - expected_max).abs() < 1e-5
         ));
+    }
+
+    #[test]
+    fn broadcast_targets_route_to_connected_panes_and_disable_on_single_pane() {
+        let panes = [(1, true), (2, false), (3, true)];
+        assert_eq!(resolve_broadcast_targets(&panes, 1, false), vec![1]);
+        assert_eq!(
+            resolve_broadcast_targets(&panes, 2, false),
+            Vec::<PaneId>::new()
+        );
+        assert_eq!(resolve_broadcast_targets(&panes, 1, true), vec![1, 3]);
+        // Even if the focused pane is disconnected, broadcast still routes to connected siblings.
+        assert_eq!(resolve_broadcast_targets(&panes, 2, true), vec![1, 3]);
+
+        // Single-pane tabs never broadcast.
+        assert_eq!(resolve_broadcast_targets(&[(1, true)], 1, true), vec![1]);
+        assert!(should_keep_broadcast(2, true));
+        assert!(should_keep_broadcast(3, true));
+        assert!(!should_keep_broadcast(1, true));
+        assert!(!should_keep_broadcast(0, true));
+        assert!(!should_keep_broadcast(2, false));
     }
 }

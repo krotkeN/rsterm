@@ -1,13 +1,24 @@
 mod view;
 
-use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use rsterm::domain::navigation::{History, HistoryDirection, selection_index};
+use rsterm::domain::settings::SftpDoubleClickAction;
 use rsterm::domain::transfer::{
     SftpColumn, SftpEntry, SftpKind, SftpSort, TransferDirection, TransferId, TransferProgress,
-    TransferStatus,
+    TransferStatus, remote_path::display_name,
+};
+use rsterm::sftp::edit_watch::{
+    ContentFingerprint, EDIT_DEBOUNCE, EditWatchSession, MAX_LOCAL_EDIT_BYTES, PendingEditUpload,
+    spawn_custom_editor, validate_edit_file_size,
 };
 use rsterm::ssh::sftp::{
     Listing, RemotePath, SftpAccess, SftpClient, SftpError, TransferControl, TransferRequest,
@@ -38,6 +49,7 @@ struct RunningTransfer {
     progress: TransferProgress,
     control: TransferControl,
     upload_directory: Option<RemotePath>,
+    edit_sync: Option<(u64, ContentFingerprint)>,
 }
 
 pub(super) struct SftpPane {
@@ -48,9 +60,15 @@ pub(super) struct SftpPane {
     history: History<RemotePath>,
     sort: SftpSort,
     show_hidden: bool,
+    double_click_action: SftpDoubleClickAction,
+    editor_command: String,
     selected: Option<RemotePath>,
     edit: Option<InlineEdit>,
     error: Option<String>,
+    edit_status: Option<(String, bool)>,
+    edit_watch: EditWatchSession,
+    edit_debounce_tasks: HashMap<u64, Task<()>>,
+    _edit_event_task: Task<()>,
     online: bool,
     busy: bool,
     picker_open: bool,
@@ -67,7 +85,28 @@ pub(super) struct SftpPane {
 }
 
 impl SftpPane {
-    pub fn new(access: SftpAccess, show_hidden: bool, cx: &App) -> Self {
+    pub fn new(
+        session_id: u64,
+        access: SftpAccess,
+        show_hidden: bool,
+        double_click_action: SftpDoubleClickAction,
+        editor_command: String,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<u64>();
+        let edit_watch = EditWatchSession::new(session_id, move |edit_id| {
+            let _ = tx.send(edit_id);
+        });
+        let edit_event_task = cx.spawn(async move |this, cx| {
+            while let Some(edit_id) = rx.recv().await {
+                if this
+                    .update(cx, |pane, cx| pane.schedule_edit_sync(edit_id, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
         Self {
             access,
             client: None,
@@ -76,9 +115,15 @@ impl SftpPane {
             history: History::default(),
             sort: SftpSort::default(),
             show_hidden,
+            double_click_action,
+            editor_command,
             selected: None,
             edit: None,
             error: None,
+            edit_status: None,
+            edit_watch,
+            edit_debounce_tasks: HashMap::new(),
+            _edit_event_task: edit_event_task,
             online: false,
             busy: false,
             picker_open: false,
@@ -102,6 +147,24 @@ impl SftpPane {
                 self.selected = None;
                 self.edit = None;
             }
+            cx.notify();
+        }
+    }
+
+    pub fn set_double_click_action(
+        &mut self,
+        action: SftpDoubleClickAction,
+        cx: &mut Context<Self>,
+    ) {
+        if self.double_click_action != action {
+            self.double_click_action = action;
+            cx.notify();
+        }
+    }
+
+    pub fn set_editor_command(&mut self, command: String, cx: &mut Context<Self>) {
+        if self.editor_command != command {
+            self.editor_command = command;
             cx.notify();
         }
     }
@@ -173,7 +236,16 @@ impl SftpPane {
             self.refresh_pending = false;
             self.pending_cwd = None;
             self.cwd_debounce_task = None;
-            self.transfers.clear();
+            for running in self.transfers.drain(..) {
+                if let Some((edit_id, _)) = running.edit_sync
+                    && let Some((name, _)) = self
+                        .edit_watch
+                        .mark_upload_failed(edit_id, "SSH session disconnected.".into())
+                {
+                    self.edit_status =
+                        Some((format!("Upload failed for {name} — local copy kept."), true));
+                }
+            }
             self.latest_result = None;
         }
         cx.notify();
@@ -395,7 +467,10 @@ impl SftpPane {
         }
         match entry.kind {
             SftpKind::Directory => self.navigate_to(entry.path, cx),
-            SftpKind::File => self.pick_download(entry, window, cx),
+            SftpKind::File => match self.double_click_action {
+                SftpDoubleClickAction::Download => self.pick_download(entry, window, cx),
+                SftpDoubleClickAction::EditLocally => self.edit_locally(entry, cx),
+            },
             SftpKind::Symlink { .. } => self.activate_link(entry, window, cx),
             SftpKind::Other => {}
         }
@@ -417,7 +492,10 @@ impl SftpPane {
                 }
                 match result {
                     Ok(Ok(true)) => pane.navigate_to(entry.path, cx),
-                    Ok(Ok(false)) => pane.pick_download(entry, window, cx),
+                    Ok(Ok(false)) => match pane.double_click_action {
+                        SftpDoubleClickAction::Download => pane.pick_download(entry, window, cx),
+                        SftpDoubleClickAction::EditLocally => pane.edit_locally(entry, cx),
+                    },
                     Ok(Err(error)) => pane.error = Some(error.to_string()),
                     Err(error) => pane.error = Some(error.to_string()),
                 }
@@ -561,6 +639,229 @@ impl SftpPane {
         .detach();
     }
 
+    fn edit_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(entry) = self.selected_entry().cloned()
+            && matches!(entry.kind, SftpKind::File | SftpKind::Symlink { .. })
+        {
+            self.edit_locally(entry, cx);
+        }
+    }
+
+    fn edit_locally(&mut self, entry: SftpEntry, cx: &mut Context<Self>) {
+        if !self.online {
+            self.edit_status = Some(("Connect to a host before editing files.".into(), true));
+            cx.notify();
+            return;
+        }
+        if let Err(err) = validate_edit_file_size(entry.size, MAX_LOCAL_EDIT_BYTES) {
+            self.edit_status = Some((err.to_string(), true));
+            cx.notify();
+            return;
+        }
+        if let Some(existing) = self.edit_watch.find_by_remote(&entry.path) {
+            let local_path = existing.local_path.clone();
+            let name = existing.display_name.clone();
+            self.launch_local_editor(&local_path, &name, cx);
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            self.edit_status = Some(("SFTP session is not ready yet.".into(), true));
+            cx.notify();
+            return;
+        };
+        let (edit_id, parent_dir, local_path) = match self
+            .edit_watch
+            .prepare_scratch_path(&entry.path, &entry.name)
+        {
+            Ok(prepared) => prepared,
+            Err(err) => {
+                self.edit_status =
+                    Some((format!("Could not prepare local temp file: {err}"), true));
+                cx.notify();
+                return;
+            }
+        };
+        let remote = entry.path.clone();
+        let name = display_name(&entry.name);
+        self.edit_status = Some((format!("Downloading {name} for local editing…"), false));
+        cx.notify();
+
+        let local_for_download = local_path.clone();
+        let remote_for_download = remote.clone();
+        let job = self.access.spawn(async move {
+            client
+                .download_for_edit(
+                    &remote_for_download,
+                    &local_for_download,
+                    MAX_LOCAL_EDIT_BYTES,
+                )
+                .await?;
+            let path_for_hash = local_for_download.clone();
+            let digest = tokio::task::spawn_blocking(move || {
+                ContentFingerprint::from_file(&path_for_hash, MAX_LOCAL_EDIT_BYTES)
+            })
+            .await
+            .map_err(|_| SftpError::InvalidLocalFile)?
+            .map_err(|err| SftpError::Io(std::io::Error::other(err.to_string())))?;
+            Ok::<_, SftpError>(digest)
+        });
+
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |pane, cx| {
+                match result {
+                    Ok(Ok(digest)) => {
+                        match pane.edit_watch.register_watched_file(
+                            edit_id,
+                            remote,
+                            name.clone(),
+                            parent_dir,
+                            local_path.clone(),
+                            digest,
+                        ) {
+                            Ok(_) => {
+                                pane.launch_local_editor(&local_path, &name, cx);
+                            }
+                            Err(err) => {
+                                pane.edit_status = Some((err.to_string(), true));
+                            }
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        let _ = std::fs::remove_file(&local_path);
+                        let _ = std::fs::remove_dir(&parent_dir);
+                        pane.edit_status = Some((err.to_string(), true));
+                    }
+                    Err(err) => {
+                        let _ = std::fs::remove_file(&local_path);
+                        let _ = std::fs::remove_dir(&parent_dir);
+                        pane.edit_status = Some((err.to_string(), true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn launch_local_editor(&mut self, local_path: &Path, name: &str, cx: &mut Context<Self>) {
+        let custom = self.editor_command.trim().to_owned();
+        if custom.is_empty() {
+            cx.open_with_system(local_path);
+            self.edit_status = Some((format!("Editing {name} — saves auto-upload"), false));
+            cx.notify();
+        } else {
+            let path = local_path.to_path_buf();
+            let name_owned = name.to_owned();
+            let job = self.access.spawn(async move {
+                tokio::task::spawn_blocking(move || spawn_custom_editor(&path, &custom)).await
+            });
+            cx.spawn(async move |this, cx| {
+                let outcome = job.await;
+                let _ = this.update(cx, |pane, cx| {
+                    match outcome {
+                        Ok(Ok(Ok(()))) => {
+                            pane.edit_status =
+                                Some((format!("Editing {name_owned} — saves auto-upload"), false));
+                        }
+                        Ok(Ok(Err(err))) => {
+                            pane.edit_status = Some((err, true));
+                        }
+                        _ => {
+                            pane.edit_status =
+                                Some(("Could not launch configured local editor.".into(), true));
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn schedule_edit_sync(&mut self, edit_id: u64, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(EDIT_DEBOUNCE).await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.edit_debounce_tasks.remove(&edit_id);
+                pane.handle_debounced_edit(edit_id, cx);
+            });
+        });
+        self.edit_debounce_tasks.insert(edit_id, task);
+    }
+
+    fn handle_debounced_edit(&mut self, edit_id: u64, cx: &mut Context<Self>) {
+        match self.edit_watch.check_file_changed(edit_id) {
+            Ok(Some(pending)) => self.enqueue_edit_upload(pending, cx),
+            Ok(None) => {}
+            Err(err) => {
+                if let Some((name, _)) =
+                    self.edit_watch.mark_upload_failed(edit_id, err.to_string())
+                {
+                    self.edit_status = Some((format!("{name}: {err}"), true));
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn enqueue_edit_upload(&mut self, pending: PendingEditUpload, cx: &mut Context<Self>) {
+        if !self.online || self.client.is_none() {
+            let reason = "SSH session disconnected — reconnect and retry.".to_owned();
+            if let Some((name, _)) = self.edit_watch.mark_upload_failed(pending.edit_id, reason) {
+                self.edit_status = Some((
+                    format!("Upload failed for {name} (disconnected) — local edits kept."),
+                    true,
+                ));
+                cx.notify();
+            }
+            return;
+        }
+        let upload_dir = pending.remote_path.parent();
+        self.transfer_inner(
+            TransferRequest::UploadOverwrite {
+                local: pending.local_path,
+                remote: pending.remote_path,
+                name: pending.display_name,
+            },
+            upload_dir,
+            Some((pending.edit_id, pending.digest)),
+            cx,
+        );
+    }
+
+    fn retry_edit_upload(&mut self, edit_id: u64, cx: &mut Context<Self>) {
+        match self.edit_watch.prepare_retry(edit_id) {
+            Ok(pending) => self.enqueue_edit_upload(pending, cx),
+            Err(err) => {
+                self.edit_status = Some((err.to_string(), true));
+                cx.notify();
+            }
+        }
+    }
+
+    fn open_watched_file(&mut self, edit_id: u64, cx: &mut Context<Self>) {
+        if let Some(entry) = self.edit_watch.entry(edit_id) {
+            let path = entry.local_path.clone();
+            let name = entry.display_name.clone();
+            self.launch_local_editor(&path, &name, cx);
+        }
+    }
+
+    fn stop_watching_edit(&mut self, edit_id: u64, cx: &mut Context<Self>) {
+        self.edit_debounce_tasks.remove(&edit_id);
+        if let Some(retained) = self.edit_watch.stop_watching(edit_id) {
+            self.edit_status = Some((
+                format!(
+                    "Stopped watching; unsynced copy kept at {}",
+                    retained.display()
+                ),
+                true,
+            ));
+        }
+        cx.notify();
+    }
+
     fn upload(&mut self, paths: Vec<PathBuf>, directory: &RemotePath, cx: &mut Context<Self>) {
         for local in paths {
             self.transfer(
@@ -631,6 +932,16 @@ impl SftpPane {
         upload_directory: Option<RemotePath>,
         cx: &mut Context<Self>,
     ) {
+        self.transfer_inner(request, upload_directory, None, cx);
+    }
+
+    fn transfer_inner(
+        &mut self,
+        request: TransferRequest,
+        upload_directory: Option<RemotePath>,
+        edit_sync: Option<(u64, ContentFingerprint)>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -641,6 +952,7 @@ impl SftpPane {
         self.transfers.push(RunningTransfer {
             progress: progress.clone(),
             upload_directory,
+            edit_sync,
             control,
         });
         self.latest_result = None;
@@ -675,6 +987,37 @@ impl SftpPane {
             self.transfers[index].progress = progress;
         } else {
             let finished = self.transfers.remove(index);
+            if let Some((edit_id, digest)) = finished.edit_sync {
+                match &progress.status {
+                    TransferStatus::Completed => {
+                        if let Some(name) = self.edit_watch.mark_upload_succeeded(edit_id, digest) {
+                            self.edit_status = Some((format!("Uploaded {name}"), false));
+                        }
+                    }
+                    TransferStatus::Failed(reason) => {
+                        if let Some((name, _)) =
+                            self.edit_watch.mark_upload_failed(edit_id, reason.clone())
+                        {
+                            self.edit_status = Some((
+                                format!("Upload failed for {name} — local copy kept."),
+                                true,
+                            ));
+                        }
+                    }
+                    TransferStatus::Cancelled => {
+                        if let Some((name, _)) = self
+                            .edit_watch
+                            .mark_upload_failed(edit_id, "Upload cancelled.".into())
+                        {
+                            self.edit_status = Some((
+                                format!("Upload cancelled for {name} — local copy kept."),
+                                true,
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if progress.status == TransferStatus::Completed
                 && progress.direction == TransferDirection::Upload
                 && finished.upload_directory.as_ref() == self.location()

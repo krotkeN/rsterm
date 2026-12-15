@@ -11,9 +11,11 @@ use rsterm::domain::{
     },
 };
 
+use rsterm::sftp::edit_watch::EditSyncState;
+
 use crate::app::{
-    SftpCancelEdit, SftpDelete, SftpNextRow, SftpOpenRow, SftpParent, SftpPreviousRow, SftpRename,
-    mouse_history,
+    SftpCancelEdit, SftpDelete, SftpEditLocally, SftpNextRow, SftpOpenRow, SftpParent,
+    SftpPreviousRow, SftpRename, mouse_history,
 };
 use crate::theme::metrics::{FOCUS_RING_WIDTH, ICON_BUTTON_SIZE, PANE_HEADER_HEIGHT};
 use crate::theme::tokens::{RADIUS_SM, SPACE_MD, SPACE_SM, SPACE_XS};
@@ -410,6 +412,11 @@ impl SftpPane {
                 let path = entry.path.clone();
                 let menu_entry = entry.clone();
                 let menu_owner = owner.clone();
+                let is_dir = entry.directory();
+                let drop_dir = entry.path.clone();
+                let dir_drop_allowed = !unavailable && is_dir;
+                let primary_tint = cx.theme().primary.opacity(0.18);
+                let primary_border = cx.theme().primary;
                 table = table.child(
                     div()
                         .id((
@@ -417,6 +424,18 @@ impl SftpPane {
                             SharedString::from(entry.path.to_string()),
                         ))
                         .flex_shrink_0()
+                        .border(HAIRLINE)
+                        .border_color(Hsla::transparent_black())
+                        .when(dir_drop_allowed, |row_wrap| {
+                            row_wrap
+                                .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                                    style.bg(primary_tint).border_color(primary_border)
+                                })
+                                .on_drop(cx.listener(move |pane, paths: &ExternalPaths, _, cx| {
+                                    cx.stop_propagation();
+                                    pane.upload(paths.0.to_vec(), &drop_dir, cx);
+                                }))
+                        })
                         .child(
                             FileRow::element(entry, selected, layout, cx)
                                 .on_mouse_down(
@@ -520,11 +539,28 @@ impl SftpPane {
             SftpKind::Other => None,
         };
         if let Some((label, glyph)) = open_action {
+            let download_item = item.clone();
             menu = menu.item(
                 menu_item(label, owner, move |pane, window, cx| {
-                    pane.activate(item.clone(), window, cx)
+                    if matches!(download_item.kind, SftpKind::File) {
+                        pane.pick_download(download_item.clone(), window, cx);
+                    } else {
+                        pane.activate(download_item.clone(), window, cx);
+                    }
                 })
                 .icon(glyph)
+                .disabled(unavailable),
+            );
+        }
+        if matches!(entry.kind, SftpKind::File | SftpKind::Symlink { .. }) {
+            let edit_item = entry.clone();
+            menu = menu.item(
+                menu_item("Edit Locally", owner, move |pane, window, cx| {
+                    pane.select_path(edit_item.path.clone(), window, cx);
+                    pane.edit_locally(edit_item.clone(), cx);
+                })
+                .icon(IconName::FilePenLine)
+                .shortcut("E")
                 .disabled(unavailable),
             );
         }
@@ -699,6 +735,188 @@ impl SftpPane {
                     ),
                 )
             })
+    }
+
+    fn edit_watch_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.edit_watch.is_empty() && self.edit_status.is_none() {
+            return None;
+        }
+        let theme = cx.theme();
+        let mut entries: Vec<_> = self.edit_watch.entries().collect();
+        entries.sort_by_key(|entry| entry.id);
+        let online = self.online;
+        Some(
+            column()
+                .id("SftpEditWatchBar")
+                .flex_shrink_0()
+                .gap(SPACE_XS)
+                .px(SPACE_MD)
+                .py(SPACE_XS)
+                .bg(theme.sidebar)
+                .border_t(HAIRLINE)
+                .border_color(theme.border)
+                .when_some(self.edit_status.as_ref(), |bar, (message, is_error)| {
+                    bar.child(
+                        row()
+                            .gap(SPACE_XS)
+                            .child(icon(
+                                if *is_error {
+                                    IconName::TriangleAlert
+                                } else {
+                                    IconName::FilePenLine
+                                },
+                                if *is_error {
+                                    theme.danger
+                                } else {
+                                    theme.primary
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(if *is_error {
+                                        theme.danger
+                                    } else {
+                                        theme.secondary_foreground
+                                    })
+                                    .child(message.clone()),
+                            )
+                            .child(
+                                icon_button(
+                                    "DismissEditStatus",
+                                    IconName::X,
+                                    theme.secondary_foreground,
+                                    cx,
+                                )
+                                .tooltip(|window, cx| Tooltip::new("Dismiss").build(window, cx))
+                                .on_click(cx.listener(
+                                    |pane, _, _, cx| {
+                                        pane.edit_status = None;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                })
+                .children(entries.into_iter().map(|entry| {
+                    let edit_id = entry.id;
+                    let failed = matches!(entry.state, EditSyncState::Failed { .. });
+                    let uploading = matches!(entry.state, EditSyncState::Uploading { .. });
+                    let local_path = entry.local_path.clone();
+                    let status_text = match &entry.state {
+                        EditSyncState::Synced => "Watching".to_owned(),
+                        EditSyncState::Uploading { .. } => "Uploading…".to_owned(),
+                        EditSyncState::Failed { .. } => "Sync failed (kept locally)".to_owned(),
+                    };
+                    let remote_tip = entry.remote_path.to_string();
+                    row()
+                        .id(("SftpWatchedEdit", edit_id as usize))
+                        .gap(SPACE_XS)
+                        .child(icon(
+                            if failed {
+                                IconName::TriangleAlert
+                            } else {
+                                IconName::FilePenLine
+                            },
+                            if failed { theme.danger } else { theme.primary },
+                        ))
+                        .child(
+                            mono(cx)
+                                .id(("SftpWatchedEditPath", edit_id as usize))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(theme.foreground)
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(remote_tip.clone()).build(window, cx)
+                                })
+                                .child(entry.display_name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .flex_shrink_0()
+                                .text_color(if failed {
+                                    theme.danger
+                                } else if uploading {
+                                    theme.primary
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(status_text),
+                        )
+                        .when(failed && online, |line| {
+                            line.child(
+                                ActionButton::compact(
+                                    ("RetryEditUpload", edit_id as usize),
+                                    "Retry",
+                                    None,
+                                    ButtonVariant::Secondary,
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    move |pane, _, _, cx| {
+                                        pane.retry_edit_upload(edit_id, cx);
+                                    },
+                                )),
+                            )
+                        })
+                        .when(failed, |line| {
+                            let reveal_path = local_path.clone();
+                            line.child(
+                                icon_button(
+                                    ("RevealEditFile", edit_id as usize),
+                                    IconName::FolderOpen,
+                                    theme.secondary_foreground,
+                                    cx,
+                                )
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("Reveal local copy").build(window, cx)
+                                })
+                                .on_click(move |_, _, cx| {
+                                    cx.reveal_path(&reveal_path);
+                                }),
+                            )
+                        })
+                        .child(
+                            icon_button(
+                                ("OpenEditFile", edit_id as usize),
+                                IconName::ExternalLink,
+                                theme.secondary_foreground,
+                                cx,
+                            )
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Open in local editor").build(window, cx)
+                            })
+                            .on_click(cx.listener(
+                                move |pane, _, _, cx| {
+                                    pane.open_watched_file(edit_id, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            icon_button(
+                                ("StopWatchEdit", edit_id as usize),
+                                IconName::X,
+                                theme.secondary_foreground,
+                                cx,
+                            )
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Stop watching file").build(window, cx)
+                            })
+                            .on_click(cx.listener(
+                                move |pane, _, _, cx| {
+                                    pane.stop_watching_edit(edit_id, cx);
+                                },
+                            )),
+                        )
+                }))
+                .into_any_element(),
+        )
     }
 
     fn transfer_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -945,19 +1163,10 @@ impl Render for SftpPane {
                 cx.listener(|pane, _: &SftpRename, window, cx| pane.rename_selection(window, cx)),
             )
             .on_action(cx.listener(|pane, _: &SftpDelete, _, cx| pane.delete_selection(cx)))
+            .on_action(cx.listener(|pane, _: &SftpEditLocally, _, cx| pane.edit_selection(cx)))
             .on_action(
                 cx.listener(|pane, _: &SftpCancelEdit, window, cx| pane.cancel_edit(window, cx)),
             )
-            .when(drop_allowed, |pane| {
-                pane.drag_over::<ExternalPaths>(|style, _, _, cx| {
-                    style.border_color(cx.theme().primary)
-                })
-                .on_drop(cx.listener(|pane, paths: &ExternalPaths, _, cx| {
-                    if let Some(directory) = pane.location().cloned() {
-                        pane.upload(paths.0.to_vec(), &directory, cx);
-                    }
-                }))
-            })
             .child(self.toolbar(toolbar_layout, window, cx))
             .children(self.listing.as_ref().map(|_| self.table_head(layout, cx)))
             .children(
@@ -973,7 +1182,74 @@ impl Render for SftpPane {
                 }) => Some(self.name_form(input.clone(), "NewSftpFolder", "Create", cx)),
                 _ => None,
             })
-            .child(self.table(layout, cx))
+            .child({
+                let drop_dir_label = self
+                    .location()
+                    .map_or_else(|| "/".to_owned(), ToString::to_string);
+                let theme = cx.theme();
+                let drop_tint = theme.primary.opacity(0.08);
+                let drop_border = theme.primary;
+                column()
+                    .id("SftpDropZone")
+                    .group("SftpDropZone")
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .border(HAIRLINE)
+                    .border_color(Hsla::transparent_black())
+                    .when(drop_allowed, |zone| {
+                        zone.drag_over::<ExternalPaths>(move |style, _, _, _| {
+                            style.border_color(drop_border).bg(drop_tint)
+                        })
+                        .on_drop(cx.listener(
+                            |pane, paths: &ExternalPaths, _, cx| {
+                                if let Some(directory) = pane.location().cloned() {
+                                    pane.upload(paths.0.to_vec(), &directory, cx);
+                                }
+                            },
+                        ))
+                    })
+                    .child(self.table(layout, cx))
+                    .when(drop_allowed, |zone| {
+                        zone.child(
+                            div()
+                                .id("SftpDropOverlay")
+                                .absolute()
+                                .left(SPACE_MD)
+                                .right(SPACE_MD)
+                                .bottom(SPACE_MD)
+                                .flex()
+                                .justify_center()
+                                .invisible()
+                                .opacity(0.0)
+                                .group_drag_over::<ExternalPaths>("SftpDropZone", |style| {
+                                    style.visible().opacity(1.0)
+                                })
+                                .child(
+                                    row()
+                                        .px(SPACE_MD)
+                                        .py(SPACE_SM)
+                                        .gap(SPACE_SM)
+                                        .rounded(RADIUS_SM)
+                                        .border(HAIRLINE)
+                                        .border_color(theme.primary)
+                                        .bg(theme.popover)
+                                        .child(icon(IconName::Upload, theme.primary))
+                                        .child(
+                                            mono(cx)
+                                                .truncate()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.foreground)
+                                                .child(format!(
+                                                    "Drop to upload into {drop_dir_label}"
+                                                )),
+                                        ),
+                                ),
+                        )
+                    })
+            })
+            .children(self.edit_watch_bar(cx))
             .children(self.transfer_bar(cx))
     }
 }

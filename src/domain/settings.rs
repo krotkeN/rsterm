@@ -109,6 +109,14 @@ pub enum SftpDockSide {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum SftpDoubleClickAction {
+    #[default]
+    Download,
+    EditLocally,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SidebarSection {
     #[default]
     Hosts,
@@ -289,6 +297,8 @@ pub struct AppSettings {
     pub keepalive_seconds: u64,
     pub default_ssh_port: u16,
     pub sftp_show_hidden: bool,
+    pub sftp_double_click_action: SftpDoubleClickAction,
+    pub sftp_editor_command: String,
     pub confirm_close_active_tab: bool,
     // Integrations
     pub osc52_clipboard: Osc52Mode,
@@ -334,6 +344,8 @@ impl Default for AppSettings {
             keepalive_seconds: DEFAULT_KEEPALIVE_SECONDS,
             default_ssh_port: DEFAULT_SSH_PORT,
             sftp_show_hidden: false,
+            sftp_double_click_action: SftpDoubleClickAction::Download,
+            sftp_editor_command: String::new(),
             confirm_close_active_tab: false,
             osc52_clipboard: Osc52Mode::Disabled,
             osc7_follow_sftp: true,
@@ -404,6 +416,13 @@ impl AppSettings {
         self.scrollback_lines = clamp_scrollback_lines(self.scrollback_lines);
         self.keepalive_seconds = clamp_keepalive_seconds(self.keepalive_seconds);
         self.default_ssh_port = clamp_default_ssh_port(self.default_ssh_port);
+        self.sftp_editor_command = self
+            .sftp_editor_command
+            .trim()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(256)
+            .collect();
         self.sidebar_width = self
             .sidebar_width
             .and_then(|size| sanitize_saved_pane_size(size, MIN_PANE_WIDTH));
@@ -1133,5 +1152,28 @@ mod tests {
         assert!(!sidebar_only.host_navigation_mode.shows_hosts_tab());
         assert!(!sidebar_only.starts_on_hosts_page(Some(true)));
         assert!(!sidebar_only.starts_on_hosts_page(None));
+    }
+
+    #[test]
+    fn sftp_edit_on_save_settings_round_trip_and_sanitize() {
+        let defaults = AppSettings::default();
+        assert_eq!(
+            defaults.sftp_double_click_action,
+            SftpDoubleClickAction::Download
+        );
+        assert!(defaults.sftp_editor_command.is_empty());
+
+        let custom = AppSettings {
+            sftp_double_click_action: SftpDoubleClickAction::EditLocally,
+            sftp_editor_command: "  code --wait\n\t ".into(),
+            ..AppSettings::default()
+        };
+        let json = export_settings_json(&custom).expect("export sftp edit settings");
+        let imported = import_settings_json(&json).expect("import sftp edit settings");
+        assert_eq!(
+            imported.sftp_double_click_action,
+            SftpDoubleClickAction::EditLocally
+        );
+        assert_eq!(imported.sftp_editor_command, "code --wait");
     }
 }

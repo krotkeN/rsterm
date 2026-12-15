@@ -22,7 +22,7 @@ use crate::ui::{
 };
 
 use super::{Overlay, SessionPane, SessionTab, TabTarget, WorkspaceMain};
-use rsterm::domain::panes::PaneTree;
+use rsterm::domain::panes::{PaneTree, resolve_broadcast_targets};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Owner {
@@ -143,7 +143,16 @@ impl WorkspaceMain {
             },
             TerminalSize::default(),
         );
-        let sftp = cx.new(|cx| SftpPane::new(control.sftp(), self.settings.sftp_show_hidden, cx));
+        let sftp = cx.new(|cx| {
+            SftpPane::new(
+                id as u64,
+                control.sftp(),
+                self.settings.sftp_show_hidden,
+                self.settings.sftp_double_click_action,
+                self.settings.sftp_editor_command.clone(),
+                cx,
+            )
+        });
         let tab = SessionTab {
             id,
             target: target.clone(),
@@ -156,6 +165,7 @@ impl WorkspaceMain {
                 cx,
             )],
             active_pane: id,
+            broadcast_input: false,
             sftp,
             tunnels: Vec::new(),
         };
@@ -481,6 +491,10 @@ impl WorkspaceMain {
             None => match &self.overlay {
                 Overlay::HostEditor(editor) => editor.read(cx).focus_handle_for_alias(cx),
                 Overlay::Management(editor) => editor.read(cx).initial_focus(cx),
+                Overlay::SnippetPrompt(modal) => modal
+                    .read(cx)
+                    .initial_focus(cx)
+                    .unwrap_or_else(|| self.active_focus()),
                 Overlay::QuickConnect => self.command_input.read(cx).focus_handle(cx),
                 _ => self.active_focus(),
             },
@@ -568,13 +582,13 @@ impl WorkspaceMain {
         command: TerminalCommand,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(pane) = self
-            .active_ssh_tab()
-            .map(SessionTab::pane)
-            .filter(|pane| pane_id.is_none_or(|id| pane.id == id))
-        else {
+        let Some(tab) = self.active_ssh_tab() else {
             return false;
         };
+        let pane = tab.pane();
+        if !pane_id.is_none_or(|id| pane.id == id) {
+            return false;
+        }
         let local_command = matches!(
             command,
             TerminalCommand::Copy
@@ -589,13 +603,6 @@ impl WorkspaceMain {
                 | TerminalCommand::SearchStep { .. }
                 | TerminalCommand::SearchClear
         );
-        let Some(control) = pane
-            .control
-            .as_ref()
-            .filter(|_| local_command || matches!(pane.state, ConnectionState::Connected(_)))
-        else {
-            return false;
-        };
         let is_local_page = matches!(
             &command,
             TerminalCommand::Key(key)
@@ -612,6 +619,64 @@ impl WorkspaceMain {
                     | TerminalCommand::Snippet { .. }
             );
         let target_pane_id = pane.id;
+        let broadcast_active = tab.broadcast_input && tab.panes.len() >= 2;
+        if broadcast_active
+            && !local_command
+            && !is_local_page
+            && command.clone_for_broadcast().is_some()
+        {
+            if matches!(&command, TerminalCommand::Paste(text) if text.len() > 1024 * 1024) {
+                let feedback = Some("The terminal accepts up to 1 MiB per paste.");
+                if std::mem::replace(&mut self.terminal_feedback, feedback) != feedback {
+                    cx.notify();
+                }
+                return true;
+            }
+            let pane_states: Vec<_> = tab
+                .panes
+                .iter()
+                .map(|p| {
+                    (
+                        p.id,
+                        matches!(p.state, ConnectionState::Connected(_)) && p.control.is_some(),
+                    )
+                })
+                .collect();
+            let targets = resolve_broadcast_targets(&pane_states, tab.active_pane, true);
+            if targets.is_empty() {
+                return false;
+            }
+            let mut all_ok = true;
+            for id in targets {
+                if let Some(target_pane) = tab.panes.iter().find(|p| p.id == id)
+                    && let Some(control) = target_pane.control.as_ref()
+                    && let Some(cloned) = command.clone_for_broadcast()
+                    && !control.command(cloned)
+                {
+                    all_ok = false;
+                }
+            }
+            let feedback = if all_ok {
+                None
+            } else {
+                Some("Terminal input is busy. Try again.")
+            };
+            if resets_blink {
+                self.reset_cursor_blink(cx);
+            }
+            if std::mem::replace(&mut self.terminal_feedback, feedback) != feedback {
+                cx.notify();
+            }
+            return true;
+        }
+
+        let Some(control) = pane
+            .control
+            .as_ref()
+            .filter(|_| local_command || matches!(pane.state, ConnectionState::Connected(_)))
+        else {
+            return false;
+        };
         let feedback = if matches!(&command, TerminalCommand::Paste(text) if text.len() > 1024 * 1024)
         {
             Some("The terminal accepts up to 1 MiB per paste.")

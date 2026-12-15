@@ -50,8 +50,9 @@ use crate::app::{
     HostsPageConnect, HostsPageNext, HostsPagePrevious, ImportSshConfig, NavigateBack,
     NavigateForward, NextSession, OpenHostsPage, OpenSettings, PreviousSession,
     ReconnectActivePane, ShowHostKeyPreview, SplitHorizontal, SplitVertical, TerminalZoomIn,
-    TerminalZoomOut, TerminalZoomReset, ToggleHostSidebar, ToggleQuickConnect, ToggleSftpPane,
-    ToggleTerminalSearch, ToggleTheme, WORKSPACE_CONTEXT, mouse_history,
+    TerminalZoomOut, TerminalZoomReset, ToggleBroadcastInput, ToggleHostSidebar,
+    ToggleQuickConnect, ToggleSftpPane, ToggleTerminalSearch, ToggleTheme, WORKSPACE_CONTEXT,
+    mouse_history,
 };
 use crate::theme::{
     self,
@@ -75,6 +76,7 @@ use crate::ui::{
     row,
     settings_modal::{SettingsModal, SettingsModalEvent},
     sftp_pane::SftpPane,
+    snippet_prompt_modal::SnippetPromptModal,
     states::{ConnectionErrorBanner, EmptyVaultState, HostKeyVerifyDialog, StatesReference},
     terminal_pane::{TerminalPane, TerminalViewport},
     v_separator,
@@ -136,6 +138,7 @@ enum Overlay {
     FolderEditor(Entity<FolderEditorDrawer>),
     HostKey(Entity<HostEditorDrawer>),
     Management(Entity<ManagementEditor>),
+    SnippetPrompt(Entity<SnippetPromptModal>),
     Settings {
         modal: Entity<SettingsModal>,
         _subscription: Subscription,
@@ -155,6 +158,7 @@ pub(in crate::ui) struct SessionTab {
     tree: PaneTree,
     panes: Vec<SessionPane>,
     active_pane: PaneId,
+    pub(in crate::ui) broadcast_input: bool,
     sftp: Entity<SftpPane>,
     pub(in crate::ui) tunnels: Vec<LiveTunnel>,
 }
@@ -1025,6 +1029,7 @@ impl WorkspaceMain {
                 | Overlay::FolderEditor(_)
                 | Overlay::HostKey(_)
                 | Overlay::Management(_)
+                | Overlay::SnippetPrompt(_)
         ) {
             return;
         }
@@ -1061,6 +1066,9 @@ impl WorkspaceMain {
             || (self.settings.ui_font_size - next.ui_font_size).abs() > f32::EPSILON
             || self.settings.terminal_font_family != next.terminal_font_family;
         let show_hidden_changed = self.settings.sftp_show_hidden != next.sftp_show_hidden;
+        let sftp_double_click_changed =
+            self.settings.sftp_double_click_action != next.sftp_double_click_action;
+        let sftp_editor_changed = self.settings.sftp_editor_command != next.sftp_editor_command;
         let nav_mode_changed = self.settings.host_navigation_mode != next.host_navigation_mode;
         let sort_changed = self.settings.hosts_page_sort != next.hosts_page_sort;
         let sftp_opened = !self.sftp_open && next.sftp_open;
@@ -1127,11 +1135,22 @@ impl WorkspaceMain {
                 }
             }
         }
-        if show_hidden_changed {
+        if show_hidden_changed || sftp_double_click_changed || sftp_editor_changed {
             let show_hidden = self.settings.sftp_show_hidden;
+            let double_click_action = self.settings.sftp_double_click_action;
+            let editor_command = self.settings.sftp_editor_command.clone();
             for tab in &self.tabs {
-                tab.sftp
-                    .update(cx, |browser, cx| browser.set_show_hidden(show_hidden, cx));
+                tab.sftp.update(cx, |browser, cx| {
+                    if show_hidden_changed {
+                        browser.set_show_hidden(show_hidden, cx);
+                    }
+                    if sftp_double_click_changed {
+                        browser.set_double_click_action(double_click_action, cx);
+                    }
+                    if sftp_editor_changed {
+                        browser.set_editor_command(editor_command.clone(), cx);
+                    }
+                });
             }
         }
         self.sync_cursor_blink_timer(cx);
@@ -1463,6 +1482,41 @@ impl WorkspaceMain {
             );
         }
         menu
+    }
+
+    pub(in crate::ui) fn toggle_broadcast_input(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.overlay, Overlay::None) || !self.prompts.is_empty() {
+            return;
+        }
+        let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| Some(tab.id) == self.active_tab)
+        else {
+            return;
+        };
+        if tab.panes.len() < 2 {
+            tab.broadcast_input = false;
+            self.terminal_feedback =
+                Some("Split the tab into 2 or more panes to use Broadcast Input.");
+            cx.notify();
+            return;
+        }
+        tab.broadcast_input = !tab.broadcast_input;
+        self.terminal_feedback = None;
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn stop_broadcast_input(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| Some(tab.id) == self.active_tab)
+            && tab.broadcast_input
+        {
+            tab.broadcast_input = false;
+            cx.notify();
+        }
     }
 
     pub(in crate::ui) fn handle_terminal_ctrl_d(
@@ -1917,6 +1971,7 @@ impl WorkspaceMain {
             | Overlay::FolderEditor(_)
             | Overlay::HostKey(_)
             | Overlay::Management(_)
+            | Overlay::SnippetPrompt(_)
             | Overlay::Settings { .. }
             | Overlay::ConfirmCloseTab(_) => return,
             Overlay::QuickConnect => {
@@ -3038,6 +3093,80 @@ impl WorkspaceMain {
                                                     split_bounds.set(Some(first.size));
                                                 }
                                             })
+                                            .when_some(
+                                                tab.filter(|tab| {
+                                                    tab.broadcast_input && tab.panes.len() >= 2
+                                                }),
+                                                |center, tab| {
+                                                    let connected_count = tab
+                                                        .panes
+                                                        .iter()
+                                                        .filter(|pane| {
+                                                            matches!(
+                                                                pane.state,
+                                                                ConnectionState::Connected(_)
+                                                            )
+                                                        })
+                                                        .count();
+                                                    let shortcut = if cfg!(target_os = "macos") {
+                                                        "Cmd+Shift+B"
+                                                    } else {
+                                                        "Ctrl+Shift+B"
+                                                    };
+                                                    let summary = if connected_count == 1 {
+                                                        format!(
+                                                            "Broadcasting input to 1 connected pane — {shortcut} to stop"
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "Broadcasting input to {connected_count} panes — {shortcut} to stop"
+                                                        )
+                                                    };
+                                                    center.child(
+                                                        row()
+                                                            .id("BroadcastInputBanner")
+                                                            .w_full()
+                                                            .flex_shrink_0()
+                                                            .px(SPACE_MD)
+                                                            .py(SPACE_XS)
+                                                            .gap(SPACE_SM)
+                                                            .bg(theme.warning.opacity(0.16))
+                                                            .border_b(HAIRLINE)
+                                                            .border_color(theme.warning)
+                                                            .child(icon(
+                                                                IconName::Radio,
+                                                                theme.warning,
+                                                            ))
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .truncate()
+                                                                    .font_weight(
+                                                                        FontWeight::SEMIBOLD,
+                                                                    )
+                                                                    .text_color(theme.foreground)
+                                                                    .child(summary),
+                                                            )
+                                                            .child(
+                                                                ActionButton::compact(
+                                                                    "StopBroadcastInput",
+                                                                    "Stop",
+                                                                    None,
+                                                                    ButtonVariant::Danger,
+                                                                    cx,
+                                                                )
+                                                                .on_click(cx.listener(
+                                                                    |this, _, _, cx| {
+                                                                        this.stop_broadcast_input(
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                            ),
+                                                    )
+                                                },
+                                            )
                                             .child(if let Some(tab) = tab {
                                                 self.render_panes(tab, &tab.tree, window, cx)
                                             } else if show_vault_panel {
@@ -3365,6 +3494,14 @@ impl WorkspaceMain {
                         .child(editor.clone()),
                 ),
             ),
+            Overlay::SnippetPrompt(modal) => Some(
+                layer
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .p(SPACE_LG)
+                    .child(modal.clone()),
+            ),
             Overlay::HostKey(editor) => Some(
                 layer
                     .child(
@@ -3533,6 +3670,11 @@ impl Render for WorkspaceMain {
             .on_action(cx.listener(|this, _: &SplitVertical, window, cx| {
                 this.split_active(SplitAxis::Vertical, window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &ToggleBroadcastInput, _, cx| {
+                    this.toggle_broadcast_input(cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &FocusPaneLeft, window, cx| {
                 this.focus_neighbor(Direction::Left, window, cx)
             }))

@@ -646,6 +646,23 @@ pub enum TerminalCommand {
     ApplyOptions(TerminalOptions),
 }
 
+impl TerminalCommand {
+    /// Clones commands that represent terminal input eligible for multi-pane Broadcast Input mode.
+    /// Local viewport commands (copy, scroll, selection, search, mouse) return `None`.
+    pub fn clone_for_broadcast(&self) -> Option<Self> {
+        match self {
+            Self::Key(key) => Some(Self::Key(key.clone())),
+            Self::Text(text) => Some(Self::Text(text.clone())),
+            Self::Paste(text) => Some(Self::Paste(text.clone())),
+            Self::Snippet { command, execute } => Some(Self::Snippet {
+                command: command.clone(),
+                execute: *execute,
+            }),
+            _ => None,
+        }
+    }
+}
+
 pub struct TerminalCell {
     pub row: usize,
     pub col: usize,

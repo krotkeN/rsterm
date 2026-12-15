@@ -44,6 +44,7 @@ actions!(
         TerminalInterrupt,
         SplitHorizontal,
         SplitVertical,
+        ToggleBroadcastInput,
         FocusPaneLeft,
         FocusPaneRight,
         FocusPaneUp,
@@ -72,6 +73,7 @@ actions!(
         SftpParent,
         SftpRename,
         SftpDelete,
+        SftpEditLocally,
         SftpCancelEdit,
     ]
 );
@@ -112,8 +114,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("backspace", SftpParent, Some("SftpPane && !Input")),
         KeyBinding::new("f2", SftpRename, Some("SftpPane && !Input")),
         KeyBinding::new("delete", SftpDelete, Some("SftpPane && !Input")),
+        KeyBinding::new("e", SftpEditLocally, Some("SftpPane && !Input")),
         KeyBinding::new("escape", SftpCancelEdit, Some("SftpPane")),
         KeyBinding::new(shortcut!("b"), ToggleHostSidebar, workspace_shortcut),
+        KeyBinding::new(shortcut!("shift-b"), ToggleBroadcastInput, context),
         KeyBinding::new(shortcut!("shift-e"), ToggleSftpPane, context),
         KeyBinding::new(shortcut!("k"), ToggleQuickConnect, workspace_shortcut),
         KeyBinding::new(shortcut!("t"), ToggleQuickConnect, workspace_shortcut),
@@ -201,7 +205,7 @@ pub fn bind_keys(cx: &mut App) {
         // A focused SSH shell receives the unshifted Ctrl chords.
         let terminal = Some(TERMINAL_CONTEXT);
         cx.bind_keys([
-            KeyBinding::new("ctrl-shift-b", ToggleHostSidebar, terminal),
+            KeyBinding::new("ctrl-alt-b", ToggleHostSidebar, terminal),
             KeyBinding::new("ctrl-shift-k", ToggleQuickConnect, terminal),
             KeyBinding::new("ctrl-shift-t", ToggleQuickConnect, terminal),
             KeyBinding::new("ctrl-shift-n", AddHost, terminal),

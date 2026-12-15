@@ -35,7 +35,7 @@ use rsterm::ssh::{
 use crate::app::{
     CloseTerminalSearch, SearchNext, SearchPrev, SplitHorizontal, SplitVertical, TERMINAL_CONTEXT,
     TERMINAL_SEARCH_CONTEXT, TerminalBackTab, TerminalCopy, TerminalCtrlD, TerminalEof,
-    TerminalInterrupt, TerminalPaste, TerminalTab, ToggleTerminalSearch,
+    TerminalInterrupt, TerminalPaste, TerminalTab, ToggleBroadcastInput, ToggleTerminalSearch,
 };
 use crate::theme::metrics::{
     CONTROL_MD_HEIGHT, CONTROL_SM_HEIGHT, FOCUS_RING_WIDTH, PANE_HEADER_HEIGHT,
@@ -179,6 +179,8 @@ pub(super) struct TerminalPresentation<'a> {
     pub frame: Option<&'a Arc<TerminalFrame>>,
     pub title: Option<&'a str>,
     pub can_close_split: bool,
+    pub broadcasting: bool,
+    pub broadcast_participating: bool,
     pub show_header: bool,
     pub show_split_buttons: bool,
     pub show_snippets_button: bool,
@@ -317,6 +319,10 @@ impl TerminalPane {
         let keyboard_focus = focus.clone();
         let id = terminal.as_ref().map(|view| view.id);
         let can_close_split = terminal.as_ref().is_some_and(|view| view.can_close_split);
+        let broadcasting = terminal.as_ref().is_some_and(|view| view.broadcasting);
+        let broadcast_participating = terminal
+            .as_ref()
+            .is_some_and(|view| view.broadcast_participating);
         // Always show PaneHeader when multiple split panes exist so each pane retains its title & close button;
         // honor the user's compact/minimal `show_header` toggle when only 1 pane is open.
         let show_header = can_close_split || terminal.as_ref().is_none_or(|view| view.show_header);
@@ -449,9 +455,17 @@ impl TerminalPane {
                         .px(SPACE_MD)
                         .gap(SPACE_XS)
                         .border_b(HAIRLINE)
-                        .border_color(if bell_flash { theme.ring } else { theme.border })
+                        .border_color(if bell_flash {
+                            theme.ring
+                        } else if broadcast_participating {
+                            theme.warning
+                        } else {
+                            theme.border
+                        })
                         .bg(if bell_flash {
                             theme.ring.opacity(0.12)
+                        } else if broadcast_participating {
+                            theme.warning.opacity(0.10)
                         } else {
                             theme.group_box
                         })
@@ -475,6 +489,44 @@ impl TerminalPane {
                                 .text_color(theme.secondary_foreground)
                                 .child(heading),
                         )
+                        .when(can_close_split, |header| {
+                            let shortcut = if cfg!(target_os = "macos") {
+                                "Cmd+Shift+B"
+                            } else {
+                                "Ctrl+Shift+B"
+                            };
+                            let label = if broadcasting {
+                                format!("Stop Broadcasting Input ({shortcut})")
+                            } else {
+                                format!("Broadcast Input to All Panes ({shortcut})")
+                            };
+                            header.child(
+                                icon_button(
+                                    ("TerminalHeaderBroadcast", pane_key),
+                                    IconName::Radio,
+                                    if broadcasting {
+                                        theme.warning
+                                    } else {
+                                        theme.secondary_foreground
+                                    },
+                                    cx,
+                                )
+                                .when(broadcasting, |button| {
+                                    button
+                                        .bg(theme.warning.opacity(0.18))
+                                        .border_color(theme.warning)
+                                })
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(label.clone()).build(window, cx)
+                                })
+                                .on_click(cx.listener(
+                                    |_, _, window, cx| {
+                                        cx.stop_propagation();
+                                        window.dispatch_action(Box::new(ToggleBroadcastInput), cx);
+                                    },
+                                )),
+                            )
+                        })
                         .when(open && header_layout.show_search_inline, |header| {
                             header.child(
                                 icon_button(

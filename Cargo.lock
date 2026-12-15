@@ -6712,6 +6712,7 @@ dependencies = [
  "jiff 0.2.46",
  "keyring",
  "mimalloc",
+ "notify",
  "rusqlite",
  "russh",
  "russh-sftp",
