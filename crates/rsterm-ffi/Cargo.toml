@@ -1,0 +1,19 @@
+[package]
+name = "rsterm-ffi"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+rsterm = { path = "../..", default-features = false, features = ["ssh"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+tokio = { version = "=1.54.2", features = ["sync"] }
+zeroize = "=1.9.2"
+
+[build-dependencies]
+csbindgen = "=1.9.8"
+

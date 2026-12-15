@@ -1,6 +1,7 @@
 pub(super) mod management;
 mod splits;
 mod ssh;
+pub(in crate::ui) mod sync;
 
 use std::{
     cell::Cell,
@@ -74,7 +75,7 @@ use crate::ui::{
     icon, icon_button, menu_item, mono,
     quick_connect::{PaletteChoice, QuickConnectPalette},
     row,
-    settings_modal::{SettingsModal, SettingsModalEvent},
+    settings_modal::{SettingsCategory, SettingsModal, SettingsModalEvent},
     sftp_pane::SftpPane,
     snippet_prompt_modal::SnippetPromptModal,
     states::{ConnectionErrorBanner, EmptyVaultState, HostKeyVerifyDialog, StatesReference},
@@ -235,6 +236,11 @@ pub struct WorkspaceMain {
     pub(super) expanded_known_key: Option<RecordId>,
     pub(super) run_snippets: bool,
     pub(super) broadcast_snippets: bool,
+    pub(super) sync_state: sync::SyncRuntimeState,
+    pub(super) last_synced_at_ms: Option<i64>,
+    pub(super) sync_in_flight: bool,
+    pub(super) sync_debounce_task: Option<Task<()>>,
+    sync_startup_done: bool,
 }
 
 impl WorkspaceMain {
@@ -464,6 +470,11 @@ impl WorkspaceMain {
             expanded_known_key: None,
             run_snippets: false,
             broadcast_snippets: false,
+            sync_state: sync::SyncRuntimeState::Idle,
+            last_synced_at_ms: None,
+            sync_in_flight: false,
+            sync_debounce_task: None,
+            sync_startup_done: false,
         };
         workspace
             .ssh
@@ -522,14 +533,36 @@ impl WorkspaceMain {
         self.vault_busy = true;
         self.notice = None;
         cx.notify();
-        let task = self
-            .worker
-            .request(|vault| vault.snapshot().map_err(|error| error.to_string()));
+        let task = self.worker.request(|vault| {
+            let snapshot = vault.snapshot().map_err(|error| error.to_string())?;
+            let last_synced = vault.sync_metadata().ok().and_then(|m| m.last_synced_at_ms);
+            Ok((snapshot, last_synced))
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |workspace, cx| {
                 workspace.vault_busy = false;
-                workspace.replace_snapshot(result);
+                match result {
+                    Ok((snapshot, last_synced)) => {
+                        workspace.replace_snapshot(Ok(snapshot));
+                        workspace.last_synced_at_ms = last_synced;
+                        if let Some(at_ms) = last_synced
+                            && matches!(workspace.sync_state, sync::SyncRuntimeState::Idle)
+                        {
+                            workspace.sync_state = sync::SyncRuntimeState::Synced { at_ms };
+                        }
+                        if !workspace.sync_startup_done {
+                            workspace.sync_startup_done = true;
+                            if workspace.settings.sync_enabled
+                                && workspace.settings.sync_auto
+                                && !workspace.states_preview
+                            {
+                                workspace.trigger_sync_now(cx);
+                            }
+                        }
+                    }
+                    Err(error) => workspace.replace_snapshot(Err(error)),
+                }
                 cx.notify();
             });
         })
@@ -567,6 +600,9 @@ impl WorkspaceMain {
                             false,
                         ));
                         workspace.replace_snapshot(snapshot);
+                        if report.added > 0 {
+                            workspace.schedule_debounced_sync(cx);
+                        }
                     }
                     Err(error) => workspace.notice = Some((error, true)),
                 }
@@ -627,6 +663,7 @@ impl WorkspaceMain {
             }
         }
         self.close_overlay(window, cx);
+        self.schedule_debounced_sync(cx);
     }
 
     pub(in crate::ui) fn saved_host(&self, id: RecordId) -> Option<&Saved<HostRecord>> {
@@ -731,8 +768,13 @@ impl WorkspaceMain {
                 .set_host_pinned(id, next_pinned)
                 .map_err(|error| error.to_string())
         });
-        cx.spawn(async move |this, cx| {
-            if let Err(error) = task.await {
+        cx.spawn(async move |this, cx| match task.await {
+            Ok(()) => {
+                let _ = this.update(cx, |workspace, cx| {
+                    workspace.schedule_debounced_sync(cx);
+                });
+            }
+            Err(error) => {
                 let _ = this.update(cx, |workspace, cx| {
                     if let Some(entry) = workspace.vault.hosts.iter_mut().find(|h| h.id == id) {
                         entry.value.pinned = !next_pinned;
@@ -1019,6 +1061,15 @@ impl WorkspaceMain {
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_at(SettingsCategory::Appearance, window, cx);
+    }
+
+    fn open_settings_at(
+        &mut self,
+        initial_category: SettingsCategory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Overlay::Settings { .. } = &self.overlay {
             self.close_overlay(window, cx);
             return;
@@ -1036,11 +1087,79 @@ impl WorkspaceMain {
         let settings = self.settings.clone();
         let logs_dir = self.logs_dir.clone();
         let system_fonts = self.system_fonts.clone();
-        let modal = cx.new(|cx| SettingsModal::new(settings, logs_dir, system_fonts, window, cx));
+        let sync_runtime = self.sync_state.clone();
+        let last_synced = self.last_synced_at_ms;
+        let modal = cx.new(|cx| {
+            SettingsModal::new(
+                initial_category,
+                settings,
+                logs_dir,
+                system_fonts,
+                sync_runtime,
+                last_synced,
+                window,
+                cx,
+            )
+        });
         let subscription =
             cx.subscribe_in(&modal, window, |this, _, event, window, cx| match event {
                 SettingsModalEvent::Changed(next) => {
                     this.apply_settings((**next).clone(), false, window, cx);
+                }
+                SettingsModalEvent::SyncTestConnection {
+                    url,
+                    username,
+                    password,
+                } => {
+                    this.sync_test_connection(url.clone(), username.clone(), password.clone(), cx);
+                }
+                SettingsModalEvent::SyncTestActiveConnection => {
+                    this.sync_test_active_connection(cx);
+                }
+                SettingsModalEvent::SyncEnableChain {
+                    url,
+                    username,
+                    password,
+                    entropy,
+                } => {
+                    this.sync_enable_chain(
+                        url.clone(),
+                        username.clone(),
+                        password.clone(),
+                        entropy.clone(),
+                        window,
+                        cx,
+                    );
+                }
+                SettingsModalEvent::SyncJoinPairing { code, pin } => {
+                    this.sync_join_pairing(code.clone(), pin.clone(), window, cx);
+                }
+                SettingsModalEvent::SyncJoinManual {
+                    url,
+                    username,
+                    password,
+                    phrase,
+                } => {
+                    this.sync_join_manual(
+                        url.clone(),
+                        username.clone(),
+                        password.clone(),
+                        phrase.clone(),
+                        window,
+                        cx,
+                    );
+                }
+                SettingsModalEvent::SyncNow => {
+                    this.trigger_sync_now(cx);
+                }
+                SettingsModalEvent::SyncGeneratePairing => {
+                    this.sync_generate_pairing(cx);
+                }
+                SettingsModalEvent::SyncRevealRecoveryKey => {
+                    this.sync_reveal_recovery_key(cx);
+                }
+                SettingsModalEvent::SyncLeaveChain => {
+                    this.sync_leave_chain(window, cx);
                 }
                 SettingsModalEvent::Closed => {}
             });
@@ -1072,6 +1191,10 @@ impl WorkspaceMain {
         let nav_mode_changed = self.settings.host_navigation_mode != next.host_navigation_mode;
         let sort_changed = self.settings.hosts_page_sort != next.hosts_page_sort;
         let sftp_opened = !self.sftp_open && next.sftp_open;
+        let portable_settings_changed =
+            self.settings.to_synced_settings() != next.to_synced_settings();
+        let sync_include_secrets_changed =
+            self.settings.sync_include_secrets != next.sync_include_secrets;
         let term_opts_changed =
             TerminalOptions::from(&self.settings) != TerminalOptions::from(&next);
         self.settings = next.clone();
@@ -1162,6 +1285,13 @@ impl WorkspaceMain {
 
         if !self.states_preview {
             self.persist_settings(cx);
+            if self.settings.sync_enabled
+                && self.settings.sync_auto
+                && ((portable_settings_changed && self.settings.sync_include_settings)
+                    || sync_include_secrets_changed)
+            {
+                self.schedule_debounced_sync(cx);
+            }
         }
         cx.notify();
     }
@@ -2741,6 +2871,45 @@ impl WorkspaceMain {
                 ),
             )
             .child(div().flex_1().min_w_0())
+            .children(self.settings.sync_enabled.then(|| {
+                let sync_tooltip: SharedString = match &self.sync_state {
+                    sync::SyncRuntimeState::Syncing => "Vault Sync • Syncing with WebDAV…".into(),
+                    sync::SyncRuntimeState::Error(err) => {
+                        format!("Vault Sync Error: {err} (click to open Sync settings)").into()
+                    }
+                    sync::SyncRuntimeState::Synced { .. } | sync::SyncRuntimeState::Idle => {
+                        format!(
+                            "Vault Sync • Last synced: {} (click to open Sync settings)",
+                            sync::format_last_synced(self.last_synced_at_ms)
+                        )
+                        .into()
+                    }
+                };
+                let pill_label = match &self.sync_state {
+                    sync::SyncRuntimeState::Syncing => "Syncing…",
+                    sync::SyncRuntimeState::Error(_) => "Sync Error",
+                    sync::SyncRuntimeState::Synced { .. } => "Synced",
+                    sync::SyncRuntimeState::Idle => "Sync",
+                };
+                let is_err = matches!(self.sync_state, sync::SyncRuntimeState::Error(_));
+                ActionButton::styled(
+                    "StatusBarSync",
+                    pill_label,
+                    Some(if is_err {
+                        IconName::TriangleAlert
+                    } else {
+                        IconName::RefreshCw
+                    }),
+                    ButtonVariant::Ghost,
+                    ButtonSize::Compact,
+                    cx,
+                )
+                .when(is_err, |btn| btn.text_color(theme.danger))
+                .tooltip(move |window, cx| Tooltip::new(sync_tooltip.clone()).build(window, cx))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_settings_at(SettingsCategory::Sync, window, cx);
+                }))
+            }))
             .children(connected.map(|info| {
                 mono(cx)
                     .id("StatusBarMetrics")

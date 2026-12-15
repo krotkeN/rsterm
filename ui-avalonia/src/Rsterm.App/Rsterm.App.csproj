@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Rsterm.Core/Rsterm.Core.csproj" />
+    <PackageReference Include="Avalonia" />
+    <PackageReference Include="Avalonia.Skia" />
+    <PackageReference Include="Avalonia.Themes.Fluent2" />
+    <PackageReference Include="Avalonia.Fonts.Inter" />
+    <AvaloniaResource Include="../../../assets/fonts/jetbrains-mono/JetBrainsMono.ttf" Link="Assets/Fonts/JetBrainsMono.ttf" />
+    <AvaloniaResource Include="../../../assets/fonts/jetbrains-mono/JetBrainsMono-Italic.ttf" Link="Assets/Fonts/JetBrainsMono-Italic.ttf" />
+    <AvaloniaResource Include="../../../assets/fonts/jetbrains-mono/OFL.txt" Link="Assets/Fonts/JetBrainsMono-OFL.txt" />
+    <AvaloniaResource Include="Assets/Icons/*.svg" />
+  </ItemGroup>
+</Project>

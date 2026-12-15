@@ -1,0 +1,321 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- Figma Colors and Metrics collections, file 1BudxHnOlr1XU7Y78fM7Qc.
+       Colors are stored as ARGB. terminal/output_text uses the resolved alias in each mode. -->
+  <ResourceDictionary.ThemeDictionaries>
+    <ResourceDictionary x:Key="Dark">
+      <Color x:Key="backgrounds/titlebar">#FF141729</Color>
+      <Color x:Key="backgrounds/canvas">#FF1D2033</Color>
+      <Color x:Key="backgrounds/sidebar">#FF282B3D</Color>
+      <Color x:Key="backgrounds/surface">#FF282B3D</Color>
+      <Color x:Key="backgrounds/surface_subtle">#FF282B3D</Color>
+      <Color x:Key="backgrounds/surface_elevated">#FF32364A</Color>
+      <Color x:Key="backgrounds/surface_hover">#1A8D91A5</Color>
+      <Color x:Key="backgrounds/surface_hover_solid">#FF32364A</Color>
+      <Color x:Key="backgrounds/surface_selected">#FF3E4257</Color>
+      <Color x:Key="backgrounds/input_bg">#FF32364A</Color>
+      <Color x:Key="backgrounds/search_input_bg">#FF3E4257</Color>
+      <Color x:Key="backgrounds/command_palette_bg">#FF26293B</Color>
+      <Color x:Key="backgrounds/backdrop">#80000000</Color>
+      <Color x:Key="borders/subtle">#1A8D91A5</Color>
+      <Color x:Key="borders/default">#408D91A5</Color>
+      <Color x:Key="borders/strong">#FF3E4257</Color>
+      <Color x:Key="borders/divider">#FF141729</Color>
+      <Color x:Key="borders/focus">#FF2091F6</Color>
+      <Color x:Key="text/primary">#FFFFFFFF</Color>
+      <Color x:Key="text/secondary">#FF8D91A5</Color>
+      <Color x:Key="text/muted">#FF5A5E73</Color>
+      <Color x:Key="text/on_accent">#FFFFFFFF</Color>
+      <Color x:Key="accents/primary">#FF2091F6</Color>
+      <Color x:Key="accents/primary_hover">#FF58ADF8</Color>
+      <Color x:Key="accents/primary_subtle">#1A2091F6</Color>
+      <Color x:Key="accents/brand_green">#FF21B568</Color>
+      <Color x:Key="accents/success">#FF21B568</Color>
+      <Color x:Key="accents/success_subtle">#1A21B568</Color>
+      <Color x:Key="accents/warning">#FFF8AA4B</Color>
+      <Color x:Key="accents/warning_subtle">#33F8AA4B</Color>
+      <Color x:Key="accents/danger">#FFF25E61</Color>
+      <Color x:Key="accents/danger_subtle">#33F25E61</Color>
+      <Color x:Key="accents/button_regular">#FF32364A</Color>
+      <Color x:Key="accents/button_disabled">#FF32364A</Color>
+      <Color x:Key="os_badges/debian">#FFCE0056</Color>
+      <Color x:Key="os_badges/ubuntu">#FFE95420</Color>
+      <Color x:Key="os_badges/linux">#FFFFCC33</Color>
+      <Color x:Key="os_badges/windows">#FF00A1F1</Color>
+      <Color x:Key="os_badges/macos">#FF49A3F2</Color>
+      <Color x:Key="os_badges/arch">#FF1793D1</Color>
+      <Color x:Key="os_badges/fedora">#FF3C6EB4</Color>
+      <Color x:Key="os_badges/aws">#FFFF9900</Color>
+      <Color x:Key="os_badges/digitalocean">#FF0080FF</Color>
+      <Color x:Key="terminal/background">#FF141729</Color>
+      <Color x:Key="terminal/foreground">#FF21B568</Color>
+      <Color x:Key="terminal/cursor">#FF21B568</Color>
+      <Color x:Key="terminal/selection">#8021B568</Color>
+      <Color x:Key="terminal/ui_chrome">#FF8D91A5</Color>
+      <Color x:Key="terminal/ansi/black">#FF343851</Color>
+      <Color x:Key="terminal/ansi/red">#FFF24E50</Color>
+      <Color x:Key="terminal/ansi/green">#FF008463</Color>
+      <Color x:Key="terminal/ansi/yellow">#FFECA855</Color>
+      <Color x:Key="terminal/ansi/blue">#FF08639F</Color>
+      <Color x:Key="terminal/ansi/magenta">#FFC13282</Color>
+      <Color x:Key="terminal/ansi/cyan">#FF2091F6</Color>
+      <Color x:Key="terminal/ansi/white">#FFE2E3E8</Color>
+      <Color x:Key="terminal/ansi/bright_black">#FF8D91A5</Color>
+      <Color x:Key="terminal/ansi/bright_red">#FFFF7375</Color>
+      <Color x:Key="terminal/ansi/bright_green">#FF3ED7BE</Color>
+      <Color x:Key="terminal/ansi/bright_yellow">#FFFDC47D</Color>
+      <Color x:Key="terminal/ansi/bright_blue">#FF6BA0C3</Color>
+      <Color x:Key="terminal/ansi/bright_magenta">#FFFF7DC5</Color>
+      <Color x:Key="terminal/ansi/bright_cyan">#FF44A7FF</Color>
+      <Color x:Key="terminal/ansi/bright_white">#FFFFFFFF</Color>
+      <Color x:Key="text/secondary_readable">#FFB0B3C5</Color>
+      <Color x:Key="text/on_primary">#FF141729</Color>
+      <Color x:Key="text/danger_readable">#FFFF8F92</Color>
+      <Color x:Key="effects/menu_shadow">#3D000000</Color>
+      <Color x:Key="terminal/output_text">#FFE2E3E8</Color>
+
+      <SolidColorBrush x:Key="backgrounds/titlebar.Brush" Color="{StaticResource backgrounds/titlebar}" />
+      <SolidColorBrush x:Key="backgrounds/canvas.Brush" Color="{StaticResource backgrounds/canvas}" />
+      <SolidColorBrush x:Key="backgrounds/sidebar.Brush" Color="{StaticResource backgrounds/sidebar}" />
+      <SolidColorBrush x:Key="backgrounds/surface.Brush" Color="{StaticResource backgrounds/surface}" />
+      <SolidColorBrush x:Key="backgrounds/surface_subtle.Brush" Color="{StaticResource backgrounds/surface_subtle}" />
+      <SolidColorBrush x:Key="backgrounds/surface_elevated.Brush" Color="{StaticResource backgrounds/surface_elevated}" />
+      <SolidColorBrush x:Key="backgrounds/surface_hover.Brush" Color="{StaticResource backgrounds/surface_hover}" />
+      <SolidColorBrush x:Key="backgrounds/surface_hover_solid.Brush" Color="{StaticResource backgrounds/surface_hover_solid}" />
+      <SolidColorBrush x:Key="backgrounds/surface_selected.Brush" Color="{StaticResource backgrounds/surface_selected}" />
+      <SolidColorBrush x:Key="backgrounds/input_bg.Brush" Color="{StaticResource backgrounds/input_bg}" />
+      <SolidColorBrush x:Key="backgrounds/search_input_bg.Brush" Color="{StaticResource backgrounds/search_input_bg}" />
+      <SolidColorBrush x:Key="backgrounds/command_palette_bg.Brush" Color="{StaticResource backgrounds/command_palette_bg}" />
+      <SolidColorBrush x:Key="backgrounds/backdrop.Brush" Color="{StaticResource backgrounds/backdrop}" />
+      <SolidColorBrush x:Key="borders/subtle.Brush" Color="{StaticResource borders/subtle}" />
+      <SolidColorBrush x:Key="borders/default.Brush" Color="{StaticResource borders/default}" />
+      <SolidColorBrush x:Key="borders/strong.Brush" Color="{StaticResource borders/strong}" />
+      <SolidColorBrush x:Key="borders/divider.Brush" Color="{StaticResource borders/divider}" />
+      <SolidColorBrush x:Key="borders/focus.Brush" Color="{StaticResource borders/focus}" />
+      <SolidColorBrush x:Key="text/primary.Brush" Color="{StaticResource text/primary}" />
+      <SolidColorBrush x:Key="text/secondary.Brush" Color="{StaticResource text/secondary}" />
+      <SolidColorBrush x:Key="text/muted.Brush" Color="{StaticResource text/muted}" />
+      <SolidColorBrush x:Key="text/on_accent.Brush" Color="{StaticResource text/on_accent}" />
+      <SolidColorBrush x:Key="accents/primary.Brush" Color="{StaticResource accents/primary}" />
+      <SolidColorBrush x:Key="accents/primary_hover.Brush" Color="{StaticResource accents/primary_hover}" />
+      <SolidColorBrush x:Key="accents/primary_subtle.Brush" Color="{StaticResource accents/primary_subtle}" />
+      <SolidColorBrush x:Key="accents/brand_green.Brush" Color="{StaticResource accents/brand_green}" />
+      <SolidColorBrush x:Key="accents/success.Brush" Color="{StaticResource accents/success}" />
+      <SolidColorBrush x:Key="accents/success_subtle.Brush" Color="{StaticResource accents/success_subtle}" />
+      <SolidColorBrush x:Key="accents/warning.Brush" Color="{StaticResource accents/warning}" />
+      <SolidColorBrush x:Key="accents/warning_subtle.Brush" Color="{StaticResource accents/warning_subtle}" />
+      <SolidColorBrush x:Key="accents/danger.Brush" Color="{StaticResource accents/danger}" />
+      <SolidColorBrush x:Key="accents/danger_subtle.Brush" Color="{StaticResource accents/danger_subtle}" />
+      <SolidColorBrush x:Key="accents/button_regular.Brush" Color="{StaticResource accents/button_regular}" />
+      <SolidColorBrush x:Key="accents/button_disabled.Brush" Color="{StaticResource accents/button_disabled}" />
+      <SolidColorBrush x:Key="os_badges/debian.Brush" Color="{StaticResource os_badges/debian}" />
+      <SolidColorBrush x:Key="os_badges/ubuntu.Brush" Color="{StaticResource os_badges/ubuntu}" />
+      <SolidColorBrush x:Key="os_badges/linux.Brush" Color="{StaticResource os_badges/linux}" />
+      <SolidColorBrush x:Key="os_badges/windows.Brush" Color="{StaticResource os_badges/windows}" />
+      <SolidColorBrush x:Key="os_badges/macos.Brush" Color="{StaticResource os_badges/macos}" />
+      <SolidColorBrush x:Key="os_badges/arch.Brush" Color="{StaticResource os_badges/arch}" />
+      <SolidColorBrush x:Key="os_badges/fedora.Brush" Color="{StaticResource os_badges/fedora}" />
+      <SolidColorBrush x:Key="os_badges/aws.Brush" Color="{StaticResource os_badges/aws}" />
+      <SolidColorBrush x:Key="os_badges/digitalocean.Brush" Color="{StaticResource os_badges/digitalocean}" />
+      <SolidColorBrush x:Key="terminal/background.Brush" Color="{StaticResource terminal/background}" />
+      <SolidColorBrush x:Key="terminal/foreground.Brush" Color="{StaticResource terminal/foreground}" />
+      <SolidColorBrush x:Key="terminal/cursor.Brush" Color="{StaticResource terminal/cursor}" />
+      <SolidColorBrush x:Key="terminal/selection.Brush" Color="{StaticResource terminal/selection}" />
+      <SolidColorBrush x:Key="terminal/ui_chrome.Brush" Color="{StaticResource terminal/ui_chrome}" />
+      <SolidColorBrush x:Key="terminal/ansi/black.Brush" Color="{StaticResource terminal/ansi/black}" />
+      <SolidColorBrush x:Key="terminal/ansi/red.Brush" Color="{StaticResource terminal/ansi/red}" />
+      <SolidColorBrush x:Key="terminal/ansi/green.Brush" Color="{StaticResource terminal/ansi/green}" />
+      <SolidColorBrush x:Key="terminal/ansi/yellow.Brush" Color="{StaticResource terminal/ansi/yellow}" />
+      <SolidColorBrush x:Key="terminal/ansi/blue.Brush" Color="{StaticResource terminal/ansi/blue}" />
+      <SolidColorBrush x:Key="terminal/ansi/magenta.Brush" Color="{StaticResource terminal/ansi/magenta}" />
+      <SolidColorBrush x:Key="terminal/ansi/cyan.Brush" Color="{StaticResource terminal/ansi/cyan}" />
+      <SolidColorBrush x:Key="terminal/ansi/white.Brush" Color="{StaticResource terminal/ansi/white}" />
+      <SolidColorBrush x:Key="terminal/ansi/bright_black.Brush" Color="{StaticResource terminal/ansi/bright_black}" />
+      <SolidColorBrush x:Key="terminal/ansi/bright_red.Brush" Color="{StaticResource terminal/ansi/bright_red}" />
+      <SolidColorBrush x:Key="terminal/ansi/bright_green.Brush" Color="{StaticResource terminal/ansi/bright_green}" />
+      <SolidColorBrush x:Key="terminal/ansi/bright_yellow.Brush" Color="{StaticResource terminal/ansi/bright_yellow}" />
+      <SolidColorBrush x:Key="terminal/ansi/bright_blue.Brush" Color="{StaticResource terminal/ansi/bright_blue}" />
+      <SolidColorBrush x:Key="terminal/ansi/bright_magenta.Brush" Color="{StaticResource terminal/ansi/bright_magenta}" />
+      <SolidColorBrush x:Key="terminal/ansi/bright_cyan.Brush" Color="{StaticResource terminal/ansi/bright_cyan}" />
+      <SolidColorBrush x:Key="terminal/ansi/bright_white.Brush" Color="{StaticResource terminal/ansi/bright_white}" />
+      <SolidColorBrush x:Key="text/secondary_readable.Brush" Color="{StaticResource text/secondary_readable}" />
+      <SolidColorBrush x:Key="text/on_primary.Brush" Color="{StaticResource text/on_primary}" />
+      <SolidColorBrush x:Key="text/danger_readable.Brush" Color="{StaticResource text/danger_readable}" />
+      <SolidColorBrush x:Key="effects/menu_shadow.Brush" Color="{StaticResource effects/menu_shadow}" />
+      <SolidColorBrush x:Key="terminal/output_text.Brush" Color="{StaticResource terminal/output_text}" />
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="Light">
+      <Color x:Key="backgrounds/titlebar">#FFE6EBED</Color>
+      <Color x:Key="backgrounds/canvas">#FFEDF1F2</Color>
+      <Color x:Key="backgrounds/sidebar">#FFF7F9FA</Color>
+      <Color x:Key="backgrounds/surface">#FFFFFFFF</Color>
+      <Color x:Key="backgrounds/surface_subtle">#FFF7F9FA</Color>
+      <Color x:Key="backgrounds/surface_elevated">#FFFFFFFF</Color>
+      <Color x:Key="backgrounds/surface_hover">#1A798C94</Color>
+      <Color x:Key="backgrounds/surface_hover_solid">#FFEDF1F2</Color>
+      <Color x:Key="backgrounds/surface_selected">#FFE6EBED</Color>
+      <Color x:Key="backgrounds/input_bg">#FFFFFFFF</Color>
+      <Color x:Key="backgrounds/search_input_bg">#FFE6EBED</Color>
+      <Color x:Key="backgrounds/command_palette_bg">#FFF7F9FA</Color>
+      <Color x:Key="backgrounds/backdrop">#80141729</Color>
+      <Color x:Key="borders/subtle">#1A798C94</Color>
+      <Color x:Key="borders/default">#40798C94</Color>
+      <Color x:Key="borders/strong">#FFD5DDE0</Color>
+      <Color x:Key="borders/divider">#FFD5DDE0</Color>
+      <Color x:Key="borders/focus">#FF2091F6</Color>
+      <Color x:Key="text/primary">#FF141729</Color>
+      <Color x:Key="text/secondary">#FF798C94</Color>
+      <Color x:Key="text/muted">#FFA4B3BA</Color>
+      <Color x:Key="text/on_accent">#FFFFFFFF</Color>
+      <Color x:Key="accents/primary">#FF2091F6</Color>
+      <Color x:Key="accents/primary_hover">#FF58ADF8</Color>
+      <Color x:Key="accents/primary_subtle">#1A2091F6</Color>
+      <Color x:Key="accents/brand_green">#FF21B568</Color>
+      <Color x:Key="accents/success">#FF21B568</Color>
+      <Color x:Key="accents/success_subtle">#1A21B568</Color>
+      <Color x:Key="accents/warning">#FFF8AA4B</Color>
+      <Color x:Key="accents/warning_subtle">#33F8AA4B</Color>
+      <Color x:Key="accents/danger">#FFF25E61</Color>
+      <Color x:Key="accents/danger_subtle">#1AF25E61</Color>
+      <Color x:Key="accents/button_regular">#FF5A5E73</Color>
+      <Color x:Key="accents/button_disabled">#FFE6EBED</Color>
+      <Color x:Key="os_badges/debian">#FFCE0056</Color>
+      <Color x:Key="os_badges/ubuntu">#FFE95420</Color>
+      <Color x:Key="os_badges/linux">#FFFFCC33</Color>
+      <Color x:Key="os_badges/windows">#FF00A1F1</Color>
+      <Color x:Key="os_badges/macos">#FF49A3F2</Color>
+      <Color x:Key="os_badges/arch">#FF1793D1</Color>
+      <Color x:Key="os_badges/fedora">#FF3C6EB4</Color>
+      <Color x:Key="os_badges/aws">#FFFF9900</Color>
+      <Color x:Key="os_badges/digitalocean">#FF0080FF</Color>
+      <Color x:Key="terminal/background">#FFD5DDE0</Color>
+      <Color x:Key="terminal/foreground">#FF32364A</Color>
+      <Color x:Key="terminal/cursor">#FF32364A</Color>
+      <Color x:Key="terminal/selection">#8032364A</Color>
+      <Color x:Key="terminal/ui_chrome">#FF6C797E</Color>
+      <Color x:Key="terminal/ansi/black">#FF141729</Color>
+      <Color x:Key="terminal/ansi/red">#FFF24E50</Color>
+      <Color x:Key="terminal/ansi/green">#FF198C51</Color>
+      <Color x:Key="terminal/ansi/yellow">#FFAB6918</Color>
+      <Color x:Key="terminal/ansi/blue">#FF004878</Color>
+      <Color x:Key="terminal/ansi/magenta">#FF8F3C91</Color>
+      <Color x:Key="terminal/ansi/cyan">#FF2091F6</Color>
+      <Color x:Key="terminal/ansi/white">#FFEEEEEE</Color>
+      <Color x:Key="terminal/ansi/bright_black">#FF3E4257</Color>
+      <Color x:Key="terminal/ansi/bright_red">#FFFF7375</Color>
+      <Color x:Key="terminal/ansi/bright_green">#FF21B568</Color>
+      <Color x:Key="terminal/ansi/bright_yellow">#FFFDC47D</Color>
+      <Color x:Key="terminal/ansi/bright_blue">#FF1D6DA2</Color>
+      <Color x:Key="terminal/ansi/bright_magenta">#FFFF7DC5</Color>
+      <Color x:Key="terminal/ansi/bright_cyan">#FF44A7FF</Color>
+      <Color x:Key="terminal/ansi/bright_white">#FFFFFFFF</Color>
+      <Color x:Key="text/secondary_readable">#FF52606B</Color>
+      <Color x:Key="text/on_primary">#FF141729</Color>
+      <Color x:Key="text/danger_readable">#FFA5303B</Color>
+      <Color x:Key="effects/menu_shadow">#3D000000</Color>
+      <Color x:Key="terminal/output_text">#FF32364A</Color>
+
+      <SolidColorBrush x:Key="backgrounds/titlebar.Brush" Color="{StaticResource backgrounds/titlebar}" />
+      <SolidColorBrush x:Key="backgrounds/canvas.Brush" Color="{StaticResource backgrounds/canvas}" />
+      <SolidColorBrush x:Key="backgrounds/sidebar.Brush" Color="{StaticResource backgrounds/sidebar}" />
+      <SolidColorBrush x:Key="backgrounds/surface.Brush" Color="{StaticResource backgrounds/surface}" />
+      <SolidColorBrush x:Key="backgrounds/surface_subtle.Brush" Color="{StaticResource backgrounds/surface_subtle}" />
+      <SolidColorBrush x:Key="backgrounds/surface_elevated.Brush" Color="{StaticResource backgrounds/surface_elevated}" />
+      <SolidColorBrush x:Key="backgrounds/surface_hover.Brush" Color="{StaticResource backgrounds/surface_hover}" />
+      <SolidColorBrush x:Key="backgrounds/surface_hover_solid.Brush" Color="{StaticResource backgrounds/surface_hover_solid}" />
+      <SolidColorBrush x:Key="backgrounds/surface_selected.Brush" Color="{StaticResource backgrounds/surface_selected}" />
+      <SolidColorBrush x:Key="backgrounds/input_bg.Brush" Color="{StaticResource backgrounds/input_bg}" />
+      <SolidColorBrush x:Key="backgrounds/search_input_bg.Brush" Color="{StaticResource backgrounds/search_input_bg}" />
+      <SolidColorBrush x:Key="backgrounds/command_palette_bg.Brush" Color="{StaticResource backgrounds/command_palette_bg}" />
+      <SolidColorBrush x:Key="backgrounds/backdrop.Brush" Color="{StaticResource backgrounds/backdrop}" />
+      <SolidColorBrush x:Key="borders/subtle.Brush" Color="{StaticResource borders/subtle}" />
+      <SolidColorBrush x:Key="borders/default.Brush" Color="{StaticResource borders/default}" />
+      <SolidColorBrush x:Key="borders/strong.Brush" Color="{StaticResource borders/strong}" />
+      <SolidColorBrush x:Key="borders/divider.Brush" Color="{StaticResource borders/divider}" />
+      <SolidColorBrush x:Key="borders/focus.Brush" Color="{StaticResource borders/focus}" />
+      <SolidColorBrush x:Key="text/primary.Brush" Color="{StaticResource text/primary}" />
+      <SolidColorBrush x:Key="text/secondary.Brush" Color="{StaticResource text/secondary}" />
+      <SolidColorBrush x:Key="text/muted.Brush" Color="{StaticResource text/muted}" />
+      <SolidColorBrush x:Key="text/on_accent.Brush" Color="{StaticResource text/on_accent}" />
+      <SolidColorBrush x:Key="accents/primary.Brush" Color="{StaticResource accents/primary}" />
+      <SolidColorBrush x:Key="accents/primary_hover.Brush" Color="{StaticResource accents/primary_hover}" />
+      <SolidColorBrush x:Key="accents/primary_subtle.Brush" Color="{StaticResource accents/primary_subtle}" />
+      <SolidColorBrush x:Key="accents/brand_green.Brush" Color="{StaticResource accents/brand_green}" />
+      <SolidColorBrush x:Key="accents/success.Brush" Color="{StaticResource accents/success}" />
+      <SolidColorBrush x:Key="accents/success_subtle.Brush" Color="{StaticResource accents/success_subtle}" />
+      <SolidColorBrush x:Key="accents/warning.Brush" Color="{StaticResource accents/warning}" />
+      <SolidColorBrush x:Key="accents/warning_subtle.Brush" Color="{StaticResource accents/warning_subtle}" />
+      <SolidColorBrush x:Key="accents/danger.Brush" Color="{StaticResource accents/danger}" />
+      <SolidColorBrush x:Key="accents/danger_subtle.Brush" Color="{StaticResource accents/danger_subtle}" />
+      <SolidColorBrush x:Key="accents/button_regular.Brush" Color="{StaticResource accents/button_regular}" />
+      <SolidColorBrush x:Key="accents/button_disabled.Brush" Color="{StaticResource accents/button_disabled}" />
+      <SolidColorBrush x:Key="os_badges/debian.Brush" Color="{StaticResource os_badges/debian}" />
+      <SolidColorBrush x:Key="os_badges/ubuntu.Brush" Color="{StaticResource os_badges/ubuntu}" />
+      <SolidColorBrush x:Key="os_badges/linux.Brush" Color="{StaticResource os_badges/linux}" />
+      <SolidColorBrush x:Key="os_badges/windows.Brush" Color="{StaticResource os_badges/windows}" />
+      <SolidColorBrush x:Key="os_badges/macos.Brush" Color="{StaticResource os_badges/macos}" />
+      <SolidColorBrush x:Key="os_badges/arch.Brush" Color="{StaticResource os_badges/arch}" />
+      <SolidColorBrush x:Key="os_badges/fedora.Brush" Color="{StaticResource os_badges/fedora}" />
+      <SolidColorBrush x:Key="os_badges/aws.Brush" Color="{StaticResource os_badges/aws}" />
+      <SolidColorBrush x:Key="os_badges/digitalocean.Brush" Color="{StaticResource os_badges/digitalocean}" />
+      <SolidColorBrush x:Key="terminal/background.Brush" Color="{StaticResource terminal/background}" />
+      <SolidColorBrush x:Key="terminal/foreground.Brush" Color="{StaticResource terminal/foreground}" />
+      <SolidColorBrush x:Key="terminal/cursor.Brush" Color="{StaticResource terminal/cursor}" />
+      <SolidColorBrush x:Key="terminal/selection.Brush" Color="{StaticResource terminal/selection}" />
+      <SolidColorBrush x:Key="terminal/ui_chrome.Brush" Color="{StaticResource terminal/ui_chrome}" />
+      <SolidColorBrush x:Key="terminal/ansi/black.Brush" Color="{StaticResource terminal/ansi/black}" />
+      <SolidColorBrush x:Key="terminal/ansi/red.Brush" Color="{StaticResource terminal/ansi/red}" />
+      <SolidColorBrush x:Key="terminal/ansi/green.Brush" Color="{StaticResource terminal/ansi/green}" />
+      <SolidColorBrush x:Key="terminal/ansi/yellow.Brush" Color="{StaticResource terminal/ansi/yellow}" />
+      <SolidColorBrush x:Key="terminal/ansi/blue.Brush" Color="{StaticResource terminal/ansi/blue}" />
+      <SolidColorBrush x:Key="terminal/ansi/magenta.Brush" Color="{StaticResource terminal/ansi/magenta}" />
+      <SolidColorBrush x:Key="terminal/ansi/cyan.Brush" Color="{StaticResource terminal/ansi/cyan}" />
+      <SolidColorBrush x:Key="terminal/ansi/white.Brush" Color="{StaticResource terminal/ansi/white}" />
+      <SolidColorBrush x:Key="terminal/ansi/bright_black.Brush" Color="{StaticResource terminal/ansi/bright_black}" />
+      <SolidColorBrush x:Key="terminal/ansi/bright_red.Brush" Color="{StaticResource terminal/ansi/bright_red}" />
+      <SolidColorBrush x:Key="terminal/ansi/bright_green.Brush" Color="{StaticResource terminal/ansi/bright_green}" />
+      <SolidColorBrush x:Key="terminal/ansi/bright_yellow.Brush" Color="{StaticResource terminal/ansi/bright_yellow}" />
+      <SolidColorBrush x:Key="terminal/ansi/bright_blue.Brush" Color="{StaticResource terminal/ansi/bright_blue}" />
+      <SolidColorBrush x:Key="terminal/ansi/bright_magenta.Brush" Color="{StaticResource terminal/ansi/bright_magenta}" />
+      <SolidColorBrush x:Key="terminal/ansi/bright_cyan.Brush" Color="{StaticResource terminal/ansi/bright_cyan}" />
+      <SolidColorBrush x:Key="terminal/ansi/bright_white.Brush" Color="{StaticResource terminal/ansi/bright_white}" />
+      <SolidColorBrush x:Key="text/secondary_readable.Brush" Color="{StaticResource text/secondary_readable}" />
+      <SolidColorBrush x:Key="text/on_primary.Brush" Color="{StaticResource text/on_primary}" />
+      <SolidColorBrush x:Key="text/danger_readable.Brush" Color="{StaticResource text/danger_readable}" />
+      <SolidColorBrush x:Key="effects/menu_shadow.Brush" Color="{StaticResource effects/menu_shadow}" />
+      <SolidColorBrush x:Key="terminal/output_text.Brush" Color="{StaticResource terminal/output_text}" />
+    </ResourceDictionary>
+  </ResourceDictionary.ThemeDictionaries>
+
+  <CornerRadius x:Key="Radius/card">14</CornerRadius>
+  <CornerRadius x:Key="Radius/section_card">10</CornerRadius>
+  <CornerRadius x:Key="Radius/drawer">0</CornerRadius>
+  <CornerRadius x:Key="Radius/modal">15</CornerRadius>
+  <CornerRadius x:Key="Radius/input">10</CornerRadius>
+  <CornerRadius x:Key="Radius/button">8</CornerRadius>
+  <CornerRadius x:Key="Radius/button_sm">6</CornerRadius>
+  <CornerRadius x:Key="Radius/button_lg">10</CornerRadius>
+  <CornerRadius x:Key="Radius/badge">6</CornerRadius>
+  <CornerRadius x:Key="Radius/badge_dot">4</CornerRadius>
+  <CornerRadius x:Key="Radius/menu">10</CornerRadius>
+  <CornerRadius x:Key="Radius/tab">10</CornerRadius>
+  <CornerRadius x:Key="Radius/pill">1000</CornerRadius>
+  <x:Double x:Key="Spacing/xs">4</x:Double>
+  <x:Double x:Key="Spacing/sm">8</x:Double>
+  <x:Double x:Key="Spacing/md">10</x:Double>
+  <x:Double x:Key="Spacing/lg">15</x:Double>
+  <x:Double x:Key="Spacing/xl">20</x:Double>
+  <x:Double x:Key="Spacing/section_gap">20</x:Double>
+  <x:Double x:Key="Spacing/card_padding">10</x:Double>
+  <x:Double x:Key="Spacing/section_card_padding">20</x:Double>
+  <x:Double x:Key="Spacing/row_padding">10</x:Double>
+  <CornerRadius x:Key="Radius/none">0</CornerRadius>
+
+  <FontFamily x:Key="Font.Inter">avares://Avalonia.Fonts.Inter/Assets#Inter</FontFamily>
+  <FontFamily x:Key="Font.JetBrainsMono">avares://Rsterm.App/Assets/Fonts#JetBrains Mono</FontFamily>
+  <Thickness x:Key="Spacing/sm.Inset">8</Thickness>
+  <Thickness x:Key="Spacing/md.Inset">10</Thickness>
+  <Thickness x:Key="Spacing/card_padding.Inset">10</Thickness>
+  <Thickness x:Key="Spacing/menu_item.Inset">10,4</Thickness>
+  <Thickness x:Key="Spacing/status.Inset">20,0</Thickness>
+</ResourceDictionary>

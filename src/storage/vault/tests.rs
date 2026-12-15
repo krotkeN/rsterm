@@ -724,7 +724,15 @@ fn host_overrides_migrate_from_v3_and_persist_across_reopen() {
         vault
             .connection
             .execute_batch(
-                "DROP TABLE folder_defaults;
+                "DROP TABLE sync_meta;
+                 DROP TABLE sync_tombstones;
+                 ALTER TABLE port_forwards DROP COLUMN updated_at_ms;
+                 ALTER TABLE port_forwards DROP COLUMN sync_id;
+                 ALTER TABLE snippets DROP COLUMN updated_at_ms;
+                 ALTER TABLE snippets DROP COLUMN sync_id;
+                 ALTER TABLE hosts DROP COLUMN updated_at_ms;
+                 ALTER TABLE hosts DROP COLUMN sync_id;
+                 DROP TABLE folder_defaults;
                  ALTER TABLE hosts DROP COLUMN startup_command;
                  ALTER TABLE hosts DROP COLUMN forward_agent;
                  ALTER TABLE hosts DROP COLUMN jump_host_id;
@@ -831,7 +839,15 @@ fn migrates_hosts_table_for_last_connected_and_pinned_and_persists_last_view() {
         vault
             .connection
             .execute_batch(
-                "DROP TABLE folder_defaults;
+                "DROP TABLE sync_meta;
+                 DROP TABLE sync_tombstones;
+                 ALTER TABLE port_forwards DROP COLUMN updated_at_ms;
+                 ALTER TABLE port_forwards DROP COLUMN sync_id;
+                 ALTER TABLE snippets DROP COLUMN updated_at_ms;
+                 ALTER TABLE snippets DROP COLUMN sync_id;
+                 ALTER TABLE hosts DROP COLUMN updated_at_ms;
+                 ALTER TABLE hosts DROP COLUMN sync_id;
+                 DROP TABLE folder_defaults;
                  ALTER TABLE hosts DROP COLUMN startup_command;
                  ALTER TABLE hosts DROP COLUMN forward_agent;
                  ALTER TABLE hosts DROP COLUMN jump_host_id;
@@ -908,7 +924,15 @@ fn migrates_v5_to_v6_preserving_hosts_overrides_pins_and_encrypts_folder_default
         vault
             .connection
             .execute_batch(
-                "DROP TABLE folder_defaults;
+                "DROP TABLE sync_meta;
+                 DROP TABLE sync_tombstones;
+                 ALTER TABLE port_forwards DROP COLUMN updated_at_ms;
+                 ALTER TABLE port_forwards DROP COLUMN sync_id;
+                 ALTER TABLE snippets DROP COLUMN updated_at_ms;
+                 ALTER TABLE snippets DROP COLUMN sync_id;
+                 ALTER TABLE hosts DROP COLUMN updated_at_ms;
+                 ALTER TABLE hosts DROP COLUMN sync_id;
+                 DROP TABLE folder_defaults;
                  ALTER TABLE hosts DROP COLUMN startup_command;
                  ALTER TABLE hosts DROP COLUMN forward_agent;
                  ALTER TABLE hosts DROP COLUMN jump_host_id;
@@ -998,4 +1022,162 @@ fn migrates_v5_to_v6_preserving_hosts_overrides_pins_and_encrypts_folder_default
     assert_eq!(chain.len(), 2);
     assert_eq!(chain[0].record_id, Some(bastion_id));
     assert_eq!(chain[1].record_id, Some(app_id));
+}
+
+#[test]
+fn migrates_v6_to_v7_preserving_all_data_and_initializing_sync_metadata_and_tombstones() {
+    use std::net::Ipv4Addr;
+
+    use crate::domain::{
+        folder::FolderDefaults,
+        forward::{Destination, ForwardKind, ForwardRule},
+        snippet::Snippet,
+    };
+
+    let file = TestDatabase::new();
+    let secrets = Arc::new(MemorySecretStore::default());
+
+    let (folder_id, host_id, snippet_id, forward_id) = {
+        let mut vault = Vault::open(&file.0, secrets.clone()).unwrap();
+        let host_id = vault
+            .save_host(
+                None,
+                host("legacy-v6-host"),
+                &HostPlacement {
+                    folder_path: vec!["Ops".into()],
+                    ..HostPlacement::default()
+                },
+                SecretChange::Keep,
+            )
+            .unwrap();
+        let folder_id = vault.snapshot().unwrap().folders[0].id;
+        vault
+            .save_folder_defaults(
+                folder_id,
+                &FolderDefaults {
+                    default_username: Some("ops".into()),
+                    ..FolderDefaults::default()
+                },
+            )
+            .unwrap();
+        let snippet_id = vault
+            .save_snippet(
+                None,
+                &Snippet {
+                    name: "Uptime".into(),
+                    command: "uptime".into(),
+                    ..Snippet::default()
+                },
+            )
+            .unwrap();
+        let forward_id = vault
+            .save_forward(
+                None,
+                &ForwardRule {
+                    name: "Admin".into(),
+                    host: Some(host_id),
+                    kind: ForwardKind::Local,
+                    bind_ip: Ipv4Addr::LOCALHOST.into(),
+                    bind_port: 8080,
+                    destination: Some(Destination {
+                        host: "127.0.0.1".into(),
+                        port: 80,
+                    }),
+                },
+            )
+            .unwrap();
+
+        // Downgrade DB back to exact schema v6
+        vault
+            .connection
+            .execute_batch(
+                "DROP TABLE sync_meta;
+                 DROP TABLE sync_tombstones;
+                 ALTER TABLE folder_defaults DROP COLUMN updated_at_ms;
+                 ALTER TABLE port_forwards DROP COLUMN updated_at_ms;
+                 ALTER TABLE port_forwards DROP COLUMN sync_id;
+                 ALTER TABLE snippets DROP COLUMN updated_at_ms;
+                 ALTER TABLE snippets DROP COLUMN sync_id;
+                 ALTER TABLE hosts DROP COLUMN updated_at_ms;
+                 ALTER TABLE hosts DROP COLUMN sync_id;
+                 PRAGMA user_version = 6;",
+            )
+            .unwrap();
+        (folder_id, host_id, snippet_id, forward_id)
+    };
+
+    // Reopening runs Migration #7, backfilling sync_id + updated_at_ms + device_id cleanly
+    let mut vault = Vault::open(&file.0, secrets.clone()).unwrap();
+    let version: i64 = vault
+        .connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 7);
+
+    let snapshot = vault.snapshot().unwrap();
+    assert_eq!(snapshot.hosts.len(), 1);
+    assert_eq!(snapshot.hosts[0].id, host_id);
+    assert_eq!(snapshot.snippets.len(), 1);
+    assert_eq!(snapshot.forwards.len(), 1);
+    assert_eq!(
+        snapshot
+            .folder_defaults
+            .get(&folder_id)
+            .unwrap()
+            .default_username
+            .as_deref(),
+        Some("ops")
+    );
+
+    let meta = vault.sync_metadata().unwrap();
+    assert_eq!(meta.device_id.len(), 36);
+    assert_eq!(meta.remote_etag, None);
+    assert_eq!(meta.last_synced_at_ms, None);
+
+    // Verify updated_at_ms backfilled > 0 on all 4 syncable tables
+    for query in [
+        "SELECT updated_at_ms FROM hosts",
+        "SELECT updated_at_ms FROM folder_defaults",
+        "SELECT updated_at_ms FROM snippets",
+        "SELECT updated_at_ms FROM port_forwards",
+    ] {
+        let ts: i64 = vault
+            .connection
+            .query_row(query, [], |row| row.get(0))
+            .unwrap();
+        assert!(ts > 0, "{query} should have backfilled updated_at_ms > 0");
+    }
+
+    // Deleting entities records tombstones atomically
+    vault.delete_snippet(snippet_id).unwrap();
+    vault.delete_forward(forward_id).unwrap();
+    vault
+        .save_folder_defaults(folder_id, &FolderDefaults::default())
+        .unwrap();
+    vault.delete_host(host_id).unwrap();
+
+    let tombstones = vault.sync_tombstones().unwrap();
+    assert_eq!(tombstones.len(), 4);
+    let types: HashSet<&str> = tombstones.iter().map(|(t, _, _)| t.as_str()).collect();
+    assert!(types.contains(ENTITY_TYPE_HOST));
+    assert!(types.contains(ENTITY_TYPE_FOLDER_DEFAULT));
+    assert!(types.contains(ENTITY_TYPE_SNIPPET));
+    assert!(types.contains(ENTITY_TYPE_PORT_FORWARD));
+
+    // Re-saving folder defaults clears its matching tombstone
+    vault
+        .save_folder_defaults(
+            folder_id,
+            &FolderDefaults {
+                default_username: Some("recreated".into()),
+                ..FolderDefaults::default()
+            },
+        )
+        .unwrap();
+    let tombstones_after = vault.sync_tombstones().unwrap();
+    assert!(
+        !tombstones_after
+            .iter()
+            .any(|(t, _, _)| t == ENTITY_TYPE_FOLDER_DEFAULT)
+    );
 }

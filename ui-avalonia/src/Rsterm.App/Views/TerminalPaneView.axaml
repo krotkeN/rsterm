@@ -1,0 +1,55 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Rsterm.App.Controls"
+             x:Class="Rsterm.App.Views.TerminalPaneView">
+  <Border x:Name="PaneBorder" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="1">
+    <Grid RowDefinitions="37,Auto,*">
+      <Border Padding="14,0" Background="{DynamicResource backgrounds/sidebar.Brush}"
+              BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="{StaticResource Spacing/sm}">
+          <c:SvgIcon Icon="TerminalGlyph1" Stroke="{DynamicResource text/secondary.Brush}" />
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource Spacing/sm}" VerticalAlignment="Center">
+            <TextBlock x:Name="PaneTitle" FontSize="12" FontWeight="SemiBold" MaxWidth="380" TextTrimming="CharacterEllipsis" />
+            <TextBlock x:Name="PaneUser" Classes="mono" />
+          </StackPanel>
+          <Border x:Name="StatusBadge" Grid.Column="2" Padding="8,3" VerticalAlignment="Center"
+                  CornerRadius="{StaticResource Radius/badge}">
+            <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}">
+              <Border x:Name="StateDot" Width="6" Height="6" VerticalAlignment="Center"
+                      CornerRadius="{StaticResource Radius/badge_dot}" />
+              <TextBlock x:Name="StatusText" Classes="micro" />
+            </StackPanel>
+          </Border>
+          <c:IconButton Grid.Column="3" x:Name="ClosePaneButton" Click="RequestClose"
+                        AutomationProperties.Name="Close pane" ToolTip.Tip="Close pane">
+            <c:SvgIcon Icon="CloseGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+          </c:IconButton>
+        </Grid>
+      </Border>
+      <Border x:Name="ConnectionErrorBanner" Grid.Row="1" IsVisible="False"
+              Background="{DynamicResource accents/danger_subtle.Brush}"
+              BorderBrush="{DynamicResource accents/danger.Brush}" BorderThickness="0,0,0,1"
+              Padding="{StaticResource Spacing/md.Inset}">
+        <StackPanel Spacing="{StaticResource Spacing/sm}">
+          <TextBlock Text="Connection failed" FontWeight="Bold" Classes="error" />
+          <TextBlock x:Name="ErrorText" TextWrapping="Wrap" />
+          <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/sm}">
+            <c:ActionButton Content="Reconnect" Click="Reconnect" />
+            <c:ActionButton x:Name="TraceButton" Content="Show Connection Trace" Click="ToggleTrace" />
+            <c:ActionButton x:Name="CopyTraceButton" Content="Copy Trace" Click="CopyTrace" />
+          </StackPanel>
+          <ScrollViewer x:Name="TracePanel" IsVisible="False" MaxHeight="180">
+            <TextBlock x:Name="TraceText" Classes="mono" TextWrapping="Wrap" />
+          </ScrollViewer>
+        </StackPanel>
+      </Border>
+      <c:TerminalCanvas x:Name="Canvas" Grid.Row="2" AutomationProperties.Name="Terminal canvas"
+                        CanvasBrush="{DynamicResource terminal/background.Brush}"
+                        TextBrush="{DynamicResource terminal/output_text.Brush}"
+                        CursorBrush="{DynamicResource terminal/cursor.Brush}"
+                        SelectionBrush="{DynamicResource terminal/selection.Brush}"
+                        MatchBrush="{DynamicResource accents/primary_subtle.Brush}"
+                        ActiveMatchBrush="{DynamicResource accents/warning_subtle.Brush}" />
+    </Grid>
+  </Border>
+</UserControl>

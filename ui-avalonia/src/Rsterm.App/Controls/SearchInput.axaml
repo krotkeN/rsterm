@@ -1,0 +1,20 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:Rsterm.App.Controls"
+             x:Class="Rsterm.App.Controls.SearchInput" x:Name="SearchRoot">
+  <Border Classes="search" CornerRadius="{StaticResource Radius/input}"
+          Background="{DynamicResource backgrounds/search_input_bg.Brush}">
+    <Grid ColumnDefinitions="Auto,*,Auto" Margin="{StaticResource Spacing/md.Inset}" VerticalAlignment="Center">
+      <controls:SvgIcon Icon="SearchGlyph" VerticalAlignment="Center"
+                        Stroke="{DynamicResource text/secondary_readable.Brush}" />
+      <TextBox x:Name="SearchBox" Grid.Column="1" Classes="host-search"
+               Text="{Binding #SearchRoot.Text, Mode=TwoWay}" PlaceholderText="{Binding #SearchRoot.Placeholder}"
+               AutomationProperties.Name="{Binding #SearchRoot.AccessibleLabel}" />
+      <Border Grid.Column="2" Padding="4,1" VerticalAlignment="Center" CornerRadius="{StaticResource Radius/button_sm}"
+              BorderBrush="{DynamicResource borders/default.Brush}" BorderThickness="1"
+              IsVisible="{Binding !!#SearchRoot.ShortcutLabel}">
+        <TextBlock Classes="shortcut" Text="{Binding #SearchRoot.ShortcutLabel}" />
+      </Border>
+    </Grid>
+  </Border>
+</UserControl>

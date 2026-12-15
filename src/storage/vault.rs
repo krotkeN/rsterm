@@ -3,7 +3,7 @@ use std::{
     fs,
     path::Path,
     sync::Arc,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use chacha20poly1305::{
@@ -31,9 +31,21 @@ use crate::domain::{
 use super::keyring::{NativeSecretStore, Secret, SecretStore, SecretStoreError};
 
 const MASTER_KEY: &str = "master-key-v1";
+const SYNC_KEY_SECRET: &str = "sync-key-v1";
+const SYNC_WEBDAV_PASSWORD_SECRET: &str = "sync-webdav-password-v1";
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 const NONCE_SIZE: usize = 24;
 const CHECK_VALUE: &[u8] = b"rsterm vault v1";
+
+pub const ENTITY_TYPE_HOST: &str = "host";
+pub const ENTITY_TYPE_FOLDER_DEFAULT: &str = "folder_default";
+pub const ENTITY_TYPE_SNIPPET: &str = "snippet";
+pub const ENTITY_TYPE_PORT_FORWARD: &str = "port_forward";
+
+const META_DEVICE_ID: &str = "device_id";
+const META_REMOTE_ETAG: &str = "remote_etag";
+const META_LAST_SYNCED_AT_MS: &str = "last_synced_at_ms";
+pub(super) const META_SETTINGS_UPDATED_AT_MS: &str = "settings_updated_at_ms";
 
 const INITIAL_SCHEMA: &str = "
     CREATE TABLE vault_check (id INTEGER PRIMARY KEY CHECK (id = 1), payload BLOB NOT NULL);
@@ -73,7 +85,37 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE hosts ADD COLUMN jump_host_id TEXT;
      ALTER TABLE hosts ADD COLUMN forward_agent INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE hosts ADD COLUMN startup_command BLOB;",
+    "ALTER TABLE hosts ADD COLUMN sync_id TEXT;
+     ALTER TABLE hosts ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE folder_defaults ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE snippets ADD COLUMN sync_id TEXT;
+     ALTER TABLE snippets ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE port_forwards ADD COLUMN sync_id TEXT;
+     ALTER TABLE port_forwards ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0;
+     CREATE TABLE sync_tombstones (
+         entity_type TEXT NOT NULL,
+         entity_id TEXT NOT NULL,
+         deleted_at_ms INTEGER NOT NULL,
+         PRIMARY KEY (entity_type, entity_id)
+     );
+     CREATE TABLE sync_meta (
+         key TEXT PRIMARY KEY,
+         value TEXT NOT NULL
+     );",
 ];
+
+// Optional local metadata. Older clients can still open the vault, and any
+// client that rewrites the pin state invalidates its previously recorded time.
+const PIN_TIMES_SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS host_pin_times (
+        host INTEGER PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+        pinned_at_ms INTEGER NOT NULL
+    );
+    CREATE TRIGGER IF NOT EXISTS invalidate_host_pin_time
+    AFTER UPDATE OF pinned ON hosts
+    BEGIN
+        DELETE FROM host_pin_times WHERE host = NEW.id;
+    END;";
 
 #[derive(Debug, thiserror::Error)]
 pub enum VaultError {
@@ -162,10 +204,19 @@ pub enum SecretChange {
     Remove,
 }
 
+pub struct DashboardSeedHost<'a> {
+    pub host: Host,
+    pub folder: &'a str,
+    pub tags: &'a [&'a str],
+    pub jump_alias: Option<&'a str>,
+    pub pinned: bool,
+    pub last_connected_at_ms: Option<i64>,
+}
+
 pub struct Vault {
-    connection: Connection,
-    cipher: XChaCha20Poly1305,
-    secrets: Arc<dyn SecretStore>,
+    pub(super) connection: Connection,
+    pub(super) cipher: XChaCha20Poly1305,
+    pub(super) secrets: Arc<dyn SecretStore>,
 }
 
 impl Vault {
@@ -228,10 +279,12 @@ impl Vault {
             tx.execute_batch(migration)?;
             tx.pragma_update(None, "user_version", index as i64 + 1)?;
         }
+        tx.execute_batch(PIN_TIMES_SCHEMA)?;
         if version == 0 {
             let check = seal(&cipher, "vault_check:1", CHECK_VALUE)?;
             tx.execute("INSERT INTO vault_check VALUES (1, ?1)", [check])?;
         }
+        backfill_sync_columns_and_meta(&tx)?;
         tx.commit()?;
         let vault = Self {
             connection,
@@ -242,7 +295,121 @@ impl Vault {
         Ok(vault)
     }
 
+    pub fn device_id(&self) -> Result<String> {
+        self.connection
+            .query_row(
+                "SELECT value FROM sync_meta WHERE key = ?1",
+                [META_DEVICE_ID],
+                |row| row.get(0),
+            )
+            .map_err(VaultError::Database)
+    }
+
+    pub fn sync_metadata(&self) -> Result<SyncMetadata> {
+        let device_id = self.device_id()?;
+        let remote_etag = read_sync_meta(&self.connection, META_REMOTE_ETAG)?;
+        let last_synced_at_ms = read_sync_meta(&self.connection, META_LAST_SYNCED_AT_MS)?
+            .and_then(|v| v.parse::<i64>().ok());
+        let settings_updated_at_ms = read_sync_meta(&self.connection, META_SETTINGS_UPDATED_AT_MS)?
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+        Ok(SyncMetadata {
+            device_id,
+            remote_etag,
+            last_synced_at_ms,
+            settings_updated_at_ms,
+        })
+    }
+
+    pub fn save_sync_metadata(
+        &mut self,
+        remote_etag: Option<&str>,
+        last_synced_at_ms: Option<i64>,
+    ) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        match remote_etag {
+            Some(etag) if !etag.trim().is_empty() => {
+                write_sync_meta(&tx, META_REMOTE_ETAG, etag.trim())?;
+            }
+            _ => {
+                delete_sync_meta(&tx, META_REMOTE_ETAG)?;
+            }
+        }
+        match last_synced_at_ms {
+            Some(ts) => {
+                write_sync_meta(&tx, META_LAST_SYNCED_AT_MS, &ts.to_string())?;
+            }
+            None => {
+                delete_sync_meta(&tx, META_LAST_SYNCED_AT_MS)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn clear_sync_metadata(&mut self) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        delete_sync_meta(&tx, META_REMOTE_ETAG)?;
+        delete_sync_meta(&tx, META_LAST_SYNCED_AT_MS)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn save_sync_credentials(&self, entropy: &[u8; 32], webdav_password: &str) -> Result<()> {
+        self.secrets.set(SYNC_KEY_SECRET, entropy)?;
+        self.secrets
+            .set(SYNC_WEBDAV_PASSWORD_SECRET, webdav_password.as_bytes())?;
+        Ok(())
+    }
+
+    pub fn load_sync_entropy(&self) -> Result<Option<Zeroizing<[u8; 32]>>> {
+        let Some(secret) = self.secrets.get(SYNC_KEY_SECRET)? else {
+            return Ok(None);
+        };
+        let bytes: [u8; 32] = secret
+            .as_slice()
+            .try_into()
+            .map_err(|_| VaultError::Encoding)?;
+        Ok(Some(Zeroizing::new(bytes)))
+    }
+
+    pub fn load_sync_webdav_password(&self) -> Result<Option<Zeroizing<String>>> {
+        let Some(secret) = self.secrets.get(SYNC_WEBDAV_PASSWORD_SECRET)? else {
+            return Ok(None);
+        };
+        let password = String::from_utf8(secret.to_vec()).map_err(|_| VaultError::Encoding)?;
+        Ok(Some(Zeroizing::new(password)))
+    }
+
+    pub fn clear_sync_credentials(&self) -> Result<()> {
+        self.secrets.remove(SYNC_KEY_SECRET)?;
+        self.secrets.remove(SYNC_WEBDAV_PASSWORD_SECRET)?;
+        Ok(())
+    }
+
+    pub fn sync_tombstones(&self) -> Result<Vec<(String, String, i64)>> {
+        let mut stmt = self.connection.prepare(
+            "SELECT entity_type, entity_id, deleted_at_ms FROM sync_tombstones ORDER BY entity_type, entity_id",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        let mut out = Vec::new();
+        for entry in rows {
+            out.push(entry?);
+        }
+        Ok(out)
+    }
+
     pub fn snapshot(&mut self) -> Result<VaultSnapshot> {
+        self.snapshot_with_pin_times().map(|(snapshot, _)| snapshot)
+    }
+
+    /// Reads host metadata and known pin times from one SQLite snapshot.
+    /// Pins created before the timestamp migration have no recorded time.
+    pub fn snapshot_with_pin_times(&mut self) -> Result<(VaultSnapshot, HashMap<RecordId, i64>)> {
         let tx = self.connection.transaction()?;
         let tags = list_records(&tx, &self.cipher, Table::Tags)?;
         let mut links = HashMap::<RecordId, Vec<RecordId>>::new();
@@ -254,8 +421,10 @@ impl Vault {
         }
         let mut recent = Vec::new();
         let mut hosts = Vec::new();
+        let mut pin_times = HashMap::new();
         let mut statement = tx.prepare(
-            "SELECT id, payload, folder, startup_snippet, last_used, overrides, last_connected_at_ms, pinned, jump_host_id, forward_agent, startup_command FROM hosts ORDER BY last_used DESC, id",
+            "SELECT id, payload, folder, startup_snippet, last_used, overrides, last_connected_at_ms, pinned, jump_host_id, forward_agent, startup_command, pinned_at_ms
+             FROM hosts LEFT JOIN host_pin_times ON host_pin_times.host = hosts.id ORDER BY last_used DESC, id",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
@@ -286,6 +455,9 @@ impl Vault {
             if row.get::<_, Option<i64>>(4)?.is_some() {
                 recent.push(id);
             }
+            if let Some(pinned_at) = row.get(11)? {
+                pin_times.insert(id, pinned_at);
+            }
             hosts.push(Saved {
                 id,
                 value: HostRecord {
@@ -304,7 +476,7 @@ impl Vault {
         }
         hosts.sort_by_cached_key(|host| host.value.host.alias.to_lowercase());
         let folder_defaults = load_folder_defaults(&tx, &self.cipher)?;
-        Ok(VaultSnapshot {
+        let snapshot = VaultSnapshot {
             hosts,
             folders: folders(&tx, &self.cipher)?,
             folder_defaults,
@@ -313,7 +485,8 @@ impl Vault {
             known_keys: list_records(&tx, &self.cipher, Table::KnownKeys)?,
             forwards: list_records(&tx, &self.cipher, Table::Forwards)?,
             recent,
-        })
+        };
+        Ok((snapshot, pin_times))
     }
 
     pub fn save_host(
@@ -432,6 +605,9 @@ impl Vault {
             imported_alias: previous.and_then(|entry| entry.imported_alias),
         };
         let id = put_record(&tx, &self.cipher, Table::Hosts, id, &data)?;
+        let now_ms = now_epoch_ms();
+        let sync_id = ensure_row_sync_id(&tx, Table::Hosts, id)?;
+        clear_tombstone(&tx, ENTITY_TYPE_HOST, &sync_id)?;
         let overrides_blob = if overrides.is_empty() {
             None
         } else {
@@ -454,8 +630,9 @@ impl Vault {
                  overrides = ?3,
                  jump_host_id = ?4,
                  forward_agent = ?5,
-                 startup_command = ?6
-             WHERE id = ?7",
+                 startup_command = ?6,
+                 updated_at_ms = ?7
+             WHERE id = ?8",
             params![
                 folder,
                 placement.startup_snippet,
@@ -463,6 +640,7 @@ impl Vault {
                 jump_host_id,
                 i64::from(forward_agent),
                 startup_command_blob,
+                now_ms,
                 id
             ],
         )?;
@@ -523,6 +701,10 @@ impl Vault {
         if let Some(name) = data.credential.take() {
             retire_credential(&tx, &name)?;
             put_record(&tx, &self.cipher, Table::Hosts, Some(id), &data)?;
+            tx.execute(
+                "UPDATE hosts SET updated_at_ms = ?1 WHERE id = ?2",
+                params![now_epoch_ms(), id],
+            )?;
             tx.commit()?;
             self.purge_retired_credentials();
         }
@@ -534,21 +716,26 @@ impl Vault {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let data: HostData = read_record(&tx, &self.cipher, Table::Hosts, id)?;
+        let host_sync_id = ensure_row_sync_id(&tx, Table::Hosts, id)?;
+        let now_ms = now_epoch_ms();
         if let Some(name) = data.credential {
             retire_credential(&tx, &name)?;
         }
         for rule in list_records::<ForwardRule>(&tx, &self.cipher, Table::Forwards)? {
             if rule.value.host == Some(id) {
+                let fwd_sync_id = ensure_row_sync_id(&tx, Table::Forwards, rule.id)?;
+                record_tombstone(&tx, ENTITY_TYPE_PORT_FORWARD, &fwd_sync_id, now_ms)?;
                 delete_record(&tx, Table::Forwards, rule.id)?;
             }
         }
+        record_tombstone(&tx, ENTITY_TYPE_HOST, &host_sync_id, now_ms)?;
         delete_record(&tx, Table::Hosts, id)?;
         tx.commit()?;
         self.purge_retired_credentials();
         Ok(())
     }
 
-    fn purge_retired_credentials(&self) {
+    pub(super) fn purge_retired_credentials(&self) {
         // The metadata change has already committed. Leave inaccessible entries queued for retry.
         let _ = (|| -> Result<()> {
             let mut query = self
@@ -587,11 +774,111 @@ impl Vault {
     }
 
     pub fn set_host_pinned(&self, id: RecordId, pinned: bool) -> Result<()> {
-        let changed = self.connection.execute(
-            "UPDATE hosts SET pinned = ?1 WHERE id = ?2",
-            params![i64::from(pinned), id],
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let now = now_epoch_ms();
+        let changed = tx.execute(
+            "UPDATE hosts SET pinned = ?1, updated_at_ms = ?2 WHERE id = ?3 AND pinned != ?1",
+            params![pinned, now, id],
         )?;
-        require_changed(changed)
+        if changed != 0 {
+            if pinned {
+                tx.execute(
+                    "INSERT INTO host_pin_times VALUES (?1, ?2)",
+                    params![id, now],
+                )?;
+            }
+        } else {
+            tx.query_row("SELECT 1 FROM hosts WHERE id = ?1", [id], |_| Ok(()))
+                .optional()?
+                .ok_or(VaultError::NotFound)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Inserts credential-free demo data atomically into an empty vault.
+    pub fn seed_empty_dashboard(&mut self, hosts: &[DashboardSeedHost<'_>]) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM hosts)", [], |row| row.get(0))? {
+            return Err(VaultError::Invalid(
+                "The demo vault already contains hosts.",
+            ));
+        }
+
+        let mut existing_folders = folders(&tx, &self.cipher)?;
+        let mut tags_by_name: HashMap<_, _> =
+            list_records::<String>(&tx, &self.cipher, Table::Tags)?
+                .into_iter()
+                .map(|tag| (folded(&tag.value), tag.id))
+                .collect();
+        let mut ids = HashMap::new();
+        for seed in hosts {
+            validate_host(&seed.host)?;
+            let folder =
+                find_or_create_folder(&tx, &self.cipher, &existing_folders, None, seed.folder)?;
+            if !existing_folders.iter().any(|entry| entry.id == folder) {
+                existing_folders.push(Saved {
+                    id: folder,
+                    value: Folder {
+                        name: seed.folder.to_owned(),
+                        parent: None,
+                    },
+                });
+            }
+            let data = HostData {
+                host: seed.host.clone(),
+                credential: None,
+                imported_alias: None,
+            };
+            let id = put_record(&tx, &self.cipher, Table::Hosts, None, &data)?;
+            if ids.insert(seed.host.alias.as_str(), id).is_some() {
+                return Err(VaultError::DuplicateAlias);
+            }
+            ensure_row_sync_id(&tx, Table::Hosts, id)?;
+            tx.execute(
+                "UPDATE hosts SET folder = ?1, pinned = ?2, last_connected_at_ms = ?3,
+                 last_used = ?3, updated_at_ms = ?4 WHERE id = ?5",
+                params![
+                    folder,
+                    seed.pinned,
+                    seed.last_connected_at_ms,
+                    now_epoch_ms(),
+                    id
+                ],
+            )?;
+            if seed.pinned {
+                tx.execute(
+                    "INSERT INTO host_pin_times VALUES (?1, ?2)",
+                    params![id, now_epoch_ms()],
+                )?;
+            }
+            for name in seed.tags {
+                validate_tag(name)?;
+                let tag = match tags_by_name.entry(folded(name)) {
+                    std::collections::hash_map::Entry::Occupied(tag) => *tag.get(),
+                    std::collections::hash_map::Entry::Vacant(tag) => {
+                        *tag.insert(put_record(&tx, &self.cipher, Table::Tags, None, name)?)
+                    }
+                };
+                tx.execute(
+                    "INSERT OR IGNORE INTO host_tags VALUES (?1, ?2)",
+                    params![id, tag],
+                )?;
+            }
+        }
+        for seed in hosts {
+            if let Some(alias) = seed.jump_alias {
+                let jump = ids.get(alias).ok_or(VaultError::NotFound)?;
+                tx.execute(
+                    "UPDATE hosts SET jump_host_id = ?1 WHERE id = ?2",
+                    params![jump.to_string(), ids[seed.host.alias.as_str()]],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn import_hosts(&mut self, hosts: Vec<Host>) -> Result<ImportReport> {
@@ -631,9 +918,13 @@ impl Vault {
                     imported_alias: Some(alias.clone()),
                 };
                 let new_id = put_record(&tx, &self.cipher, Table::Hosts, None, &data)?;
-                if forward_agent {
-                    tx.execute("UPDATE hosts SET forward_agent = 1 WHERE id = ?1", [new_id])?;
-                }
+                let now_ms = now_epoch_ms();
+                let sync_id = ensure_row_sync_id(&tx, Table::Hosts, new_id)?;
+                clear_tombstone(&tx, ENTITY_TYPE_HOST, &sync_id)?;
+                tx.execute(
+                    "UPDATE hosts SET forward_agent = ?1, updated_at_ms = ?2 WHERE id = ?3",
+                    params![i64::from(forward_agent), now_ms, new_id],
+                )?;
                 alias_to_id.insert(alias, new_id);
                 if let Some(jump_alias) = single_jump {
                     imported_jumps.push((new_id, jump_alias));
@@ -674,17 +965,27 @@ impl Vault {
             return Err(VaultError::NotFound);
         }
         let clean = defaults.clone().normalized();
+        let all_folders = folders(&tx, &self.cipher)?;
+        let path_key = canonical_folder_path_key(&folder_path_for_id(&all_folders, folder_id));
+        let now_ms = now_epoch_ms();
         if clean.is_empty() {
-            tx.execute("DELETE FROM folder_defaults WHERE folder = ?1", [folder_id])?;
+            let deleted =
+                tx.execute("DELETE FROM folder_defaults WHERE folder = ?1", [folder_id])?;
+            if deleted > 0 && !path_key.is_empty() {
+                record_tombstone(&tx, ENTITY_TYPE_FOLDER_DEFAULT, &path_key, now_ms)?;
+            }
         } else {
             let aad = format!("folder_defaults:{folder_id}");
             let json = serde_json::to_vec(&clean).map_err(|_| VaultError::Encoding)?;
             let sealed = seal(&self.cipher, &aad, &json)?;
             tx.execute(
-                "INSERT INTO folder_defaults (folder, payload) VALUES (?1, ?2)
-                 ON CONFLICT(folder) DO UPDATE SET payload = excluded.payload",
-                params![folder_id, sealed],
+                "INSERT INTO folder_defaults (folder, payload, updated_at_ms) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(folder) DO UPDATE SET payload = excluded.payload, updated_at_ms = excluded.updated_at_ms",
+                params![folder_id, sealed, now_ms],
             )?;
+            if !path_key.is_empty() {
+                clear_tombstone(&tx, ENTITY_TYPE_FOLDER_DEFAULT, &path_key)?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -721,9 +1022,36 @@ impl Vault {
         Ok(id)
     }
 
-    pub fn delete_folder(&self, id: RecordId) -> Result<()> {
+    pub fn delete_folder(&mut self, id: RecordId) -> Result<()> {
         // Descendant folders are removed with their parent. Their hosts are retained ungrouped.
-        delete_record(&self.connection, Table::Folders, id)
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let all_folders = folders(&tx, &self.cipher)?;
+        let now_ms = now_epoch_ms();
+        let subtree = collect_folder_subtree(&all_folders, id);
+        for fid in &subtree {
+            let has_defaults: Option<RecordId> = tx
+                .query_row(
+                    "SELECT folder FROM folder_defaults WHERE folder = ?1",
+                    [fid],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if has_defaults.is_some() {
+                let path_key = canonical_folder_path_key(&folder_path_for_id(&all_folders, *fid));
+                if !path_key.is_empty() {
+                    record_tombstone(&tx, ENTITY_TYPE_FOLDER_DEFAULT, &path_key, now_ms)?;
+                }
+            }
+            tx.execute(
+                "UPDATE hosts SET updated_at_ms = ?1 WHERE folder = ?2",
+                params![now_ms, fid],
+            )?;
+        }
+        delete_record(&tx, Table::Folders, id)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn save_tag(&mut self, id: Option<RecordId>, name: &str) -> Result<RecordId> {
@@ -751,14 +1079,31 @@ impl Vault {
         if snippet.name.trim().is_empty() || snippet.command.trim().is_empty() {
             return Err(VaultError::Invalid("A snippet needs a name and a command."));
         }
-        let tx = self.connection.transaction()?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = put_record(&tx, &self.cipher, Table::Snippets, id, snippet)?;
+        let sync_id = ensure_row_sync_id(&tx, Table::Snippets, id)?;
+        clear_tombstone(&tx, ENTITY_TYPE_SNIPPET, &sync_id)?;
+        tx.execute(
+            "UPDATE snippets SET updated_at_ms = ?1 WHERE id = ?2",
+            params![now_epoch_ms(), id],
+        )?;
         tx.commit()?;
         Ok(id)
     }
 
-    pub fn delete_snippet(&self, id: RecordId) -> Result<()> {
-        delete_record(&self.connection, Table::Snippets, id)
+    pub fn delete_snippet(&mut self, id: RecordId) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sync_id = read_row_sync_id(&tx, Table::Snippets, id)?;
+        if let Some(sync_id) = sync_id {
+            record_tombstone(&tx, ENTITY_TYPE_SNIPPET, &sync_id, now_epoch_ms())?;
+        }
+        delete_record(&tx, Table::Snippets, id)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn save_forward(&mut self, id: Option<RecordId>, rule: &ForwardRule) -> Result<RecordId> {
@@ -770,12 +1115,27 @@ impl Vault {
             read_record::<HostData>(&tx, &self.cipher, Table::Hosts, host)?;
         }
         let id = put_record(&tx, &self.cipher, Table::Forwards, id, rule)?;
+        let sync_id = ensure_row_sync_id(&tx, Table::Forwards, id)?;
+        clear_tombstone(&tx, ENTITY_TYPE_PORT_FORWARD, &sync_id)?;
+        tx.execute(
+            "UPDATE port_forwards SET updated_at_ms = ?1 WHERE id = ?2",
+            params![now_epoch_ms(), id],
+        )?;
         tx.commit()?;
         Ok(id)
     }
 
-    pub fn delete_forward(&self, id: RecordId) -> Result<()> {
-        delete_record(&self.connection, Table::Forwards, id)
+    pub fn delete_forward(&mut self, id: RecordId) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sync_id = read_row_sync_id(&tx, Table::Forwards, id)?;
+        if let Some(sync_id) = sync_id {
+            record_tombstone(&tx, ENTITY_TYPE_PORT_FORWARD, &sync_id, now_epoch_ms())?;
+        }
+        delete_record(&tx, Table::Forwards, id)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn known_host_keys(&self) -> Result<Vec<Saved<KnownHostKey>>> {
@@ -923,6 +1283,9 @@ impl Vault {
 
     pub fn save_app_settings(&mut self, settings: &AppSettings) -> Result<()> {
         let normalized = settings.clone().normalized();
+        let previous = self.app_settings().ok();
+        let portable_changed = previous
+            .is_none_or(|prev| prev.to_synced_settings() != normalized.to_synced_settings());
         let plain = serde_json::to_vec(&normalized).map_err(|_| VaultError::Encoding)?;
         let payload = seal(&self.cipher, "app_settings:app_settings", &plain)?;
         self.connection.execute(
@@ -930,6 +1293,13 @@ impl Vault {
              ON CONFLICT(key) DO UPDATE SET payload = excluded.payload",
             [payload],
         )?;
+        if portable_changed {
+            self.connection.execute(
+                "INSERT INTO sync_meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![META_SETTINGS_UPDATED_AT_MS, now_epoch_ms().to_string()],
+            )?;
+        }
         // Keep legacy key synchronized for backwards-compatible readers.
         self.save_terminal_font_size(normalized.font_size)?;
         Ok(())
@@ -964,6 +1334,14 @@ impl Vault {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncMetadata {
+    pub device_id: String,
+    pub remote_etag: Option<String>,
+    pub last_synced_at_ms: Option<i64>,
+    pub settings_updated_at_ms: i64,
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ImportReport {
     pub added: usize,
@@ -971,15 +1349,15 @@ pub struct ImportReport {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct HostData {
-    host: Host,
-    credential: Option<String>,
+pub(super) struct HostData {
+    pub(super) host: Host,
+    pub(super) credential: Option<String>,
     #[serde(default)]
-    imported_alias: Option<String>,
+    pub(super) imported_alias: Option<String>,
 }
 
 #[derive(Clone, Copy)]
-enum Table {
+pub(super) enum Table {
     Folders,
     Tags,
     Snippets,
@@ -989,7 +1367,7 @@ enum Table {
 }
 
 impl Table {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Folders => "folders",
             Self::Tags => "tags",
@@ -1000,9 +1378,202 @@ impl Table {
         }
     }
 
-    fn aad(self, id: RecordId) -> String {
+    pub(super) fn aad(self, id: RecordId) -> String {
         format!("{}:{id}", self.name())
     }
+}
+
+pub(super) fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .clamp(1, i64::MAX as u128) as i64
+}
+
+pub(super) fn random_uuid_v4() -> Result<String> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|_| VaultError::Random)?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    Ok(format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
+    ))
+}
+
+pub(super) fn canonical_folder_path_key(path: &[String]) -> String {
+    path.iter()
+        .map(|segment| segment.trim().to_lowercase())
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+pub(super) fn folder_path_for_id(folders: &[Saved<Folder>], mut id: RecordId) -> Vec<String> {
+    let mut path = Vec::new();
+    let mut seen = HashSet::new();
+    while seen.insert(id) {
+        let Some(entry) = folders.iter().find(|f| f.id == id) else {
+            break;
+        };
+        path.push(entry.value.name.clone());
+        match entry.value.parent {
+            Some(parent) => id = parent,
+            None => break,
+        }
+    }
+    path.reverse();
+    path
+}
+
+fn collect_folder_subtree(folders: &[Saved<Folder>], root: RecordId) -> Vec<RecordId> {
+    let mut out = vec![root];
+    let mut index = 0;
+    while index < out.len() {
+        let current = out[index];
+        index += 1;
+        for folder in folders {
+            if folder.value.parent == Some(current) && !out.contains(&folder.id) {
+                out.push(folder.id);
+            }
+        }
+    }
+    out
+}
+
+fn backfill_sync_columns_and_meta(tx: &Transaction<'_>) -> Result<()> {
+    let now_ms = now_epoch_ms();
+    for table in [Table::Hosts, Table::Snippets, Table::Forwards] {
+        let name = table.name();
+        let mut stmt = tx.prepare(&format!(
+            "SELECT id FROM {name} WHERE sync_id IS NULL OR sync_id = ''"
+        ))?;
+        let missing: Vec<RecordId> = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+        for id in missing {
+            let uuid = random_uuid_v4()?;
+            tx.execute(
+                &format!("UPDATE {name} SET sync_id = ?1 WHERE id = ?2"),
+                params![uuid, id],
+            )?;
+        }
+        tx.execute(
+            &format!("UPDATE {name} SET updated_at_ms = ?1 WHERE updated_at_ms = 0"),
+            [now_ms],
+        )?;
+    }
+    tx.execute(
+        "UPDATE folder_defaults SET updated_at_ms = ?1 WHERE updated_at_ms = 0",
+        [now_ms],
+    )?;
+    if read_sync_meta(tx, META_DEVICE_ID)?.is_none() {
+        let device_id = random_uuid_v4()?;
+        write_sync_meta(tx, META_DEVICE_ID, &device_id)?;
+    }
+    Ok(())
+}
+
+pub(super) fn read_row_sync_id(
+    connection: &Connection,
+    table: Table,
+    id: RecordId,
+) -> Result<Option<String>> {
+    connection
+        .query_row(
+            &format!("SELECT sync_id FROM {} WHERE id = ?1", table.name()),
+            [id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .map(Ok)
+        .unwrap_or(Ok(None))
+}
+
+pub(super) fn ensure_row_sync_id(
+    tx: &Transaction<'_>,
+    table: Table,
+    id: RecordId,
+) -> Result<String> {
+    if let Some(existing) = read_row_sync_id(tx, table, id)?
+        && !existing.trim().is_empty()
+    {
+        return Ok(existing);
+    }
+    let uuid = random_uuid_v4()?;
+    tx.execute(
+        &format!("UPDATE {} SET sync_id = ?1 WHERE id = ?2", table.name()),
+        params![uuid, id],
+    )?;
+    Ok(uuid)
+}
+
+pub(super) fn record_tombstone(
+    tx: &Transaction<'_>,
+    entity_type: &str,
+    entity_id: &str,
+    deleted_at_ms: i64,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO sync_tombstones (entity_type, entity_id, deleted_at_ms)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(entity_type, entity_id)
+         DO UPDATE SET deleted_at_ms = MAX(sync_tombstones.deleted_at_ms, excluded.deleted_at_ms)",
+        params![entity_type, entity_id, deleted_at_ms],
+    )?;
+    Ok(())
+}
+
+pub(super) fn clear_tombstone(
+    tx: &Transaction<'_>,
+    entity_type: &str,
+    entity_id: &str,
+) -> Result<()> {
+    tx.execute(
+        "DELETE FROM sync_tombstones WHERE entity_type = ?1 AND entity_id = ?2",
+        params![entity_type, entity_id],
+    )?;
+    Ok(())
+}
+
+fn read_sync_meta(connection: &Connection, key: &str) -> Result<Option<String>> {
+    connection
+        .query_row("SELECT value FROM sync_meta WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(VaultError::Database)
+}
+
+pub(super) fn write_sync_meta(tx: &Transaction<'_>, key: &str, value: &str) -> Result<()> {
+    tx.execute(
+        "INSERT INTO sync_meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+fn delete_sync_meta(tx: &Transaction<'_>, key: &str) -> Result<()> {
+    tx.execute("DELETE FROM sync_meta WHERE key = ?1", [key])?;
+    Ok(())
 }
 
 fn load_folder_defaults(
@@ -1028,7 +1599,10 @@ fn load_folder_defaults(
     Ok(map)
 }
 
-fn folders(connection: &Connection, cipher: &XChaCha20Poly1305) -> Result<Vec<Saved<Folder>>> {
+pub(super) fn folders(
+    connection: &Connection,
+    cipher: &XChaCha20Poly1305,
+) -> Result<Vec<Saved<Folder>>> {
     let mut statement =
         connection.prepare("SELECT id, parent, payload FROM folders ORDER BY id")?;
     let mut rows = statement.query([])?;
@@ -1047,7 +1621,7 @@ fn folders(connection: &Connection, cipher: &XChaCha20Poly1305) -> Result<Vec<Sa
     Ok(folders)
 }
 
-fn find_or_create_folder(
+pub(super) fn find_or_create_folder(
     connection: &Transaction<'_>,
     cipher: &XChaCha20Poly1305,
     existing: &[Saved<Folder>],
@@ -1084,7 +1658,7 @@ fn put_folder(
     Ok(id)
 }
 
-fn retire_credential(tx: &Transaction<'_>, name: &str) -> Result<()> {
+pub(super) fn retire_credential(tx: &Transaction<'_>, name: &str) -> Result<()> {
     tx.execute(
         "INSERT OR IGNORE INTO retired_credentials VALUES (?1)",
         [name],
@@ -1113,7 +1687,7 @@ fn validate_tag(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn folded(value: &str) -> String {
+pub(super) fn folded(value: &str) -> String {
     value.trim().to_lowercase()
 }
 
@@ -1124,7 +1698,7 @@ fn require_changed(changed: usize) -> Result<()> {
     Ok(())
 }
 
-fn put_record<T: Serialize>(
+pub(super) fn put_record<T: Serialize>(
     tx: &Transaction<'_>,
     cipher: &XChaCha20Poly1305,
     table: Table,
@@ -1165,7 +1739,7 @@ fn read_record<T: DeserializeOwned>(
     decode_record(cipher, table, id, &bytes)
 }
 
-fn list_records<T: DeserializeOwned>(
+pub(super) fn list_records<T: DeserializeOwned>(
     connection: &Connection,
     cipher: &XChaCha20Poly1305,
     table: Table,
@@ -1186,13 +1760,13 @@ fn list_records<T: DeserializeOwned>(
     Ok(records)
 }
 
-fn delete_record(connection: &Connection, table: Table, id: RecordId) -> Result<()> {
+pub(super) fn delete_record(connection: &Connection, table: Table, id: RecordId) -> Result<()> {
     require_changed(
         connection.execute(&format!("DELETE FROM {} WHERE id = ?1", table.name()), [id])?,
     )
 }
 
-fn decode_record<T: DeserializeOwned>(
+pub(super) fn decode_record<T: DeserializeOwned>(
     cipher: &XChaCha20Poly1305,
     table: Table,
     id: RecordId,
@@ -1202,7 +1776,7 @@ fn decode_record<T: DeserializeOwned>(
     serde_json::from_slice(&plaintext).map_err(|_| VaultError::Encoding)
 }
 
-fn seal(cipher: &XChaCha20Poly1305, aad: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn seal(cipher: &XChaCha20Poly1305, aad: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
     let mut nonce = [0; NONCE_SIZE];
     getrandom::fill(&mut nonce).map_err(|_| VaultError::Random)?;
     let ciphertext = cipher
@@ -1220,7 +1794,7 @@ fn seal(cipher: &XChaCha20Poly1305, aad: &str, plaintext: &[u8]) -> Result<Vec<u
     Ok(output)
 }
 
-fn open(cipher: &XChaCha20Poly1305, aad: &str, bytes: &[u8]) -> Result<Secret> {
+pub(super) fn open(cipher: &XChaCha20Poly1305, aad: &str, bytes: &[u8]) -> Result<Secret> {
     let (nonce, ciphertext) = bytes
         .split_first_chunk::<NONCE_SIZE>()
         .ok_or(VaultError::Authentication)?;

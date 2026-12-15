@@ -1,0 +1,225 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:c="using:Rsterm.App.Controls">
+  <Styles.Resources>
+    <ControlTheme x:Key="DashboardButton" TargetType="ContentControl">
+      <Setter Property="Template">
+        <ControlTemplate>
+          <ContentPresenter x:Name="PART_ContentPresenter"
+                            Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                            Background="{TemplateBinding Background}" Foreground="{TemplateBinding Foreground}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{TemplateBinding CornerRadius}" Padding="{TemplateBinding Padding}"
+                            HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                            VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+        </ControlTemplate>
+      </Setter>
+    </ControlTheme>
+  </Styles.Resources>
+  <Style Selector="Window">
+    <Setter Property="FontFamily" Value="{StaticResource Font.Inter}" />
+    <Setter Property="FontSize" Value="14" />
+    <Setter Property="Foreground" Value="{DynamicResource text/primary.Brush}" />
+    <Setter Property="UseLayoutRounding" Value="True" />
+  </Style>
+  <Style Selector="TextBlock.caption">
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="LineHeight" Value="18" />
+    <Setter Property="Foreground" Value="{DynamicResource text/secondary_readable.Brush}" />
+  </Style>
+  <Style Selector="TextBlock.section">
+    <Setter Property="FontWeight" Value="Bold" />
+    <Setter Property="LineHeight" Value="21" />
+  </Style>
+  <Style Selector="TextBlock.label">
+    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="LineHeight" Value="21" />
+  </Style>
+  <Style Selector="TextBlock.title">
+    <Setter Property="FontSize" Value="24" />
+    <Setter Property="FontWeight" Value="Black" />
+    <Setter Property="LineHeight" Value="36" />
+  </Style>
+  <Style Selector="TextBlock.mono">
+    <Setter Property="FontFamily" Value="{StaticResource Font.JetBrainsMono}" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="LineHeight" Value="18" />
+    <Setter Property="Foreground" Value="{DynamicResource text/secondary_readable.Brush}" />
+  </Style>
+  <Style Selector="TextBlock.micro, TextBlock.shortcut">
+    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="LineHeight" Value="16" />
+  </Style>
+  <Style Selector="TextBlock.shortcut">
+    <Setter Property="FontFamily" Value="{StaticResource Font.JetBrainsMono}" />
+    <Setter Property="FontWeight" Value="Normal" />
+  </Style>
+  <Style Selector="TextBlock.error">
+    <Setter Property="Foreground" Value="{DynamicResource text/danger_readable.Brush}" />
+  </Style>
+
+  <Style Selector="Button.action, RadioButton.folder">
+    <Setter Property="Theme" Value="{StaticResource DashboardButton}" />
+    <Setter Property="Height" Value="30" />
+    <Setter Property="MinHeight" Value="0" />
+    <Setter Property="MinWidth" Value="0" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="Padding" Value="{StaticResource Spacing/menu_item.Inset}" />
+    <Setter Property="CornerRadius" Value="{StaticResource Radius/button}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="{DynamicResource borders/default.Brush}" />
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface_elevated.Brush}" />
+    <Setter Property="Foreground" Value="{DynamicResource text/primary.Brush}" />
+  </Style>
+  <Style Selector="Button.action:pointerover, RadioButton.folder:pointerover">
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface_hover_solid.Brush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource borders/strong.Brush}" />
+  </Style>
+  <Style Selector="Button.action:focus-visible, RadioButton.folder:focus-visible">
+    <Setter Property="BorderBrush" Value="{DynamicResource borders/focus.Brush}" />
+  </Style>
+  <Style Selector="Button.action:disabled, RadioButton.folder:disabled">
+    <Setter Property="Foreground" Value="{DynamicResource text/secondary_readable.Brush}" />
+  </Style>
+  <Style Selector="Button.action.primary">
+    <Setter Property="Background" Value="{DynamicResource accents/primary.Brush}" />
+    <Setter Property="Foreground" Value="{DynamicResource text/on_primary.Brush}" />
+    <Setter Property="BorderThickness" Value="0" />
+  </Style>
+  <Style Selector="Button.action.primary:pointerover">
+    <Setter Property="Background" Value="{DynamicResource accents/primary_hover.Brush}" />
+  </Style>
+  <Style Selector="Button.action.primary:disabled">
+    <Setter Property="Background" Value="{DynamicResource accents/primary_subtle.Brush}" />
+    <Setter Property="Foreground" Value="{DynamicResource text/secondary_readable.Brush}" />
+  </Style>
+  <Style Selector="Button.action.quiet, Button.action.rail, Button.action.icon">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+  </Style>
+  <Style Selector="Button.action.quiet:pointerover, Button.action.rail:pointerover, Button.action.icon:pointerover">
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface_hover.Brush}" />
+  </Style>
+  <Style Selector="Button.action.rail">
+    <Setter Property="Height" Value="36" />
+    <Setter Property="Padding" Value="{StaticResource Spacing/sm.Inset}" />
+    <Setter Property="HorizontalContentAlignment" Value="Left" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="CornerRadius" Value="{StaticResource Radius/button_lg}" />
+  </Style>
+  <Style Selector="Button.action.icon">
+    <Setter Property="Width" Value="30" />
+    <Setter Property="Padding" Value="0" />
+  </Style>
+  <Style Selector="Button.action.window-control">
+    <Setter Property="Width" Value="34" />
+    <Setter Property="Height" Value="38" />
+  </Style>
+  <Style Selector="Button.action.window-close:pointerover">
+    <Setter Property="Background" Value="{DynamicResource accents/danger_subtle.Brush}" />
+  </Style>
+  <Style Selector="Button.action.selected, RadioButton.folder:checked">
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface_selected.Brush}" />
+  </Style>
+  <Style Selector="Button.action.tab.selected">
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface_elevated.Brush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="{DynamicResource borders/subtle.Brush}" />
+  </Style>
+  <Style Selector="Button.action.view-mode.selected">
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface_elevated.Brush}" />
+    <Setter Property="BorderThickness" Value="1" />
+  </Style>
+  <Style Selector="Button.action:focus-visible">
+    <Setter Property="BorderThickness" Value="1" />
+  </Style>
+  <Style Selector="RadioButton.folder">
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface.Brush}" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+  </Style>
+  <Style Selector="RadioButton.folder:checked">
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface_selected.Brush}" />
+  </Style>
+  <Style Selector="TextBox.host-search">
+    <Setter Property="Padding" Value="8,0" />
+    <Setter Property="Margin" Value="0" />
+    <Setter Property="MinHeight" Value="0" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="FontSize" Value="14" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="Foreground" Value="{DynamicResource text/primary.Brush}" />
+  </Style>
+  <Style Selector="TextBox.host-search /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+  </Style>
+  <Style Selector="TextBox.host-search /template/ TextBlock#PART_Placeholder">
+    <Setter Property="Foreground" Value="{DynamicResource text/secondary_readable.Brush}" />
+  </Style>
+  <Style Selector="Border.search:focus-within">
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="BorderBrush" Value="{DynamicResource borders/focus.Brush}" />
+  </Style>
+  <Style Selector="Border.host-card">
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface.Brush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource borders/subtle.Brush}" />
+  </Style>
+  <Style Selector="c|HostCard:pointerover Border.host-card">
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface_hover_solid.Brush}" />
+  </Style>
+  <Style Selector="c|HostCard:focus-visible Border.host-card">
+    <Setter Property="BorderBrush" Value="{DynamicResource borders/focus.Brush}" />
+  </Style>
+  <Style Selector="Border.host-accent.blue">
+    <Setter Property="Background" Value="{DynamicResource accents/primary.Brush}" />
+  </Style>
+  <Style Selector="Border.host-accent.green">
+    <Setter Property="Background" Value="{DynamicResource accents/success.Brush}" />
+  </Style>
+  <Style Selector="Border.host-accent.amber">
+    <Setter Property="Background" Value="{DynamicResource accents/warning.Brush}" />
+  </Style>
+  <Style Selector="Button.host-menu-button">
+    <Setter Property="IsVisible" Value="False" />
+  </Style>
+  <Style Selector="c|HostCard:pointerover Button.host-menu-button, c|HostCard:focus-within Button.host-menu-button">
+    <Setter Property="IsVisible" Value="True" />
+  </Style>
+  <Style Selector="ContextMenu.host-menu">
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface_elevated.Brush}" />
+    <Setter Property="Foreground" Value="{DynamicResource text/primary.Brush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource borders/default.Brush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource Radius/menu}" />
+  </Style>
+  <Style Selector="ToggleButton.broadcast-switch">
+    <Setter Property="Width" Value="34" />
+    <Setter Property="Height" Value="20" />
+    <Setter Property="MinWidth" Value="0" />
+    <Setter Property="MinHeight" Value="0" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border x:Name="Track" Background="{DynamicResource backgrounds/search_input_bg.Brush}"
+                BorderBrush="{DynamicResource borders/default.Brush}" BorderThickness="1"
+                CornerRadius="{StaticResource Radius/pill}" Padding="3,0">
+          <Border x:Name="Thumb" Height="14" Width="14" VerticalAlignment="Center" HorizontalAlignment="Left"
+                  CornerRadius="{StaticResource Radius/pill}" Background="{DynamicResource text/secondary.Brush}" />
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="ToggleButton.broadcast-switch:checked /template/ Border#Track">
+    <Setter Property="Background" Value="{DynamicResource accents/warning.Brush}" />
+  </Style>
+  <Style Selector="ToggleButton.broadcast-switch:checked /template/ Border#Thumb">
+    <Setter Property="HorizontalAlignment" Value="Right" />
+    <Setter Property="Background" Value="{DynamicResource text/on_primary.Brush}" />
+  </Style>
+</Styles>

@@ -858,6 +858,7 @@ impl WorkspaceMain {
             self.stop_tunnels_for_rule(id);
         }
         self.replace_snapshot(snapshot);
+        self.schedule_debounced_sync(cx);
         self.close_overlay(window, cx);
     }
 
@@ -1087,6 +1088,7 @@ impl WorkspaceMain {
             let _ = this.update(cx, |workspace, cx| {
                 workspace.vault_busy = false;
                 workspace.replace_snapshot(result);
+                workspace.schedule_debounced_sync(cx);
                 cx.notify();
             });
         })

@@ -1,0 +1,96 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Rsterm.App.Controls"
+             x:Class="Rsterm.App.Views.TerminalWorkspace">
+  <Grid x:Name="WorkspaceLayout" ColumnDefinitions="288,*,288"
+        Background="{DynamicResource terminal/background.Brush}">
+    <Border x:Name="SidePanel" Background="{DynamicResource backgrounds/sidebar.Brush}"
+            BorderThickness="0,0,1,0" BorderBrush="{DynamicResource borders/subtle.Brush}" Padding="20,15">
+      <Grid RowDefinitions="Auto,*,Auto">
+        <StackPanel Spacing="{StaticResource Spacing/lg}">
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{StaticResource Spacing/xs}" Height="36">
+            <TextBlock x:Name="SideTitle" Text="Snippets" FontSize="18" FontWeight="Bold" VerticalAlignment="Center" />
+            <c:ActionButton x:Name="SideMode" Grid.Column="1" Classes="quiet" Content="Hosts" Click="ToggleSideMode" />
+            <c:IconButton Grid.Column="2" Click="ToggleSidePanel" AutomationProperties.Name="Collapse side panel"
+                          ToolTip.Tip="Collapse side panel">
+              <c:SvgIcon Icon="ChevronRightGlyph16" Stroke="{DynamicResource text/secondary.Brush}" />
+            </c:IconButton>
+          </Grid>
+          <c:SearchInput x:Name="SideSearch" Height="36" Placeholder="Find a snippet…" AccessibleLabel="Filter the side panel"
+                         ShortcutLabel="{x:Null}" InputChanged="FilterSide" />
+        </StackPanel>
+        <ScrollViewer Grid.Row="1" Margin="0,15,0,15" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel x:Name="SideItems" Spacing="{StaticResource Spacing/xs}" />
+        </ScrollViewer>
+        <TextBlock Grid.Row="2" Classes="caption" Text="Commands are stored locally" />
+      </Grid>
+    </Border>
+    <Grid Grid.Column="1" RowDefinitions="54,Auto,*,35">
+      <Border Background="{DynamicResource backgrounds/sidebar.Brush}" Padding="15,0"
+              BorderBrush="{DynamicResource borders/default.Brush}" BorderThickness="0,0,0,1">
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource Spacing/md}">
+          <c:SearchInput x:Name="TerminalSearch" Placeholder="Find in terminal…" AccessibleLabel="Find in terminal" ShortcutLabel="Ctrl+Shift+F"
+                         Height="36" Width="350" MaxWidth="350" HorizontalAlignment="Left" VerticalAlignment="Center"
+                         InputKeyDown="SearchKey" InputChanged="SearchTextChanged" />
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource Spacing/md}" VerticalAlignment="Center">
+            <TextBlock Text="Broadcast" VerticalAlignment="Center" />
+            <ToggleButton x:Name="BroadcastSwitch" Classes="broadcast-switch" IsCheckedChanged="ToggleBroadcast"
+                          AutomationProperties.Name="Broadcast input" />
+            <c:IconButton Click="SplitVertical" AutomationProperties.Name="Split terminal vertically"
+                          ToolTip.Tip="Split terminal vertically">
+              <c:SvgIcon Icon="TerminalGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+            </c:IconButton>
+            <c:IconButton Click="OpenOptions" AutomationProperties.Name="Terminal options" ToolTip.Tip="Terminal options">
+              <c:SvgIcon Icon="TerminalMoreGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+              <c:IconButton.ContextMenu>
+                <c:HostContextMenu>
+                  <MenuItem Header="Split left and right" Click="SplitHorizontal" />
+                  <MenuItem Header="Split top and bottom" Click="SplitVertical" />
+                  <MenuItem Header="Toggle Hosts and Snippets panel" Click="ToggleSidePanel" />
+                  <MenuItem Header="Toggle SFTP panel" Click="ToggleSftpPanel" />
+                  <MenuItem x:Name="ClipboardOption" Header="Allow OSC 52 clipboard writes"
+                            ToggleType="CheckBox" Click="ToggleClipboardWrites" />
+                </c:HostContextMenu>
+              </c:IconButton.ContextMenu>
+            </c:IconButton>
+          </StackPanel>
+        </Grid>
+      </Border>
+      <Border x:Name="BroadcastBanner" Grid.Row="1" IsVisible="False"
+              Padding="{StaticResource Spacing/menu_item.Inset}"
+              Background="{DynamicResource accents/warning_subtle.Brush}"
+              BorderBrush="{DynamicResource accents/warning.Brush}" BorderThickness="0,0,0,1">
+        <TextBlock Text="Live Broadcast Input · Keystrokes and paste go to all connected panes in this tab."
+                   TextWrapping="Wrap" FontWeight="SemiBold" />
+      </Border>
+      <ContentControl x:Name="PaneLayout" Grid.Row="2" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+      <Border Grid.Row="3" Padding="15,0" Background="{DynamicResource backgrounds/sidebar.Brush}"
+              BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,1,0,0">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock x:Name="WorkspaceStatus" Classes="caption" VerticalAlignment="Center" />
+          <TextBlock x:Name="Dimensions" Grid.Column="1" Classes="mono" VerticalAlignment="Center" />
+        </Grid>
+      </Border>
+    </Grid>
+    <Border x:Name="SftpPanel" Grid.Column="2" Padding="20,15" Background="{DynamicResource backgrounds/sidebar.Brush}"
+            BorderThickness="1,0,0,0" BorderBrush="{DynamicResource borders/subtle.Brush}">
+      <StackPanel Spacing="{StaticResource Spacing/lg}">
+        <Grid ColumnDefinitions="*,Auto" Height="36">
+          <TextBlock Text="SFTP" FontSize="18" FontWeight="Bold" VerticalAlignment="Center" />
+          <c:IconButton Grid.Column="1" Click="ToggleSftpPanel" ToolTip.Tip="Collapse SFTP panel"
+                        AutomationProperties.Name="Collapse SFTP panel">
+            <c:SvgIcon Icon="TerminalMoreGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+          </c:IconButton>
+        </Grid>
+        <TextBlock x:Name="SftpHost" Classes="mono" TextTrimming="CharacterEllipsis" />
+        <Border Background="{DynamicResource backgrounds/input_bg.Brush}" Padding="{StaticResource Spacing/md.Inset}"
+                CornerRadius="{StaticResource Radius/input}">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource Spacing/sm}">
+            <c:SvgIcon Icon="FolderGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+            <TextBlock x:Name="SftpPath" Grid.Column="1" Classes="mono" TextTrimming="CharacterEllipsis" />
+          </Grid>
+        </Border>
+      </StackPanel>
+    </Border>
+  </Grid>
+</UserControl>

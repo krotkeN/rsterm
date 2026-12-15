@@ -1,3 +1,8 @@
+[workspace]
+members = [".", "crates/rsterm-ffi"]
+default-members = ["."]
+resolver = "3"
+
 [package]
 name = "rsterm"
 version = "0.1.0"
@@ -8,6 +13,7 @@ description = "Native cross-platform SSH & SFTP desktop client built with Rust a
 default = ["desktop"]
 desktop = [
     "ssh",
+    "sync",
     "dep:gpui-kit",
     "dep:jiff",
     "dep:mimalloc",
@@ -16,6 +22,7 @@ desktop = [
     "dep:tracing-subscriber",
 ]
 ssh = ["dep:alacritty_terminal", "dep:russh", "dep:russh-sftp", "dep:tokio", "dep:tokio-util"]
+sync = ["dep:reqwest", "dep:tokio"]
 
 [[bin]]
 name = "rsterm"
@@ -24,19 +31,25 @@ required-features = ["desktop"]
 
 [dependencies]
 alacritty_terminal = { version = "=0.26.0", optional = true }
+argon2 = "=0.6.0"
+base64 = "=0.23.1"
+bip39 = { version = "=3.0.0", default-features = false, features = ["std", "zeroize"] }
 chacha20poly1305 = { version = "=0.11.0", features = ["zeroize"] }
 dirs = "=6.0.0"
 getrandom = "=0.4.4"
 gpui-kit = { version = "=0.13.0", optional = true }
+hkdf = "=0.13.0"
 jiff = { version = "=0.2.46", default-features = false, features = ["std"], optional = true }
 keyring = { version = "=4.2.0", default-features = false, features = ["v1"] }
 mimalloc = { version = "=0.1.52", optional = true }
 notify = "=9.0.0"
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "http2", "charset", "system-proxy"], optional = true }
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
 russh = { version = "=0.66.1", optional = true }
 russh-sftp = { version = "=4.0.0", features = ["raw-string"], optional = true }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
+sha2 = "=0.11.3"
 ssh2-config = { version = "=0.10.0", features = ["nolog"] }
 thiserror = "=2.0.21"
 tokio = { version = "=1.54.2", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"], optional = true }

@@ -318,6 +318,13 @@ pub struct AppSettings {
     pub sftp_pane_size: Option<f32>,
     pub sftp_open: bool,
     pub workspace: WorkspaceLayoutSettings,
+    // Opt-in Zero-Knowledge Vault Sync (disabled by default; secrets live in OS keychain)
+    pub sync_enabled: bool,
+    pub webdav_url: String,
+    pub webdav_username: String,
+    pub sync_include_settings: bool,
+    pub sync_include_secrets: bool,
+    pub sync_auto: bool,
 }
 
 impl Default for AppSettings {
@@ -360,6 +367,12 @@ impl Default for AppSettings {
             sftp_pane_size: None,
             sftp_open: true,
             workspace: WorkspaceLayoutSettings::default(),
+            sync_enabled: false,
+            webdav_url: String::new(),
+            webdav_username: String::new(),
+            sync_include_settings: true,
+            sync_include_secrets: false,
+            sync_auto: true,
         }
     }
 }
@@ -434,7 +447,72 @@ impl AppSettings {
             .sftp_pane_size
             .and_then(|size| sanitize_saved_pane_size(size, min_sftp));
         self.workspace = self.workspace.normalized();
+        self.webdav_url = self
+            .webdav_url
+            .trim()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(512)
+            .collect();
+        self.webdav_username = self
+            .webdav_username
+            .trim()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(256)
+            .collect();
+        if self.webdav_url.is_empty() {
+            self.sync_enabled = false;
+        }
         self
+    }
+
+    /// Returns a portable copy of settings suitable for zero-knowledge multi-device sync,
+    /// strictly excluding machine-local fields (`sftp_editor_command`, custom pane sizes)
+    /// and all sync transport configuration.
+    pub fn to_synced_settings(&self) -> Self {
+        let mut copy = self.clone().normalized();
+        copy.sftp_editor_command.clear();
+        copy.sidebar_width = None;
+        copy.sftp_pane_size = None;
+        copy.clear_sync_config();
+        copy
+    }
+
+    /// Applies portable synced settings from another device while preserving this device's
+    /// local editor command, custom pane sizes, and sync transport configuration.
+    pub fn apply_synced_settings(&mut self, remote: &Self) {
+        let local_editor = self.sftp_editor_command.clone();
+        let local_sidebar_width = self.sidebar_width;
+        let local_sftp_pane_size = self.sftp_pane_size;
+        let local_sync_enabled = self.sync_enabled;
+        let local_webdav_url = self.webdav_url.clone();
+        let local_webdav_username = self.webdav_username.clone();
+        let local_sync_include_settings = self.sync_include_settings;
+        let local_sync_include_secrets = self.sync_include_secrets;
+        let local_sync_auto = self.sync_auto;
+
+        *self = remote.clone().normalized();
+        self.sftp_editor_command = local_editor;
+        self.sidebar_width = local_sidebar_width;
+        self.sftp_pane_size = local_sftp_pane_size;
+        self.sync_enabled = local_sync_enabled;
+        self.webdav_url = local_webdav_url;
+        self.webdav_username = local_webdav_username;
+        self.sync_include_settings = local_sync_include_settings;
+        self.sync_include_secrets = local_sync_include_secrets;
+        self.sync_auto = local_sync_auto;
+        *self = self.clone().normalized();
+    }
+
+    /// Resets all sync transport fields back to the opt-out default.
+    pub fn clear_sync_config(&mut self) {
+        self.sync_enabled = false;
+        self.webdav_url.clear();
+        self.webdav_username.clear();
+        self.sync_include_settings = true;
+        self.sync_include_secrets = false;
+        self.sync_auto = true;
     }
 
     pub fn resolved_ui_theme(&self) -> ThemeDefinition {
@@ -689,12 +767,32 @@ pub enum SettingsImportError {
     UnsupportedSchema(u32),
 }
 
+const EXPORT_EXCLUDED_SYNC_KEYS: &[&str] = &[
+    "sync_enabled",
+    "webdav_url",
+    "webdav_username",
+    "sync_include_settings",
+    "sync_include_secrets",
+    "sync_auto",
+];
+
 pub fn export_settings_json(settings: &AppSettings) -> Result<String, serde_json::Error> {
+    let mut sanitized = settings.clone().normalized();
+    sanitized.clear_sync_config();
     let envelope = ExportedSettings {
         schema_version: EXPORTED_SETTINGS_SCHEMA_VERSION,
-        settings: settings.clone().normalized(),
+        settings: sanitized,
     };
-    serde_json::to_string_pretty(&envelope)
+    let mut value = serde_json::to_value(&envelope)?;
+    if let Some(map) = value
+        .get_mut("settings")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for key in EXPORT_EXCLUDED_SYNC_KEYS {
+            map.remove(*key);
+        }
+    }
+    serde_json::to_string_pretty(&value)
 }
 
 pub fn import_settings_json(raw: &str) -> Result<AppSettings, SettingsImportError> {
@@ -708,7 +806,9 @@ pub fn import_settings_json(raw: &str) -> Result<AppSettings, SettingsImportErro
             envelope.schema_version,
         ));
     }
-    Ok(envelope.settings.normalized())
+    let mut imported = envelope.settings.normalized();
+    imported.clear_sync_config();
+    Ok(imported)
 }
 
 #[cfg(test)]
@@ -1175,5 +1275,78 @@ mod tests {
             SftpDoubleClickAction::EditLocally
         );
         assert_eq!(imported.sftp_editor_command, "code --wait");
+    }
+
+    #[test]
+    fn sync_is_strictly_opt_out_by_default_and_excluded_from_exports_and_synced_settings() {
+        let defaults = AppSettings::default();
+        assert!(!defaults.sync_enabled);
+        assert!(defaults.webdav_url.is_empty());
+        assert!(defaults.webdav_username.is_empty());
+        assert!(defaults.sync_include_settings);
+        assert!(!defaults.sync_include_secrets);
+        assert!(defaults.sync_auto);
+
+        let configured = AppSettings {
+            theme: AppThemePreference::Light,
+            sftp_editor_command: "code --wait".into(),
+            sidebar_width: Some(320.0),
+            sync_enabled: true,
+            webdav_url: "https://cloud.example.com/remote.php/dav/files/alice/rsterm".into(),
+            webdav_username: "alice".into(),
+            sync_include_settings: true,
+            sync_include_secrets: true,
+            sync_auto: false,
+            ..AppSettings::default()
+        }
+        .normalized();
+        assert!(configured.sync_enabled);
+
+        // ExportedSettings JSON must omit all sync fields and URL/username
+        let exported = export_settings_json(&configured).unwrap();
+        for forbidden in [
+            "sync_enabled",
+            "webdav_url",
+            "webdav_username",
+            "sync_include_secrets",
+            "cloud.example.com",
+            "alice",
+            "secret",
+        ] {
+            assert!(
+                !exported.to_lowercase().contains(forbidden),
+                "exported settings must exclude {forbidden:?}"
+            );
+        }
+        let reimported = import_settings_json(&exported).unwrap();
+        assert!(!reimported.sync_enabled);
+        assert!(reimported.webdav_url.is_empty());
+        assert!(reimported.webdav_username.is_empty());
+        assert!(!reimported.sync_include_secrets);
+
+        // Synced portable settings must exclude sftp_editor_command, pane sizes, and sync transport
+        let portable = configured.to_synced_settings();
+        assert!(portable.sftp_editor_command.is_empty());
+        assert_eq!(portable.sidebar_width, None);
+        assert!(!portable.sync_enabled);
+        assert!(portable.webdav_url.is_empty());
+
+        // Applying portable settings preserves local device's editor command, pane sizes, and sync config
+        let mut target = AppSettings {
+            sftp_editor_command: "vim".into(),
+            sidebar_width: Some(260.0),
+            sync_enabled: true,
+            webdav_url: "https://other.example.com/dav".into(),
+            webdav_username: "bob".into(),
+            ..AppSettings::default()
+        }
+        .normalized();
+        target.apply_synced_settings(&portable);
+        assert_eq!(target.theme, AppThemePreference::Light);
+        assert_eq!(target.sftp_editor_command, "vim");
+        assert_eq!(target.sidebar_width, Some(260.0));
+        assert!(target.sync_enabled);
+        assert_eq!(target.webdav_url, "https://other.example.com/dav");
+        assert_eq!(target.webdav_username, "bob");
     }
 }

@@ -612,6 +612,7 @@ impl From<SelectionMode> for SelectionType {
 
 pub enum TerminalCommand {
     Key(KeyStroke),
+    Raw(Vec<u8>),
     Text(String),
     Paste(String),
     Snippet {
@@ -652,6 +653,7 @@ impl TerminalCommand {
     pub fn clone_for_broadcast(&self) -> Option<Self> {
         match self {
             Self::Key(key) => Some(Self::Key(key.clone())),
+            Self::Raw(bytes) => Some(Self::Raw(bytes.clone())),
             Self::Text(text) => Some(Self::Text(text.clone())),
             Self::Paste(text) => Some(Self::Paste(text.clone())),
             Self::Snippet { command, execute } => Some(Self::Snippet {
@@ -1276,6 +1278,7 @@ impl Terminal {
         }
         let bytes = match command {
             TerminalCommand::Key(key) => encode_key(&key, mode),
+            TerminalCommand::Raw(bytes) => bytes,
             TerminalCommand::Text(text) => text.into_bytes(),
             TerminalCommand::Paste(text) => encode_paste(&text, mode),
             TerminalCommand::Snippet { command, execute } => {

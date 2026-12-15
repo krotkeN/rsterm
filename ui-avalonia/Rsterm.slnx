@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/Rsterm.Core/Rsterm.Core.csproj" />
+  <Project Path="src/Rsterm.App/Rsterm.App.csproj" />
+  <Project Path="src/Rsterm.Desktop/Rsterm.Desktop.csproj" />
+  <Project Path="tests/Rsterm.Core.Tests/Rsterm.Core.Tests.csproj" />
+</Solution>

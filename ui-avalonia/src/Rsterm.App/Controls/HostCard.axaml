@@ -1,0 +1,42 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:Rsterm.App.Controls"
+             xmlns:model="using:Rsterm.Core"
+             x:Class="Rsterm.App.Controls.HostCard" x:DataType="model:HostCardModel"
+             Focusable="True" AutomationProperties.Name="{Binding Host.Alias}">
+  <UserControl.ContextMenu>
+    <controls:HostContextMenu x:Name="HostMenu">
+      <MenuItem Header="Connect" Click="ConnectHost" />
+      <MenuItem Header="Connect in Split Pane" Click="ConnectSplit" />
+      <Separator />
+      <MenuItem Header="{Binding PinLabel}" Command="{Binding TogglePin}" />
+      <MenuItem Header="Copy address" Click="CopyAddress" />
+    </controls:HostContextMenu>
+  </UserControl.ContextMenu>
+  <Border Classes="host-card" Height="56" Padding="10,9"
+          CornerRadius="{StaticResource Radius/card}" BorderThickness="1">
+    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource Spacing/sm}">
+      <Border x:Name="Accent" Classes="host-accent" Width="3" Height="24" VerticalAlignment="Center"
+              CornerRadius="{StaticResource Radius/badge_dot}" />
+      <StackPanel Grid.Column="1" VerticalAlignment="Center">
+        <TextBlock Classes="label" LineHeight="18" Text="{Binding Host.Alias}" TextTrimming="CharacterEllipsis" />
+        <TextBlock Classes="mono" Text="{Binding Host.Endpoint}" TextTrimming="CharacterEllipsis"
+                   ToolTip.Tip="{Binding Host.Endpoint}" />
+      </StackPanel>
+      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{StaticResource Spacing/sm}" VerticalAlignment="Center">
+        <Border VerticalAlignment="Center" Padding="8,2" MaxWidth="135"
+                Background="{DynamicResource accents/primary_subtle.Brush}" CornerRadius="{StaticResource Radius/badge}">
+          <TextBlock Classes="micro" Text="{Binding Badge}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Badge}" />
+        </Border>
+        <controls:IconButton Classes="host-menu-button" Click="ConnectHost"
+                             ToolTip.Tip="Connect" AutomationProperties.Name="Connect to host">
+          <controls:SvgIcon Icon="ConnectGlyph" Stroke="{DynamicResource text/secondary_readable.Brush}" />
+        </controls:IconButton>
+        <controls:IconButton Classes="host-menu-button" Click="OpenMenu"
+                             ToolTip.Tip="Host actions" AutomationProperties.Name="Host actions">
+          <controls:SvgIcon Icon="MoreGlyph" Stroke="{DynamicResource text/secondary_readable.Brush}" />
+        </controls:IconButton>
+      </StackPanel>
+    </Grid>
+  </Border>
+</UserControl>

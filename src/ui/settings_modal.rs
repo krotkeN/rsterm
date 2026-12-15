@@ -23,6 +23,7 @@ use rsterm::domain::{
     },
     window::{MAX_TERMINAL_FONT_SIZE, MIN_TERMINAL_FONT_SIZE, TERMINAL_FONT_ZOOM_STEP},
 };
+use zeroize::Zeroizing;
 
 use crate::app::CloseOverlay;
 use crate::theme::metrics::{
@@ -37,6 +38,8 @@ use super::{
     BODY_LINE, HAIRLINE, column,
     components::{ActionButton, ButtonSize, ButtonVariant, ControlStyle as _},
     icon, icon_button, mono, row, separator,
+    settings_sync::SyncPanelState,
+    workspace_main::sync::SyncRuntimeState,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -48,17 +51,19 @@ pub enum SettingsCategory {
     Keyboard,
     SshSftp,
     Integrations,
+    Sync,
     Backup,
 }
 
 impl SettingsCategory {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Appearance,
         Self::Workspace,
         Self::Terminal,
         Self::Keyboard,
         Self::SshSftp,
         Self::Integrations,
+        Self::Sync,
         Self::Backup,
     ];
 
@@ -70,6 +75,7 @@ impl SettingsCategory {
             Self::Keyboard => "Keyboard",
             Self::SshSftp => "SSH & SFTP",
             Self::Integrations => "Integrations",
+            Self::Sync => "Sync",
             Self::Backup => "Backup",
         }
     }
@@ -82,6 +88,7 @@ impl SettingsCategory {
             Self::Keyboard => IconName::Keyboard,
             Self::SshSftp => IconName::Server,
             Self::Integrations => IconName::Plug,
+            Self::Sync => IconName::RefreshCw,
             Self::Backup => IconName::Archive,
         }
     }
@@ -89,13 +96,39 @@ impl SettingsCategory {
 
 pub enum SettingsModalEvent {
     Changed(Box<AppSettings>),
+    SyncTestConnection {
+        url: String,
+        username: String,
+        password: Zeroizing<String>,
+    },
+    SyncTestActiveConnection,
+    SyncEnableChain {
+        url: String,
+        username: String,
+        password: Zeroizing<String>,
+        entropy: Zeroizing<[u8; 32]>,
+    },
+    SyncJoinPairing {
+        code: String,
+        pin: Zeroizing<String>,
+    },
+    SyncJoinManual {
+        url: String,
+        username: String,
+        password: Zeroizing<String>,
+        phrase: Zeroizing<String>,
+    },
+    SyncNow,
+    SyncGeneratePairing,
+    SyncRevealRecoveryKey,
+    SyncLeaveChain,
     Closed,
 }
 
 pub struct SettingsModal {
     category: SettingsCategory,
     history: rsterm::domain::navigation::History<SettingsCategory>,
-    settings: AppSettings,
+    pub(super) settings: AppSettings,
     logs_dir: PathBuf,
     system_fonts: Vec<String>,
     ui_theme_select: Entity<SelectState<Vec<SharedString>>>,
@@ -110,7 +143,8 @@ pub struct SettingsModal {
     keepalive_input: Entity<InputState>,
     default_port_input: Entity<InputState>,
     sftp_editor_input: Entity<InputState>,
-    status_banner: Option<(SharedString, bool)>,
+    pub(super) sync: SyncPanelState,
+    pub(super) status_banner: Option<(SharedString, bool)>,
     confirm_reset: bool,
     picker_open: bool,
     focus: FocusHandle,
@@ -120,10 +154,14 @@ pub struct SettingsModal {
 impl EventEmitter<SettingsModalEvent> for SettingsModal {}
 
 impl SettingsModal {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
+        initial_category: SettingsCategory,
         settings: AppSettings,
         logs_dir: PathBuf,
         system_fonts: Vec<String>,
+        sync_runtime: SyncRuntimeState,
+        last_synced_at_ms: Option<i64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -197,7 +235,36 @@ impl SettingsModal {
                 .default_value(settings.sftp_editor_command.clone())
                 .placeholder("OS default (e.g. code --wait)")
         });
+        let sync = SyncPanelState::new(
+            &settings.webdav_url,
+            &settings.webdav_username,
+            sync_runtime,
+            last_synced_at_ms,
+            window,
+            cx,
+        );
         let subscriptions = vec![
+            cx.subscribe_in(&sync.url_input, window, |this, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.sync.test_feedback = None;
+                    cx.notify();
+                }
+            }),
+            cx.subscribe_in(&sync.pairing_code_input, window, |_, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            cx.subscribe_in(&sync.pairing_pin_input, window, |_, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            cx.subscribe_in(&sync.recovery_phrase_input, window, |_, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&ui_theme_select, window, |this, select, event, _, cx| {
                 if let SelectEvent::Confirm(_) = event
                     && let Some(idx) = select.read(cx).selected_index(cx)
@@ -269,7 +336,7 @@ impl SettingsModal {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         Self {
-            category: SettingsCategory::Appearance,
+            category: initial_category,
             history: Default::default(),
             settings,
             logs_dir,
@@ -286,6 +353,7 @@ impl SettingsModal {
             keepalive_input,
             default_port_input,
             sftp_editor_input,
+            sync,
             status_banner: None,
             confirm_reset: false,
             picker_open: false,
@@ -358,7 +426,11 @@ impl SettingsModal {
         });
     }
 
-    fn update_settings(&mut self, cx: &mut Context<Self>, mutate: impl FnOnce(&mut AppSettings)) {
+    pub(super) fn update_settings(
+        &mut self,
+        cx: &mut Context<Self>,
+        mutate: impl FnOnce(&mut AppSettings),
+    ) {
         mutate(&mut self.settings);
         self.settings = self.settings.clone().normalized();
         self.status_banner = None;
@@ -435,7 +507,17 @@ impl SettingsModal {
     }
 
     fn reset_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let defaults = AppSettings::default();
+        // Preserve active sync transport config so resetting UI/terminal preferences does not disconnect sync.
+        let defaults = AppSettings {
+            sync_enabled: self.settings.sync_enabled,
+            webdav_url: self.settings.webdav_url.clone(),
+            webdav_username: self.settings.webdav_username.clone(),
+            sync_include_settings: self.settings.sync_include_settings,
+            sync_include_secrets: self.settings.sync_include_secrets,
+            sync_auto: self.settings.sync_auto,
+            ..AppSettings::default()
+        }
+        .normalized();
         self.sync_external(defaults.clone(), window, cx);
         self.status_banner = Some(("Settings restored to defaults.".into(), false));
         cx.emit(SettingsModalEvent::Changed(Box::new(defaults)));
@@ -528,7 +610,15 @@ impl SettingsModal {
                 modal.picker_open = false;
                 if let Some((path, res)) = loaded {
                     match res {
-                        Ok(imported) => {
+                        Ok(mut imported) => {
+                            // Preserve active sync chain configuration when importing a non-sync settings backup.
+                            imported.sync_enabled = modal.settings.sync_enabled;
+                            imported.webdav_url = modal.settings.webdav_url.clone();
+                            imported.webdav_username = modal.settings.webdav_username.clone();
+                            imported.sync_include_settings = modal.settings.sync_include_settings;
+                            imported.sync_include_secrets = modal.settings.sync_include_secrets;
+                            imported.sync_auto = modal.settings.sync_auto;
+                            let imported = imported.normalized();
                             modal.sync_external(imported.clone(), window, cx);
                             modal.status_banner = Some((
                                 format!("Imported settings from {}.", path.display()).into(),
@@ -704,6 +794,7 @@ impl SettingsModal {
             SettingsCategory::Keyboard => self.render_keyboard(cx),
             SettingsCategory::SshSftp => self.render_ssh_sftp(cx),
             SettingsCategory::Integrations => self.render_integrations(cx),
+            SettingsCategory::Sync => self.render_sync(cx),
             SettingsCategory::Backup => self.render_backup(cx),
         }
     }
@@ -1834,7 +1925,7 @@ impl Render for SettingsModal {
     }
 }
 
-fn section_heading(title: &'static str, cx: &App) -> Div {
+pub(super) fn section_heading(title: &'static str, cx: &App) -> Div {
     div()
         .pb(SPACE_XS)
         .text_size(px(14.0))
@@ -1843,7 +1934,7 @@ fn section_heading(title: &'static str, cx: &App) -> Div {
         .child(title)
 }
 
-fn setting_row(
+pub(super) fn setting_row(
     title: &'static str,
     description: impl Into<SharedString>,
     control: impl IntoElement,
@@ -1933,7 +2024,7 @@ fn stepper_control(
         )
 }
 
-fn segmented_control<T: Copy + Eq + 'static>(
+pub(super) fn segmented_control<T: Copy + Eq + 'static>(
     id: &'static str,
     options: &[(&'static str, T)],
     current: T,

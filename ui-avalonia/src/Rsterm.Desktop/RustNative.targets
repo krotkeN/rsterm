@@ -1,0 +1,29 @@
+<Project>
+  <PropertyGroup>
+    <RustWorkspace>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../../'))</RustWorkspace>
+    <RustTargetDirectory>$(RustWorkspace)target/avalonia</RustTargetDirectory>
+    <RustRuntimeIdentifier>$(RuntimeIdentifier)</RustRuntimeIdentifier>
+    <RustRuntimeIdentifier Condition="'$(RustRuntimeIdentifier)' == ''">$(NETCoreSdkRuntimeIdentifier)</RustRuntimeIdentifier>
+    <RustArchitecture Condition="$(RustRuntimeIdentifier.EndsWith('-x64'))">x86_64</RustArchitecture>
+    <RustArchitecture Condition="$(RustRuntimeIdentifier.EndsWith('-arm64'))">aarch64</RustArchitecture>
+    <RustTarget Condition="$(RustRuntimeIdentifier.StartsWith('win-')) and '$(RustArchitecture)' != ''">$(RustArchitecture)-pc-windows-msvc</RustTarget>
+    <RustTarget Condition="$(RustRuntimeIdentifier.StartsWith('linux-')) and '$(RustArchitecture)' != ''">$(RustArchitecture)-unknown-linux-gnu</RustTarget>
+    <RustTarget Condition="$(RustRuntimeIdentifier.StartsWith('linux-musl-')) and '$(RustArchitecture)' != ''">$(RustArchitecture)-unknown-linux-musl</RustTarget>
+    <RustTarget Condition="$(RustRuntimeIdentifier.StartsWith('osx-')) and '$(RustArchitecture)' != ''">$(RustArchitecture)-apple-darwin</RustTarget>
+    <RustLibrary Condition="$(RustRuntimeIdentifier.StartsWith('win-'))">rsterm_ffi.dll</RustLibrary>
+    <RustLibrary Condition="$(RustRuntimeIdentifier.StartsWith('linux-'))">librsterm_ffi.so</RustLibrary>
+    <RustLibrary Condition="$(RustRuntimeIdentifier.StartsWith('osx-'))">librsterm_ffi.dylib</RustLibrary>
+    <RustProfile Condition="'$(Configuration)' == 'Release'">release</RustProfile>
+    <RustProfile Condition="'$(RustProfile)' == ''">debug</RustProfile>
+    <RustProfileArgument Condition="'$(RustProfile)' == 'release'">--release</RustProfileArgument>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(RustTarget)' != '' and '$(DesignTimeBuild)' != 'true'">
+    <None Include="$(RustTargetDirectory)/$(RustTarget)/$(RustProfile)/$(RustLibrary)"
+          Link="$(RustLibrary)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="BuildRustFfi" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(RustTarget)' == ''" Text="Unsupported Rust runtime identifier $(RustRuntimeIdentifier)." />
+    <Exec WorkingDirectory="$(RustWorkspace)"
+          Command="cargo build --locked -p rsterm-ffi --target $(RustTarget) --target-dir &quot;$(RustTargetDirectory)&quot; $(RustProfileArgument)" />
+  </Target>
+</Project>

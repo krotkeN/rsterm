@@ -59,6 +59,21 @@ impl SshRuntime {
             terminal_options: self.terminal_options.clone(),
         }
     }
+
+    /// Creates a client with settings independent of other vaults on this runtime.
+    pub fn client_with_settings(
+        &self,
+        vault_path: Option<PathBuf>,
+        keepalive_seconds: u64,
+        options: TerminalOptions,
+    ) -> SshClient {
+        SshClient {
+            handle: self.runtime.handle().clone(),
+            vault: VaultAccess::native(vault_path),
+            keepalive_seconds: Arc::new(AtomicU64::new(keepalive_seconds)),
+            terminal_options: Arc::new(Mutex::new(options)),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -76,6 +91,10 @@ impl SshClient {
 
     pub fn set_terminal_options(&self, options: TerminalOptions) {
         *self.terminal_options.lock().unwrap() = options;
+    }
+
+    pub fn tokio_handle(&self) -> Handle {
+        self.handle.clone()
     }
 
     fn current_keepalive(&self) -> Option<Duration> {

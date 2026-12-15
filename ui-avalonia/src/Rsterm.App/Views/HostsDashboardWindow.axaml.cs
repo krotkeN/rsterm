@@ -1,0 +1,208 @@
+using System.ComponentModel;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Styling;
+using Rsterm.App.Controls;
+using Rsterm.Core;
+using Rsterm.Core.Interop;
+
+namespace Rsterm.App.Views;
+
+public sealed partial class HostsDashboardWindow : Window
+{
+    private readonly HostsDashboardViewModel model = new();
+    private bool themePreviewChosen;
+
+    public HostsDashboardWindow()
+    {
+        InitializeComponent();
+        DataContext = model;
+        model.PropertyChanged += ModelChanged;
+        Opened += async (_, _) => await LoadVaultAsync();
+        Closed += (_, _) =>
+        {
+            CloseAllTerminals();
+            model.PropertyChanged -= ModelChanged;
+            model.Dispose();
+        };
+        InitializeTerminals();
+        KeyBindings.Add(new KeyBinding
+        {
+            Gesture = new KeyGesture(Key.K, OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control),
+            Command = new CommunityToolkit.Mvvm.Input.RelayCommand(OpenQuickConnect),
+        });
+        SetTheme(ThemeVariant.Dark);
+        RenderFolderChips();
+        RenderTags();
+    }
+
+    private async Task LoadVaultAsync()
+    {
+        await model.RefreshCommand.ExecuteAsync(null);
+        if (!themePreviewChosen)
+            SetTheme(model.Theme == VaultTheme.Light ? ThemeVariant.Light : ThemeVariant.Dark);
+    }
+
+    private void ModelChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        switch (args.PropertyName)
+        {
+            case nameof(model.SavedHosts):
+                foreach (var tab in terminals)
+                    tab.Workspace.UpdateHosts(model.SavedHosts);
+                break;
+            case nameof(model.Hosts):
+                HostGrid.SetCards(model.Hosts);
+                break;
+            case nameof(model.PinnedHosts):
+            case nameof(model.RecentHosts):
+                RenderFeatured();
+                break;
+            case nameof(model.Folders):
+            case nameof(model.SelectedFolder):
+                RenderFolderChips();
+                break;
+            case nameof(model.Tags):
+                RenderTags();
+                break;
+            case nameof(model.SelectedTag):
+                UpdateTagSelection();
+                break;
+            case nameof(model.IsList):
+                HostGrid.MaximumColumns = model.IsList ? 1 : 3;
+                break;
+        }
+    }
+
+    private void RenderFeatured()
+    {
+        PinnedSection.IsVisible = model.PinnedHosts.Count > 0;
+        RecentSection.IsVisible = model.RecentHosts.Count > 0;
+        Featured.IsVisible = PinnedSection.IsVisible || RecentSection.IsVisible;
+        PositionFeaturedSections();
+        PinnedGrid.SetCards(model.PinnedHosts);
+        RecentGrid.SetCards(model.RecentHosts);
+    }
+
+    private void ResizeFeatured(object? sender, SizeChangedEventArgs e)
+    {
+        var columns = e.NewSize.Width >= 890 ? 3 : 2;
+        if (Featured.ColumnDefinitions.Count != columns)
+        {
+            Featured.ColumnDefinitions = new ColumnDefinitions(columns == 3 ? "*,*,*" : "*,*");
+            PositionFeaturedSections();
+        }
+    }
+
+    private void PositionFeaturedSections()
+    {
+        var columns = Featured.ColumnDefinitions.Count;
+        var both = PinnedSection.IsVisible && RecentSection.IsVisible;
+        Grid.SetColumn(RecentSection, both ? columns - 1 : 0);
+        Grid.SetColumnSpan(RecentSection, both ? 1 : columns);
+        Grid.SetColumnSpan(PinnedSection, both ? columns - 1 : columns);
+    }
+
+    private void RenderFolderChips()
+    {
+        if (FolderChips.Children.Count != model.Folders.Count ||
+            !FolderChips.Children.Cast<FolderChip>().Select(chip => chip.CommandParameter).SequenceEqual(model.Folders))
+        {
+            FolderChips.Children.Clear();
+            foreach (var filter in model.Folders)
+            {
+                var content = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 8 };
+                content.Children.Add(CreateIcon("FolderGlyph"));
+                content.Children.Add(new TextBlock { Text = filter.Label, MaxWidth = 250, TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis });
+                content.Children.Add(CreateIcon("ChevronRightGlyph"));
+                FolderChips.Children.Add(new FolderChip
+                {
+                    Content = content,
+                    Command = model.FilterFolderCommand,
+                    CommandParameter = filter,
+                    GroupName = "VaultFolders",
+                });
+            }
+        }
+        foreach (var chip in FolderChips.Children.Cast<FolderChip>())
+            chip.IsChecked = Equals(chip.CommandParameter, model.SelectedFolder);
+    }
+
+    private static SvgIcon CreateIcon(string name)
+    {
+        var icon = new SvgIcon { Icon = name };
+        icon[!SvgIcon.StrokeProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("text/secondary.Brush");
+        return icon;
+    }
+
+    private void RenderTags()
+    {
+        TagsMenu.Items.Clear();
+        TagsMenu.Items.Add(TagItem("All tags", null));
+        foreach (var tag in model.Tags)
+            TagsMenu.Items.Add(TagItem(tag, tag));
+        UpdateTagSelection();
+    }
+
+    private void UpdateTagSelection()
+    {
+        foreach (var item in TagsMenu.Items.OfType<MenuItem>())
+            item.IsChecked = Equals(item.Tag, model.SelectedTag);
+        TagsButton.Content = model.SelectedTag is { } selected ? $"Tag: {selected}" : "Tags";
+        TagsButton.MaxWidth = 180;
+        TagsButton.IsEnabled = model.Tags.Count > 0;
+    }
+
+    private MenuItem TagItem(string label, string? tag)
+    {
+        var item = new MenuItem { Header = label, Tag = tag, ToggleType = MenuItemToggleType.Radio };
+        item.Click += (_, _) => model.SelectedTag = tag;
+        return item;
+    }
+
+    private static void OpenMenu(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button button)
+            button.ContextMenu?.Open(button);
+    }
+
+    private void ChangeSort(object? sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: HostSort sort, Header: string label })
+        {
+            model.Sort = sort;
+            SortButton.Content = sort == HostSort.SavedOrder ? "Sort" : $"Sort: {label}";
+        }
+    }
+
+    private void ShowGrid(object? sender, RoutedEventArgs e) => model.IsList = false;
+    private void ShowList(object? sender, RoutedEventArgs e) => model.IsList = true;
+    private void FocusSearch(object? sender, RoutedEventArgs e) => OpenQuickConnect();
+
+    private void ToggleTheme(object? sender, RoutedEventArgs e)
+    {
+        themePreviewChosen = true;
+        SetTheme(RequestedThemeVariant == ThemeVariant.Dark ? ThemeVariant.Light : ThemeVariant.Dark);
+    }
+
+    private void SetTheme(ThemeVariant theme)
+    {
+        RequestedThemeVariant = theme;
+        ThemeButton.Content = theme == ThemeVariant.Dark ? "Light" : "Dark";
+    }
+
+    private void DragWindow(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed && e.ClickCount == 1)
+            BeginMoveDrag(e);
+    }
+
+    private void MinimizeWindow(object? sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    private void ToggleWindowSize(object? sender, RoutedEventArgs e) =>
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
+    private void CloseWindow(object? sender, RoutedEventArgs e) => Close();
+}

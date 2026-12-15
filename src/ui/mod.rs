@@ -5,6 +5,7 @@ mod host_sidebar;
 mod hosts_page;
 mod quick_connect;
 mod settings_modal;
+mod settings_sync;
 mod sftp_pane;
 mod snippet_prompt_modal;
 mod states;
