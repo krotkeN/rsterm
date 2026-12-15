@@ -67,6 +67,7 @@ use crate::ui::{
         TabItemState,
     },
     dot,
+    folder_editor_drawer::{FolderEditorContext, FolderEditorDrawer},
     host_editor_drawer::{HostEditorContext, HostEditorDrawer},
     host_sidebar::HostSidebar,
     icon, icon_button, menu_item, mono,
@@ -132,6 +133,7 @@ enum Overlay {
     None,
     QuickConnect,
     HostEditor(Entity<HostEditorDrawer>),
+    FolderEditor(Entity<FolderEditorDrawer>),
     HostKey(Entity<HostEditorDrawer>),
     Management(Entity<ManagementEditor>),
     Settings {
@@ -1019,7 +1021,10 @@ impl WorkspaceMain {
         }
         if matches!(
             self.overlay,
-            Overlay::HostEditor(_) | Overlay::HostKey(_) | Overlay::Management(_)
+            Overlay::HostEditor(_)
+                | Overlay::FolderEditor(_)
+                | Overlay::HostKey(_)
+                | Overlay::Management(_)
         ) {
             return;
         }
@@ -1635,6 +1640,59 @@ impl WorkspaceMain {
         self.show_editor(None, window, cx);
     }
 
+    pub(in crate::ui) fn open_folder_settings(
+        &mut self,
+        folder_id: RecordId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.vault_busy
+            || matches!(
+                self.overlay,
+                Overlay::HostEditor(_) | Overlay::FolderEditor(_) | Overlay::HostKey(_)
+            )
+        {
+            return;
+        }
+        let workspace = cx.entity().downgrade();
+        let worker = (!self.states_preview).then(|| self.worker.clone());
+        let drawer = cx.new(|cx| {
+            FolderEditorDrawer::new(
+                folder_id,
+                FolderEditorContext {
+                    snapshot: &self.vault,
+                    settings: &self.settings,
+                    system_fonts: &self.system_fonts,
+                    worker,
+                    workspace,
+                },
+                window,
+                cx,
+            )
+        });
+        self.overlay_focus.focus(window, cx);
+        let weak = drawer.downgrade();
+        window.on_next_frame(move |window, cx| {
+            if let Some(drawer) = weak.upgrade() {
+                drawer.read(cx).initial_focus(cx).focus(window, cx);
+            }
+        });
+        self.overlay = Overlay::FolderEditor(drawer);
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn toggle_active_pane_trace(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| Some(tab.id) == self.active_tab)
+            && let Some(pane) = tab.panes.iter_mut().find(|pane| pane.id == tab.active_pane)
+        {
+            pane.trace_expanded = !pane.trace_expanded;
+            cx.notify();
+        }
+    }
+
     pub(super) fn open_editor_in_folder(
         &mut self,
         id: RecordId,
@@ -1763,6 +1821,8 @@ impl WorkspaceMain {
                     .map(str::to_owned)
                     .collect(),
                 startup_snippet: record.startup_snippet,
+                jump_host_id: record.jump_host_id.clone(),
+                startup_command: record.startup_command.clone(),
             };
             let new_id = vault
                 .save_host(None, host, &placement, SecretChange::Keep)
@@ -1854,6 +1914,7 @@ impl WorkspaceMain {
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.overlay {
             Overlay::HostEditor(_)
+            | Overlay::FolderEditor(_)
             | Overlay::HostKey(_)
             | Overlay::Management(_)
             | Overlay::Settings { .. }
@@ -1942,6 +2003,9 @@ impl WorkspaceMain {
         if matches!(&self.overlay, Overlay::HostEditor(editor) if editor.read(cx).is_pending()) {
             return;
         }
+        if matches!(&self.overlay, Overlay::FolderEditor(editor) if editor.read(cx).is_pending()) {
+            return;
+        }
         if matches!(&self.overlay, Overlay::Management(editor) if editor.read(cx).pending()) {
             return;
         }
@@ -2000,7 +2064,7 @@ impl WorkspaceMain {
             _ if direction == HistoryDirection::Back => {
                 let sidebar_editor = matches!(
                     self.overlay,
-                    Overlay::HostEditor(_) | Overlay::Management(_)
+                    Overlay::HostEditor(_) | Overlay::FolderEditor(_) | Overlay::Management(_)
                 );
                 self.close_overlay(window, cx);
                 if sidebar_editor && matches!(self.overlay, Overlay::None) {
@@ -2757,9 +2821,14 @@ impl WorkspaceMain {
         let theme = cx.theme();
         let tab = self.active_ssh_tab();
         let active = tab.and_then(|tab| self.tab_host(tab));
-        let error = tab.and_then(|tab| match &tab.pane().state {
-            ConnectionState::Failed(message) => Some(message.clone()),
-            _ => None,
+        let error = tab.and_then(|tab| {
+            let pane = tab.pane();
+            match &pane.state {
+                ConnectionState::Failed(message) => {
+                    Some((message.clone(), pane.trace.clone(), pane.trace_expanded))
+                }
+                _ => None,
+            }
         });
         let show_vault_panel = !self.vault_ready || self.vault.hosts.is_empty();
         let split_bounds = self.split_bounds.clone();
@@ -2949,15 +3018,20 @@ impl WorkspaceMain {
                                                             .text_color(theme.secondary_foreground)
                                                             .child("Updating vault…")
                                                     }))
-                                                    .children(error.map(|message| {
-                                                        div()
-                                                            .px(SPACE_MD)
-                                                            .py(SPACE_SM)
-                                                            .flex_shrink_0()
-                                                            .child(ConnectionErrorBanner::for_error(
-                                                                message, cx,
-                                                            ))
-                                                    }))
+                                                    .children(error.map(
+                                                        |(message, trace, expanded)| {
+                                                            div()
+                                                                .px(SPACE_MD)
+                                                                .py(SPACE_SM)
+                                                                .flex_shrink_0()
+                                                                .child(
+                                                                    ConnectionErrorBanner::for_error(
+                                                                        message, &trace, expanded,
+                                                                        cx,
+                                                                    ),
+                                                                )
+                                                        },
+                                                    ))
                                             })
                                             .on_children_prepainted(move |bounds, _, _| {
                                                 if let Some(first) = bounds.first() {
@@ -3265,6 +3339,15 @@ impl WorkspaceMain {
                 )
             }
             Overlay::HostEditor(editor) => Some(
+                layer.flex().justify_end().child(
+                    div()
+                        .w(px(420.0))
+                        .max_w_full()
+                        .h_full()
+                        .child(editor.clone()),
+                ),
+            ),
+            Overlay::FolderEditor(editor) => Some(
                 layer.flex().justify_end().child(
                     div()
                         .w(px(420.0))

@@ -490,9 +490,10 @@ impl<'a> HostTree<'a> {
         let group = column()
             .id(("HostGroup", id.unwrap_or_default() as usize))
             .flex_shrink_0()
-            .child(header.context_menu(move |menu, _, _| {
-                match id {
-                    Some(id) => menu.item(
+            .child(header.context_menu(move |menu, _, _| match id {
+                Some(id) => {
+                    let owner_settings = owner.clone();
+                    menu.item(
                         menu_item(
                             "New Host in Folder",
                             &owner,
@@ -501,9 +502,19 @@ impl<'a> HostTree<'a> {
                             },
                         )
                         .icon(IconName::FolderPlus),
-                    ),
-                    None => menu,
+                    )
+                    .item(
+                        menu_item(
+                            "Folder Settings…",
+                            &owner_settings,
+                            move |workspace, window, cx| {
+                                workspace.open_folder_settings(id, window, cx);
+                            },
+                        )
+                        .icon(IconName::Settings),
+                    )
                 }
+                None => menu,
             }));
         if !expanded {
             return group;
@@ -518,14 +529,43 @@ impl<'a> HostTree<'a> {
                 } else {
                     HostRowState::Default
                 };
+                let effective = self.vault.effective_host(id);
+                let jump_badge = effective
+                    .as_ref()
+                    .and_then(|eff| eff.jump_host_id.as_deref())
+                    .and_then(|jid| jid.parse::<RecordId>().ok())
+                    .and_then(|jid| self.vault.hosts.iter().find(|h| h.id == jid))
+                    .map(|h| format!("via {}", h.value.host.alias))
+                    .or_else(|| {
+                        saved
+                            .value
+                            .host
+                            .proxy_jump
+                            .first()
+                            .map(|spec| format!("via {spec}"))
+                    });
+                let badge = if selected_row {
+                    None
+                } else {
+                    jump_badge
+                        .or_else(|| {
+                            self.vault
+                                .tag_names(&saved.value.tags)
+                                .next()
+                                .map(str::to_owned)
+                        })
+                        .or_else(|| {
+                            let eff_auth = effective
+                                .as_ref()
+                                .map_or(saved.value.host.auth, |e| e.host.auth);
+                            (eff_auth == rsterm::domain::host::AuthMethod::Agent)
+                                .then(|| "Agent".to_owned())
+                        })
+                };
                 HostRow::element(
                     id,
-                    &saved.value.host,
-                    if selected_row {
-                        None
-                    } else {
-                        self.vault.tag_names(&saved.value.tags).next()
-                    },
+                    effective.as_ref().map_or(&saved.value.host, |e| &e.host),
+                    badge.as_deref(),
                     state,
                     true,
                     cx,

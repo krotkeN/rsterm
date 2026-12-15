@@ -216,6 +216,8 @@ pub struct HostPlacement {
     pub folder_path: Vec<String>,
     pub tags: Vec<String>,
     pub startup_snippet: Option<RecordId>,
+    pub jump_host_id: Option<String>,
+    pub startup_command: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -227,6 +229,9 @@ pub struct HostRecord {
     pub has_secret: bool,
     pub last_connected_at_ms: Option<i64>,
     pub pinned: bool,
+    pub jump_host_id: Option<String>,
+    pub forward_agent: bool,
+    pub startup_command: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

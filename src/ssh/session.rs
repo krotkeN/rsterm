@@ -35,11 +35,30 @@ pub(super) async fn run(
         result = async { Ok::<_, SshError>((connection.info(size).await?, connection.pty(size).await?)) } => result?,
         _ = &mut *canceled => return Ok(ExitReason::Canceled),
     };
+    emit(events, SessionEvent::Trace(connection.trace.snapshot())).await?;
     emit(
         events,
         SessionEvent::State(ConnectionState::Connected(info)),
     )
     .await?;
+
+    if let Some(command) = connection
+        .startup_command
+        .as_deref()
+        .map(str::trim)
+        .filter(|cmd| !cmd.is_empty())
+    {
+        let mut bytes = Vec::with_capacity(command.len() + 1);
+        bytes.extend_from_slice(command.as_bytes());
+        bytes.push(b'\n');
+        write(&channel, bytes).await?;
+        connection.trace.record(
+            crate::domain::trace::TraceLevel::Info,
+            "startup",
+            format!("Sent startup command ({} bytes)", command.len()),
+        );
+        let _ = events.try_send(SessionEvent::Trace(connection.trace.snapshot()));
+    }
 
     let mut terminal = Terminal::new_with_options(size, options);
     terminal.feed(&initial_output);

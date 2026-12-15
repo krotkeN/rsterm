@@ -1,3 +1,4 @@
+pub mod folder;
 pub mod forward;
 pub mod host;
 pub mod hosts_dashboard;
@@ -9,5 +10,6 @@ pub mod settings;
 pub mod snippet;
 pub mod terminal_render;
 pub mod theme;
+pub mod trace;
 pub mod transfer;
 pub mod window;

@@ -151,6 +151,18 @@ impl Drop for TestFile {
 }
 
 async fn event(events: &mut SessionEvents) -> SessionEvent {
+    loop {
+        let next = timeout(Duration::from_secs(8), events.messages.recv())
+            .await
+            .expect("timed out waiting for an SSH event")
+            .expect("SSH event channel closed");
+        if !matches!(next, SessionEvent::Trace(_)) {
+            return next;
+        }
+    }
+}
+
+async fn raw_event(events: &mut SessionEvents) -> SessionEvent {
     timeout(Duration::from_secs(8), events.messages.recv())
         .await
         .expect("timed out waiting for an SSH event")
@@ -219,6 +231,8 @@ fn loopback_pauses_for_trust_then_authenticates_resizes_and_detects_a_changed_ke
                         ..Host::default()
                     },
                     saved_id: None,
+                    jump_host_id: None,
+                    startup_command: None,
                     inline_secret: Some(Zeroizing::new(b"fixture-password".to_vec())),
                     probe: false,
                 },
@@ -367,6 +381,8 @@ fn probe_authenticates_through_a_jump_and_verifies_both_server_keys() {
                     ..Host::default()
                 },
                 saved_id: None,
+                jump_host_id: None,
+                startup_command: None,
                 inline_secret: Some(Zeroizing::new(b"fixture-password".to_vec())),
                 probe: true,
             },
@@ -436,6 +452,8 @@ fn split_pane_opens_independent_pty_and_survives_closing_first_pane() {
                     ..Host::default()
                 },
                 saved_id: None,
+                jump_host_id: None,
+                startup_command: None,
                 inline_secret: Some(Zeroizing::new(b"fixture-password".to_vec())),
                 probe: false,
             },
@@ -531,6 +549,104 @@ fn split_pane_opens_independent_pty_and_survives_closing_first_pane() {
 }
 
 #[test]
+fn loopback_executes_startup_command_and_captures_redacted_handshake_trace() {
+    let runtime = SshRuntime::new(None).unwrap();
+    let (client, _file) = test_client(&runtime);
+    runtime.runtime.block_on(async {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sizes, _size_rx) = mpsc::channel(4);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let handler = Fixture {
+                sizes,
+                relay_port: None,
+            };
+            let _ = server::run_stream(server_config(61), stream, handler)
+                .await
+                .unwrap()
+                .await;
+        });
+
+        let (control, mut events) = client.start(
+            ConnectionRequest {
+                host: Host {
+                    alias: "startup-trace-test".into(),
+                    address: "127.0.0.1".into(),
+                    user: Some("fixture".into()),
+                    port,
+                    auth: AuthMethod::Password,
+                    ..Host::default()
+                },
+                saved_id: None,
+                jump_host_id: None,
+                startup_command: Some("echo pass12-startup-ok".into()),
+                inline_secret: Some(Zeroizing::new(b"fixture-password".to_vec())),
+                probe: false,
+            },
+            TerminalSize::default(),
+        );
+
+        let mut latest_trace = None;
+        loop {
+            match raw_event(&mut events).await {
+                SessionEvent::HostKey(challenge) => challenge.decision.send(true).unwrap(),
+                SessionEvent::Trace(trace) => latest_trace = Some(trace),
+                SessionEvent::State(ConnectionState::Connected(_)) => break,
+                SessionEvent::State(ConnectionState::Failed(msg)) => panic!("{msg}"),
+                _ => {}
+            }
+        }
+
+        // Verify the startup command was written to the PTY channel and echoed back into the terminal frame.
+        timeout(Duration::from_secs(5), async {
+            loop {
+                events.frames.changed().await.unwrap();
+                let sample = events.frames.borrow_and_update();
+                if let Some(frame) = sample.as_ref() {
+                    let text: String = frame.cells.iter().map(|cell| cell.ch).collect();
+                    if text.contains("pass12-startup-ok") {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("startup command should execute once PTY shell opens");
+
+        // Drain the post-startup trace update if present.
+        if let Ok(Some(SessionEvent::Trace(trace))) =
+            timeout(Duration::from_millis(200), events.messages.recv()).await
+        {
+            latest_trace = Some(trace);
+        }
+
+        let trace = latest_trace.expect("expected handshake trace events");
+        let log = trace.format_log();
+        assert!(log.contains("[tcp    ]"), "trace missing tcp stage:\n{log}");
+        assert!(log.contains("[kex    ]"), "trace missing kex stage:\n{log}");
+        assert!(
+            log.contains("[hostkey]"),
+            "trace missing hostkey stage:\n{log}"
+        );
+        assert!(
+            log.contains("[auth   ]"),
+            "trace missing auth stage:\n{log}"
+        );
+        assert!(log.contains("[pty    ]"), "trace missing pty stage:\n{log}");
+        assert!(
+            !log.contains("fixture-password"),
+            "password must NEVER appear in trace:\n{log}"
+        );
+
+        assert!(control.command(TerminalCommand::Text("\x04".into())));
+        let _ = event(&mut events).await;
+        drop(control);
+        let _ = timeout(Duration::from_secs(5), server).await;
+    });
+}
+
+#[test]
 fn local_and_socks5_tunnels_forward_traffic_and_tear_down_cleanly() {
     use crate::{
         domain::forward::{Destination, ForwardKind, ForwardRule},
@@ -586,6 +702,8 @@ fn local_and_socks5_tunnels_forward_traffic_and_tear_down_cleanly() {
                     ..Host::default()
                 },
                 saved_id: None,
+                jump_host_id: None,
+                startup_command: None,
                 inline_secret: Some(Zeroizing::new(b"fixture-password".to_vec())),
                 probe: false,
             },
@@ -735,6 +853,8 @@ fn clean_exit_distinguishes_pane_and_tab_close_from_unexpected_transport_drop() 
                         ..Host::default()
                     },
                     saved_id: None,
+                    jump_host_id: None,
+                    startup_command: None,
                     inline_secret: Some(Zeroizing::new(b"fixture-password".to_vec())),
                     probe: false,
                 },
@@ -815,6 +935,8 @@ fn clean_exit_distinguishes_pane_and_tab_close_from_unexpected_transport_drop() 
                     ..Host::default()
                 },
                 saved_id: None,
+                jump_host_id: None,
+                startup_command: None,
                 inline_secret: Some(Zeroizing::new(b"fixture-password".to_vec())),
                 probe: false,
             },

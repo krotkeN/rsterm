@@ -1,5 +1,5 @@
 use crate::ui::components::ControlStyle as _;
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
@@ -13,9 +13,13 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rsterm::domain::{
+    folder::{
+        FolderDefaults, InheritedSources, find_folder_by_path, resolve_folder_inheritance,
+        would_create_jump_cycle,
+    },
     host::{
-        AuthMethod, HOST_ACCENT_PRESETS, Host, HostOverrides, HostPlacement, HostRecord, RecordId,
-        Saved,
+        AuthMethod, Folder, HOST_ACCENT_PRESETS, Host, HostOverrides, HostPlacement, HostRecord,
+        RecordId, Saved,
     },
     settings::{AppSettings, DEFAULT_TERMINAL_FONT_FAMILY},
     theme::{all_themes, is_builtin_theme_id},
@@ -46,6 +50,9 @@ pub(super) struct HostEditorContext<'a> {
 
 pub(super) struct HostEditorDrawer {
     original: Option<Saved<HostRecord>>,
+    folders: Vec<Saved<Folder>>,
+    folder_defaults: HashMap<RecordId, FolderDefaults>,
+    host_aliases: HashMap<RecordId, String>,
     workspace: WeakEntity<WorkspaceMain>,
     worker: Option<VaultWorker>,
     alias: Entity<InputState>,
@@ -56,7 +63,10 @@ pub(super) struct HostEditorDrawer {
     tags: Entity<InputState>,
     password: Entity<InputState>,
     passphrase: Entity<InputState>,
+    jump_host: Entity<SelectState<Vec<SharedString>>>,
+    jump_host_ids: Vec<Option<String>>,
     proxy_jump: Entity<InputState>,
+    startup_command: Entity<InputState>,
     snippet: Entity<SelectState<Vec<SharedString>>>,
     snippet_ids: Vec<Option<RecordId>>,
     theme_override: Entity<SelectState<Vec<SharedString>>>,
@@ -132,10 +142,63 @@ impl HostEditorDrawer {
                 .unwrap_or_default(),
             "Separate tags with commas",
         );
-        let proxy_jump = input(&host.proxy_jump.join(","), "None");
+        let proxy_jump = input(&host.proxy_jump.join(","), "Optional ad-hoc user@host:port");
+        let startup_command = input(
+            original
+                .as_ref()
+                .and_then(|record| record.value.startup_command.as_deref())
+                .unwrap_or_default(),
+            "e.g. tmux new-session -A -s main",
+        );
+        let self_id = original.as_ref().map(|record| record.id);
+        let mut jump_labels = vec![SharedString::from("None (Direct)")];
+        let mut jump_host_ids: Vec<Option<String>> = vec![None];
+        for candidate in &snapshot.hosts {
+            if would_create_jump_cycle(
+                self_id,
+                candidate.id,
+                &snapshot.hosts,
+                &snapshot.folders,
+                &snapshot.folder_defaults,
+            ) {
+                continue;
+            }
+            jump_labels.push(
+                format!(
+                    "{} — {}",
+                    candidate.value.host.alias,
+                    candidate.value.host.endpoint()
+                )
+                .into(),
+            );
+            jump_host_ids.push(Some(candidate.id.to_string()));
+        }
+        let current_jump = original
+            .as_ref()
+            .and_then(|record| record.value.jump_host_id.as_deref());
+        let selected_jump = current_jump
+            .and_then(|target| {
+                jump_host_ids
+                    .iter()
+                    .position(|id| id.as_deref() == Some(target))
+            })
+            .unwrap_or(0);
+        let jump_host = cx.new(|cx| {
+            SelectState::new(jump_labels, Some(IndexPath::new(selected_jump)), window, cx)
+                .searchable(true)
+        });
+        let folders = snapshot.folders.clone();
+        let folder_defaults = snapshot.folder_defaults.clone();
+        let host_aliases = snapshot
+            .hosts
+            .iter()
+            .map(|entry| (entry.id, entry.value.host.alias.clone()))
+            .collect();
         let auth = host.auth;
         let identity_files = host.identity_files.clone();
-        let forward_agent = host.forward_agent;
+        let forward_agent = original.as_ref().map_or(host.forward_agent, |record| {
+            record.value.forward_agent || host.forward_agent
+        });
         let credential_hint = |method| {
             credential_placeholder(original.as_ref().is_some_and(|record| {
                 record.value.has_secret && host.keeps_credential(method, &identity_files)
@@ -251,6 +314,9 @@ impl HostEditorDrawer {
         let accent_color = overrides.accent_color;
         Self {
             original,
+            folders,
+            folder_defaults,
+            host_aliases,
             workspace,
             worker,
             alias,
@@ -261,7 +327,10 @@ impl HostEditorDrawer {
             tags,
             password,
             passphrase,
+            jump_host,
+            jump_host_ids,
             proxy_jump,
+            startup_command,
             snippet,
             snippet_ids,
             theme_override,
@@ -321,15 +390,17 @@ impl HostEditorDrawer {
         {
             return Err("Enter the hostname and username in their own fields.");
         }
-        let port = self
-            .port
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<u16>()
-            .ok()
-            .filter(|port| *port > 0)
-            .ok_or("Enter a port between 1 and 65535.")?;
+        let port_raw = self.port.read(cx).value();
+        let port_trimmed = port_raw.trim();
+        let port = if port_trimmed.is_empty() {
+            22
+        } else {
+            port_trimmed
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port > 0)
+                .ok_or("Enter a port between 1 and 65535.")?
+        };
         if self.auth == AuthMethod::Key && self.identity_files.is_empty() {
             return Err("Choose a private key file for SSH Key authentication.");
         }
@@ -395,6 +466,14 @@ impl HostEditorDrawer {
         }) else {
             return;
         };
+        let jump_host_id = self
+            .jump_host
+            .read(cx)
+            .selected_index(cx)
+            .and_then(|idx| self.jump_host_ids.get(idx.row).cloned().flatten());
+        let startup_cmd_raw = self.startup_command.read(cx).value();
+        let startup_command =
+            (!startup_cmd_raw.trim().is_empty()).then(|| startup_cmd_raw.trim().to_owned());
         let placement = HostPlacement {
             folder_path: split_field(&self.folder.read(cx).value(), '/'),
             tags: split_field(&self.tags.read(cx).value(), ','),
@@ -403,6 +482,8 @@ impl HostEditorDrawer {
                 .read(cx)
                 .selected_index(cx)
                 .and_then(|index| self.snippet_ids.get(index.row).copied().flatten()),
+            jump_host_id,
+            startup_command,
         };
         let field = match self.auth {
             AuthMethod::Key => Some(&self.passphrase),
@@ -515,9 +596,19 @@ impl HostEditorDrawer {
                     && saved.keeps_credential(host.auth, &host.identity_files)
             })
             .map(|original| original.id);
+        let jump_host_id = self
+            .jump_host
+            .read(cx)
+            .selected_index(cx)
+            .and_then(|idx| self.jump_host_ids.get(idx.row).cloned().flatten());
+        let startup_cmd_raw = self.startup_command.read(cx).value();
+        let startup_command =
+            (!startup_cmd_raw.trim().is_empty()).then(|| startup_cmd_raw.trim().to_owned());
         let request = ConnectionRequest {
             host,
             saved_id,
+            jump_host_id,
+            startup_command,
             inline_secret,
             probe: true,
         };
@@ -611,20 +702,60 @@ impl HostEditorDrawer {
             .border_color(cx.theme().border)
     }
 
-    fn field(label: &'static str, field: impl IntoElement, cx: &App) -> Div {
+    fn inherited_sources(&self, cx: &App) -> InheritedSources {
+        let folder_path = split_field(&self.folder.read(cx).value(), '/');
+        let folder_id = find_folder_by_path(&folder_path, &self.folders);
+        let (_, sources) =
+            resolve_folder_inheritance(folder_id, &self.folders, &self.folder_defaults);
+        sources
+    }
+
+    fn field_with_hint(
+        label: &'static str,
+        hint: Option<String>,
+        field: impl IntoElement,
+        cx: &App,
+    ) -> Div {
         column()
             .gap(SPACE_XS)
             .child(
-                div()
-                    .text_color(cx.theme().secondary_foreground)
-                    .child(label),
+                row()
+                    .justify_between()
+                    .gap(SPACE_SM)
+                    .child(
+                        div()
+                            .text_color(cx.theme().secondary_foreground)
+                            .child(label),
+                    )
+                    .children(hint.map(|text| {
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(cx.theme().muted_foreground)
+                            .truncate()
+                            .child(text)
+                    })),
             )
             .child(field)
     }
 
+    fn field(label: &'static str, field: impl IntoElement, cx: &App) -> Div {
+        Self::field_with_hint(label, None, field, cx)
+    }
+
     fn input(&self, label: &'static str, input: &Entity<InputState>, cx: &App) -> Div {
-        Self::field(
+        self.input_with_hint(label, None, input, cx)
+    }
+
+    fn input_with_hint(
+        &self,
+        label: &'static str,
+        hint: Option<String>,
+        input: &Entity<InputState>,
+        cx: &App,
+    ) -> Div {
+        Self::field_with_hint(
             label,
+            hint,
             Input::new(input)
                 .control_md()
                 .font_family(cx.theme().mono_font_family.clone())
@@ -633,7 +764,15 @@ impl HostEditorDrawer {
         )
     }
 
-    fn general(&self, cx: &App) -> impl IntoElement {
+    fn general(&self, inherited: &InheritedSources, cx: &App) -> impl IntoElement {
+        let user_hint = inherited
+            .username
+            .as_ref()
+            .map(|(src, val)| format!("Inherited from {src}: {val}"));
+        let port_hint = inherited
+            .port
+            .as_ref()
+            .map(|(src, val)| format!("From {src}: {val}"));
         column()
             .id("General")
             .gap(SPACE_MD)
@@ -645,18 +784,26 @@ impl HostEditorDrawer {
                     .gap(SPACE_SM)
                     .child(self.input("Hostname/IP", &self.address, cx).flex_1())
                     .child(
-                        self.input("Port", &self.port, cx)
-                            .w(px(80.0))
+                        self.input_with_hint("Port", port_hint, &self.port, cx)
+                            .w(px(108.0))
                             .flex_shrink_0(),
                     ),
             )
-            .child(self.input("Username", &self.user, cx))
+            .child(self.input_with_hint("Username", user_hint, &self.user, cx))
             .child(self.input("Folder", &self.folder, cx))
             .child(self.input("Tags", &self.tags, cx))
     }
 
-    fn authentication(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn authentication(&self, inherited: &InheritedSources, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let auth_hint = inherited.auth.as_ref().map(|(src, method)| {
+            let name = match method {
+                AuthMethod::Key => "SSH Key",
+                AuthMethod::Agent => "SSH Agent",
+                AuthMethod::Password => "Password",
+            };
+            format!("Inherited from {src}: {name}")
+        });
         let path_label = match self.identity_files.split_first() {
             None => "Choose key file…".into(),
             Some((path, others)) => {
@@ -682,12 +829,24 @@ impl HostEditorDrawer {
             .track_focus(&self.auth_focus)
             .gap(SPACE_MD)
             .flex_shrink_0()
-            .child(section_title("Authentication"))
+            .child(
+                row()
+                    .justify_between()
+                    .gap(SPACE_SM)
+                    .child(section_title("Authentication"))
+                    .children(auth_hint.map(|hint| {
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(hint)
+                    })),
+            )
             .child(
                 row().id("AuthMethod").gap(SPACE_XS).children(
                     [
                         ("SSH Key", AuthMethod::Key),
-                        ("Agent", AuthMethod::Agent),
+                        ("SSH Agent", AuthMethod::Agent),
                         ("Password", AuthMethod::Password),
                     ]
                     .map(|(label, method)| {
@@ -735,7 +894,7 @@ impl HostEditorDrawer {
                     .child(self.input("Key passphrase", &self.passphrase, cx)),
                 AuthMethod::Agent => column()
                     .text_color(theme.muted_foreground)
-                    .child("Use a key from the local SSH agent."),
+                    .child("Authenticates via your OS SSH agent (OpenSSH / 1Password) without storing private keys in the vault."),
                 AuthMethod::Password => self.input("Password", &self.password, cx),
             })
             .when(self.has_saved_secret(), |section| {
@@ -760,8 +919,37 @@ impl HostEditorDrawer {
             })
     }
 
-    fn advanced(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn advanced(&self, inherited: &InheritedSources, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let jump_hint = inherited.jump_host_id.as_ref().map(|(src, id_str)| {
+            let label = id_str
+                .parse::<RecordId>()
+                .ok()
+                .and_then(|id| self.host_aliases.get(&id))
+                .map_or(id_str.as_str(), String::as_str);
+            format!("Inherited from {src}: {label}")
+        });
+        let cmd_hint = inherited
+            .startup_command
+            .as_ref()
+            .map(|(src, cmd)| format!("Inherited from {src}: {cmd}"));
+        let forward_hint = inherited
+            .forward_agent
+            .as_ref()
+            .filter(|(_, enabled)| *enabled)
+            .map(|(src, _)| format!("Inherited from {src}: Enabled"));
+        let theme_hint = inherited
+            .terminal_theme
+            .as_ref()
+            .map(|(src, val)| format!("From {src}: {val}"));
+        let font_hint = inherited
+            .terminal_font_family
+            .as_ref()
+            .map(|(src, val)| format!("From {src}: {val}"));
+        let size_hint = inherited
+            .terminal_font_size
+            .as_ref()
+            .map(|(src, val)| format!("From {src}: {} px", val.round() as u16));
         column()
             .id("Advanced")
             .gap(SPACE_MD)
@@ -798,7 +986,23 @@ impl HostEditorDrawer {
             )
             .when(self.advanced, |section| {
                 section
-                    .child(self.input("Jump Host / ProxyJump", &self.proxy_jump, cx))
+                    .child(Self::field_with_hint(
+                        "Jump Host (ProxyJump)",
+                        jump_hint,
+                        Select::new(&self.jump_host)
+                            .control_md()
+                            .disabled(self.pending)
+                            .accessibility_label("Jump Host (ProxyJump)")
+                            .w_full(),
+                        cx,
+                    ))
+                    .child(self.input("Manual ProxyJump Spec", &self.proxy_jump, cx))
+                    .child(self.input_with_hint(
+                        "Startup Command",
+                        cmd_hint,
+                        &self.startup_command,
+                        cx,
+                    ))
                     .child(Self::field(
                         "Startup Snippet",
                         Select::new(&self.snippet)
@@ -815,11 +1019,22 @@ impl HostEditorDrawer {
                                 column()
                                     .flex_1()
                                     .gap(SPACE_XS)
-                                    .child("Forward Agent")
+                                    .child(
+                                        row()
+                                            .gap(SPACE_SM)
+                                            .child("Agent Forwarding (-A)")
+                                            .children(forward_hint.map(|hint| {
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(hint)
+                                            })),
+                                    )
                                     .child(
                                         div()
+                                            .text_size(px(11.0))
                                             .text_color(theme.muted_foreground)
-                                            .child("Expose local SSH agent to the remote host."),
+                                            .child("Opt-in only. Allows the remote host to sign with your local agent — enable only on trusted hosts."),
                                     ),
                             )
                             .child(
@@ -827,7 +1042,7 @@ impl HostEditorDrawer {
                                     Switch::new("ForwardAgent")
                                         .checked(self.forward_agent)
                                         .disabled(self.pending)
-                                        .accessibility_label("Forward Agent")
+                                        .accessibility_label("Agent Forwarding (-A)")
                                         .on_click(cx.listener(|this, checked, _, cx| {
                                             this.forward_agent = *checked;
                                             cx.notify();
@@ -843,8 +1058,9 @@ impl HostEditorDrawer {
                             .text_color(theme.foreground)
                             .child("Appearance Overrides"),
                     )
-                    .child(Self::field(
+                    .child(Self::field_with_hint(
                         "Terminal Theme",
+                        theme_hint,
                         Select::new(&self.theme_override)
                             .control_md()
                             .disabled(self.pending)
@@ -852,8 +1068,9 @@ impl HostEditorDrawer {
                             .w_full(),
                         cx,
                     ))
-                    .child(Self::field(
+                    .child(Self::field_with_hint(
                         "Terminal Font",
+                        font_hint,
                         Select::new(&self.font_override)
                             .control_md()
                             .disabled(self.pending)
@@ -861,7 +1078,12 @@ impl HostEditorDrawer {
                             .w_full(),
                         cx,
                     ))
-                    .child(self.input("Terminal Font Size (px)", &self.font_size_override, cx))
+                    .child(self.input_with_hint(
+                        "Terminal Font Size (px)",
+                        size_hint,
+                        &self.font_size_override,
+                        cx,
+                    ))
                     .child(Self::field(
                         "Tab & Header Accent Badge",
                         row().gap(SPACE_XS).flex_wrap().children(
@@ -1040,6 +1262,7 @@ impl HostEditorDrawer {
 impl Render for HostEditorDrawer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let inherited = self.inherited_sources(cx);
         let title = self.original.as_ref().map_or_else(
             || "Add Host".into(),
             |host| format!("Edit Host · {}", host.value.host.alias),
@@ -1084,11 +1307,11 @@ impl Render for HostEditorDrawer {
                     .track_scroll(&self.form_scroll)
                     .p(SPACE_LG)
                     .gap(SPACE_LG)
-                    .child(self.general(cx))
+                    .child(self.general(&inherited, cx))
                     .child(separator(cx))
-                    .child(self.authentication(cx))
+                    .child(self.authentication(&inherited, cx))
                     .child(separator(cx))
-                    .child(self.advanced(cx)),
+                    .child(self.advanced(&inherited, cx)),
             )
             .child(self.footer(cx))
     }

@@ -116,14 +116,19 @@ impl WorkspaceMain {
             }
             return;
         }
-        let (host, saved_id) = match &target {
+        let (host, saved_id, jump_host_id, startup_command) = match &target {
             TabTarget::Saved(id) => {
                 let Some(host) = self.saved_host(*id) else {
                     return;
                 };
-                (host.value.host.clone(), Some(*id))
+                (
+                    host.value.host.clone(),
+                    Some(*id),
+                    host.value.jump_host_id.clone(),
+                    host.value.startup_command.clone(),
+                )
             }
-            TabTarget::AdHoc(host) => ((**host).clone(), None),
+            TabTarget::AdHoc(host) => ((**host).clone(), None, None, None),
         };
         let id = self.next_tab;
         self.next_tab += 1;
@@ -131,6 +136,8 @@ impl WorkspaceMain {
             ConnectionRequest {
                 host,
                 saved_id,
+                jump_host_id,
+                startup_command,
                 inline_secret: None,
                 probe: false,
             },
@@ -247,6 +254,17 @@ impl WorkspaceMain {
             return;
         }
         match event {
+            SessionEvent::Trace(trace) => {
+                if let Owner::Pane(tab_id, pane_id) = owner
+                    && let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id)
+                    && let Some(pane) = tab.panes.iter_mut().find(|pane| pane.id == pane_id)
+                {
+                    pane.trace = trace;
+                    if self.active_tab == Some(tab_id) {
+                        cx.notify();
+                    }
+                }
+            }
             SessionEvent::HostKey(challenge) => {
                 self.queue_prompt(owner, Prompt::HostKey(challenge), window, cx)
             }
@@ -714,19 +732,26 @@ impl WorkspaceMain {
         let (control, events) = if let Some(opened) = sibling_split {
             opened
         } else {
-            let (host, saved_id) = match &target {
+            let (host, saved_id, jump_host_id, startup_command) = match &target {
                 TabTarget::Saved(id) => {
                     let Some(saved) = self.saved_host(*id) else {
                         return;
                     };
-                    (saved.value.host.clone(), Some(*id))
+                    (
+                        saved.value.host.clone(),
+                        Some(*id),
+                        saved.value.jump_host_id.clone(),
+                        saved.value.startup_command.clone(),
+                    )
                 }
-                TabTarget::AdHoc(host) => ((**host).clone(), None),
+                TabTarget::AdHoc(host) => ((**host).clone(), None, None, None),
             };
             let (control, events) = self.ssh.start(
                 ConnectionRequest {
                     host,
                     saved_id,
+                    jump_host_id,
+                    startup_command,
                     inline_secret: None,
                     probe: false,
                 },
@@ -746,6 +771,8 @@ impl WorkspaceMain {
         pane.control = Some(control);
         pane.frame = None;
         pane.title = None;
+        pane.trace = rsterm::domain::trace::HandshakeTrace::default();
+        pane.trace_expanded = false;
         self.terminal_feedback = None;
         self.focus_pane(pane_id, window, cx);
         self.listen(Owner::Pane(tab_id, pane_id), events, window, cx);

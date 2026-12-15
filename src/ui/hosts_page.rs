@@ -700,14 +700,40 @@ impl WorkspaceMain {
                     })
                     .count();
                 let label = folder_path_names(Some(id), &self.vault.folders).join(" / ");
-                folder_pills = folder_pills.child(self.filter_pill(
-                    ("FolderPill", id as usize + 1),
-                    format!("{label} ({count})"),
-                    Some(IconName::Folder),
-                    self.hosts_page_folder_filter == FolderFilter::Folder(id),
-                    FolderFilter::Folder(id),
-                    cx,
-                ));
+                let owner = cx.entity().downgrade();
+                let owner_settings = owner.clone();
+                folder_pills = folder_pills.child(
+                    self.filter_pill(
+                        ("FolderPill", id as usize + 1),
+                        format!("{label} ({count})"),
+                        Some(IconName::Folder),
+                        self.hosts_page_folder_filter == FolderFilter::Folder(id),
+                        FolderFilter::Folder(id),
+                        cx,
+                    )
+                    .context_menu(move |menu, _, _| {
+                        menu.item(
+                            menu_item(
+                                "New Host in Folder",
+                                &owner,
+                                move |workspace, window, cx| {
+                                    workspace.open_editor_in_folder(id, window, cx);
+                                },
+                            )
+                            .icon(IconName::FolderPlus),
+                        )
+                        .item(
+                            menu_item(
+                                "Folder Settings…",
+                                &owner_settings,
+                                move |workspace, window, cx| {
+                                    workspace.open_folder_settings(id, window, cx);
+                                },
+                            )
+                            .icon(IconName::Settings),
+                        )
+                    }),
+                );
             }
 
             if ungrouped_count > 0 {
@@ -920,16 +946,29 @@ impl WorkspaceMain {
                     None => this.toggle_ungrouped(cx),
                 }))
                 .context_menu(move |menu, _, _| match folder_id {
-                    Some(id) => menu.item(
-                        menu_item(
-                            "New Host in Folder",
-                            &owner,
-                            move |workspace, window, cx| {
-                                workspace.open_editor_in_folder(id, window, cx);
-                            },
+                    Some(id) => {
+                        let owner_settings = owner.clone();
+                        menu.item(
+                            menu_item(
+                                "New Host in Folder",
+                                &owner,
+                                move |workspace, window, cx| {
+                                    workspace.open_editor_in_folder(id, window, cx);
+                                },
+                            )
+                            .icon(IconName::FolderPlus),
                         )
-                        .icon(IconName::FolderPlus),
-                    ),
+                        .item(
+                            menu_item(
+                                "Folder Settings…",
+                                &owner_settings,
+                                move |workspace, window, cx| {
+                                    workspace.open_folder_settings(id, window, cx);
+                                },
+                            )
+                            .icon(IconName::Settings),
+                        )
+                    }
                     None => menu,
                 })
                 .child(icon(glyph, theme.secondary_foreground))
@@ -1025,12 +1064,20 @@ impl WorkspaceMain {
         let theme = cx.theme();
         let id = saved.id;
         let record = &saved.value;
-        let host = &record.host;
+        let effective = self.vault.effective_host(id);
+        let host = effective.as_ref().map_or(&record.host, |e| &e.host);
         let selected = self.hosts_page_selection == Some(id);
         let pinned = record.pinned;
         let accent = host.overrides.accent_color;
         let endpoint = host.endpoint();
         let endpoint_tooltip = SharedString::from(endpoint.clone());
+        let jump_badge = effective
+            .as_ref()
+            .and_then(|e| e.jump_host_id.as_deref())
+            .and_then(|jid| jid.parse::<RecordId>().ok())
+            .and_then(|jid| self.vault.hosts.iter().find(|h| h.id == jid))
+            .map(|h| format!("via {}", h.value.host.alias))
+            .or_else(|| host.proxy_jump.first().map(|spec| format!("via {spec}")));
         let folder_label = record.folder.map(|f| {
             folder_path_names(Some(f), &self.vault.folders)
                 .last()
@@ -1163,6 +1210,7 @@ impl WorkspaceMain {
                             .overflow_hidden()
                             .gap(SPACE_XS)
                             .child(tag(auth_label, cx))
+                            .children(jump_badge.map(|jump| tag(jump, cx)))
                             .children(
                                 folder_label
                                     .filter(|name| !name.is_empty())
@@ -1296,11 +1344,19 @@ impl WorkspaceMain {
         let theme = cx.theme();
         let id = saved.id;
         let record = &saved.value;
-        let host = &record.host;
+        let effective = self.vault.effective_host(id);
+        let host = effective.as_ref().map_or(&record.host, |e| &e.host);
         let selected = self.hosts_page_selection == Some(id);
         let pinned = record.pinned;
         let accent = host.overrides.accent_color;
         let endpoint = host.endpoint();
+        let jump_badge = effective
+            .as_ref()
+            .and_then(|e| e.jump_host_id.as_deref())
+            .and_then(|jid| jid.parse::<RecordId>().ok())
+            .and_then(|jid| self.vault.hosts.iter().find(|h| h.id == jid))
+            .map(|h| format!("via {}", h.value.host.alias))
+            .or_else(|| host.proxy_jump.first().map(|spec| format!("via {spec}")));
         let folder_name = record
             .folder
             .map(|f| folder_path_names(Some(f), &self.vault.folders).join(" / "))
@@ -1359,7 +1415,8 @@ impl WorkspaceMain {
                         )
                         .when(pinned, |cell| {
                             cell.child(icon(IconName::Pin, theme.primary).size(px(12.0)))
-                        }),
+                        })
+                        .children(jump_badge.map(|jump| tag(jump, cx))),
                 )
                 .child(
                     mono(cx)

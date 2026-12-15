@@ -15,6 +15,9 @@ use serde::{Serialize, de::DeserializeOwned};
 use zeroize::Zeroizing;
 
 use crate::domain::{
+    folder::{
+        EffectiveHost, FolderDefaults, JumpChainError, resolve_effective_host, resolve_jump_chain,
+    },
     forward::ForwardRule,
     host::{
         AuthMethod, Folder, Host, HostOverrides, HostPlacement, HostRecord, KnownHostKey,
@@ -63,6 +66,13 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE hosts ADD COLUMN overrides BLOB;",
     "ALTER TABLE hosts ADD COLUMN last_connected_at_ms INTEGER;
      ALTER TABLE hosts ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
+    "CREATE TABLE folder_defaults (
+         folder INTEGER PRIMARY KEY REFERENCES folders(id) ON DELETE CASCADE,
+         payload BLOB NOT NULL
+     );
+     ALTER TABLE hosts ADD COLUMN jump_host_id TEXT;
+     ALTER TABLE hosts ADD COLUMN forward_agent INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE hosts ADD COLUMN startup_command BLOB;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -103,6 +113,7 @@ type Result<T> = std::result::Result<T, VaultError>;
 pub struct VaultSnapshot {
     pub hosts: Vec<Saved<HostRecord>>,
     pub folders: Vec<Saved<Folder>>,
+    pub folder_defaults: HashMap<RecordId, FolderDefaults>,
     pub tags: Vec<Saved<String>>,
     pub snippets: Vec<Saved<Snippet>>,
     pub known_keys: Vec<Saved<KnownHostKey>>,
@@ -126,6 +137,22 @@ impl VaultSnapshot {
             .iter()
             .filter(|tag| ids.contains(&tag.id))
             .map(|tag| tag.value.as_str())
+    }
+
+    pub fn effective_host(&self, id: RecordId) -> Option<EffectiveHost> {
+        let saved = self.hosts.iter().find(|entry| entry.id == id)?;
+        Some(resolve_effective_host(
+            saved,
+            &self.folders,
+            &self.folder_defaults,
+        ))
+    }
+
+    pub fn jump_chain(
+        &self,
+        id: RecordId,
+    ) -> std::result::Result<Vec<EffectiveHost>, JumpChainError> {
+        resolve_jump_chain(id, &self.hosts, &self.folders, &self.folder_defaults)
     }
 }
 
@@ -228,7 +255,7 @@ impl Vault {
         let mut recent = Vec::new();
         let mut hosts = Vec::new();
         let mut statement = tx.prepare(
-            "SELECT id, payload, folder, startup_snippet, last_used, overrides, last_connected_at_ms, pinned FROM hosts ORDER BY last_used DESC, id",
+            "SELECT id, payload, folder, startup_snippet, last_used, overrides, last_connected_at_ms, pinned, jump_host_id, forward_agent, startup_command FROM hosts ORDER BY last_used DESC, id",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
@@ -244,6 +271,18 @@ impl Vault {
             } else {
                 data.host.overrides = data.host.overrides.normalized();
             }
+            let forward_agent = row.get::<_, i64>(9)? != 0 || data.host.forward_agent;
+            data.host.forward_agent = forward_agent;
+            let startup_command = if let Some(blob) = row.get::<_, Option<Vec<u8>>>(10)? {
+                let aad = format!("hosts:{id}:startup_command");
+                let plain = open(&self.cipher, &aad, &blob)?;
+                let cmd: String =
+                    serde_json::from_slice(&plain).map_err(|_| VaultError::Encoding)?;
+                let trimmed = cmd.trim().to_owned();
+                (!trimmed.is_empty()).then_some(trimmed)
+            } else {
+                None
+            };
             if row.get::<_, Option<i64>>(4)?.is_some() {
                 recent.push(id);
             }
@@ -257,13 +296,18 @@ impl Vault {
                     has_secret: data.credential.is_some(),
                     last_connected_at_ms: row.get(6)?,
                     pinned: row.get::<_, i64>(7)? != 0,
+                    jump_host_id: row.get(8)?,
+                    forward_agent,
+                    startup_command,
                 },
             });
         }
         hosts.sort_by_cached_key(|host| host.value.host.alias.to_lowercase());
+        let folder_defaults = load_folder_defaults(&tx, &self.cipher)?;
         Ok(VaultSnapshot {
             hosts,
             folders: folders(&tx, &self.cipher)?,
+            folder_defaults,
             tags,
             snippets: list_records(&tx, &self.cipher, Table::Snippets)?,
             known_keys: list_records(&tx, &self.cipher, Table::KnownKeys)?,
@@ -360,6 +404,26 @@ impl Vault {
         }
 
         let overrides = host.overrides.clone().normalized();
+        let forward_agent = host.forward_agent;
+        let jump_host_id = placement
+            .jump_host_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if let (Some(self_id), Some(jump)) = (id, jump_host_id.as_deref())
+            && jump == self_id.to_string()
+        {
+            return Err(VaultError::Invalid(
+                "A host cannot use itself as a jump host.",
+            ));
+        }
+        let startup_command = placement
+            .startup_command
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let mut host = host;
         host.overrides = HostOverrides::default();
         let data = HostData {
@@ -375,9 +439,32 @@ impl Vault {
             let json = serde_json::to_vec(&overrides).map_err(|_| VaultError::Encoding)?;
             Some(seal(&self.cipher, &aad, &json)?)
         };
+        let startup_command_blob = match startup_command {
+            None => None,
+            Some(cmd) => {
+                let aad = format!("hosts:{id}:startup_command");
+                let json = serde_json::to_vec(&cmd).map_err(|_| VaultError::Encoding)?;
+                Some(seal(&self.cipher, &aad, &json)?)
+            }
+        };
         tx.execute(
-            "UPDATE hosts SET folder = ?1, startup_snippet = ?2, overrides = ?3 WHERE id = ?4",
-            params![folder, placement.startup_snippet, overrides_blob, id],
+            "UPDATE hosts
+             SET folder = ?1,
+                 startup_snippet = ?2,
+                 overrides = ?3,
+                 jump_host_id = ?4,
+                 forward_agent = ?5,
+                 startup_command = ?6
+             WHERE id = ?7",
+            params![
+                folder,
+                placement.startup_snippet,
+                overrides_blob,
+                jump_host_id,
+                i64::from(forward_agent),
+                startup_command_blob,
+                id
+            ],
         )?;
         tx.execute("DELETE FROM host_tags WHERE host = ?1", [id])?;
         for tag in tags {
@@ -511,35 +598,96 @@ impl Vault {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut aliases = list_records::<HostData>(&tx, &self.cipher, Table::Hosts)?
-            .into_iter()
-            .flat_map(|record| {
-                [
-                    Some(folded(&record.value.host.alias)),
-                    record.value.imported_alias,
-                ]
-                .into_iter()
-                .flatten()
-            })
-            .collect::<HashSet<_>>();
+        let existing_records = list_records::<HostData>(&tx, &self.cipher, Table::Hosts)?;
+        let mut alias_to_id = HashMap::<String, RecordId>::new();
+        let mut aliases = HashSet::<String>::new();
+        for record in existing_records {
+            let primary = folded(&record.value.host.alias);
+            alias_to_id.insert(primary.clone(), record.id);
+            aliases.insert(primary);
+            if let Some(imported) = record.value.imported_alias {
+                alias_to_id.entry(imported.clone()).or_insert(record.id);
+                aliases.insert(imported);
+            }
+        }
         let mut report = ImportReport::default();
+        let mut imported_jumps: Vec<(RecordId, String)> = Vec::new();
         for host in hosts {
             validate_host(&host)?;
             let alias = folded(&host.alias);
             if aliases.insert(alias.clone()) {
+                let forward_agent = host.forward_agent;
+                let single_jump = (host.proxy_jump.len() == 1)
+                    .then(|| host.proxy_jump[0].trim().to_owned())
+                    .filter(|spec| {
+                        !spec.is_empty()
+                            && !spec.contains('@')
+                            && !spec.contains(':')
+                            && !spec.eq_ignore_ascii_case("none")
+                    });
                 let data = HostData {
                     host,
                     credential: None,
-                    imported_alias: Some(alias),
+                    imported_alias: Some(alias.clone()),
                 };
-                put_record(&tx, &self.cipher, Table::Hosts, None, &data)?;
+                let new_id = put_record(&tx, &self.cipher, Table::Hosts, None, &data)?;
+                if forward_agent {
+                    tx.execute("UPDATE hosts SET forward_agent = 1 WHERE id = ?1", [new_id])?;
+                }
+                alias_to_id.insert(alias, new_id);
+                if let Some(jump_alias) = single_jump {
+                    imported_jumps.push((new_id, jump_alias));
+                }
                 report.added += 1;
             } else {
                 report.skipped += 1;
             }
         }
+        for (host_id, jump_alias) in imported_jumps {
+            if let Some(&target_id) = alias_to_id.get(&folded(&jump_alias))
+                && target_id != host_id
+            {
+                tx.execute(
+                    "UPDATE hosts SET jump_host_id = ?1 WHERE id = ?2",
+                    params![target_id.to_string(), host_id],
+                )?;
+            }
+        }
         tx.commit()?;
         Ok(report)
+    }
+
+    pub fn save_folder_defaults(
+        &mut self,
+        folder_id: RecordId,
+        defaults: &FolderDefaults,
+    ) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: Option<RecordId> = tx
+            .query_row("SELECT id FROM folders WHERE id = ?1", [folder_id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if exists.is_none() {
+            return Err(VaultError::NotFound);
+        }
+        let clean = defaults.clone().normalized();
+        if clean.is_empty() {
+            tx.execute("DELETE FROM folder_defaults WHERE folder = ?1", [folder_id])?;
+        } else {
+            let aad = format!("folder_defaults:{folder_id}");
+            let json = serde_json::to_vec(&clean).map_err(|_| VaultError::Encoding)?;
+            let sealed = seal(&self.cipher, &aad, &json)?;
+            tx.execute(
+                "INSERT INTO folder_defaults (folder, payload) VALUES (?1, ?2)
+                 ON CONFLICT(folder) DO UPDATE SET payload = excluded.payload",
+                params![folder_id, sealed],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn save_folder(&mut self, id: Option<RecordId>, folder: &Folder) -> Result<RecordId> {
@@ -855,6 +1003,29 @@ impl Table {
     fn aad(self, id: RecordId) -> String {
         format!("{}:{id}", self.name())
     }
+}
+
+fn load_folder_defaults(
+    connection: &Connection,
+    cipher: &XChaCha20Poly1305,
+) -> Result<HashMap<RecordId, FolderDefaults>> {
+    let mut statement =
+        connection.prepare("SELECT folder, payload FROM folder_defaults ORDER BY folder")?;
+    let mut rows = statement.query([])?;
+    let mut map = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let folder_id: RecordId = row.get(0)?;
+        let bytes: Vec<u8> = row.get(1)?;
+        let aad = format!("folder_defaults:{folder_id}");
+        let plain = open(cipher, &aad, &bytes)?;
+        let defaults: FolderDefaults =
+            serde_json::from_slice(&plain).map_err(|_| VaultError::Encoding)?;
+        let clean = defaults.normalized();
+        if !clean.is_empty() {
+            map.insert(folder_id, clean);
+        }
+    }
+    Ok(map)
 }
 
 fn folders(connection: &Connection, cipher: &XChaCha20Poly1305) -> Result<Vec<Saved<Folder>>> {

@@ -282,6 +282,9 @@ mod tests {
                 has_secret: false,
                 last_connected_at_ms,
                 pinned,
+                jump_host_id: None,
+                forward_agent: false,
+                startup_command: None,
             },
         }
     }

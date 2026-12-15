@@ -6,6 +6,7 @@ use gpui_kit::*;
 use rsterm::domain::{
     host::RecordId,
     panes::{Direction, PaneId, PaneTree, SplitAxis},
+    trace::HandshakeTrace,
 };
 use rsterm::ssh::{
     runtime::{ConnectionRequest, ConnectionState, SessionControl},
@@ -29,6 +30,8 @@ pub(in crate::ui) struct SessionPane {
     pub title: Option<String>,
     pub size: TerminalSize,
     pub focus: FocusHandle,
+    pub trace: HandshakeTrace,
+    pub trace_expanded: bool,
     viewport: TerminalViewport,
 }
 
@@ -49,6 +52,8 @@ impl SessionPane {
             title: None,
             size,
             focus: cx.focus_handle(),
+            trace: HandshakeTrace::default(),
+            trace_expanded: false,
             viewport: TerminalViewport::default(),
         }
     }
@@ -212,17 +217,19 @@ impl WorkspaceMain {
         if !self.split_fits(SplitAxis::Horizontal, cx) {
             return;
         }
-        let Some(host) = self
-            .saved_host(host_id)
-            .map(|saved| saved.value.host.clone())
-        else {
+        let Some(saved) = self.saved_host(host_id) else {
             return;
         };
+        let host = saved.value.host.clone();
+        let jump_host_id = saved.value.jump_host_id.clone();
+        let startup_command = saved.value.startup_command.clone();
         let size = self.active_ssh_tab().expect("active split tab").pane().size;
         let (control, events) = self.ssh.start(
             ConnectionRequest {
                 host,
                 saved_id: Some(host_id),
+                jump_host_id,
+                startup_command,
                 inline_secret: None,
                 probe: false,
             },

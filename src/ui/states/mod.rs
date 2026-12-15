@@ -34,6 +34,9 @@ impl StatesReference {
                     has_secret: false,
                     last_connected_at_ms: None,
                     pinned: false,
+                    jump_host_id: None,
+                    forward_agent: false,
+                    startup_command: None,
                 },
             }],
             folders: vec![Saved {

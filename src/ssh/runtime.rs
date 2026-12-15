@@ -16,6 +16,7 @@ use tokio::{
 use crate::{
     domain::{
         host::{Host, KnownHostKey, RecordId},
+        trace::HandshakeTrace,
         transfer::RemotePath,
     },
     storage::keyring::Secret,
@@ -90,6 +91,8 @@ impl SshClient {
 pub struct ConnectionRequest {
     pub host: Host,
     pub saved_id: Option<RecordId>,
+    pub jump_host_id: Option<String>,
+    pub startup_command: Option<String>,
     pub inline_secret: Option<Secret>,
     pub probe: bool,
 }
@@ -182,6 +185,7 @@ pub struct CredentialChallenge {
 
 pub enum SessionEvent {
     State(ConnectionState),
+    Trace(HandshakeTrace),
     HostKey(HostKeyChallenge),
     Credential(CredentialChallenge),
     Clipboard(String),
@@ -353,9 +357,13 @@ impl SshClient {
         let keepalive = self.current_keepalive();
         self.handle.spawn(async move {
             let probe = request.probe;
-            let _ = pane.events.send(SessionEvent::State(ConnectionState::Connecting)).await;
+            let trace = client::TraceCollector::new();
+            let _ = pane
+                .events
+                .send(SessionEvent::State(ConnectionState::Connecting))
+                .await;
             let opened = tokio::select! {
-                result = client::connect(request, vault, keepalive, pane.events.clone()) => Some(result),
+                result = client::connect(request, vault, keepalive, pane.events.clone(), trace.clone()) => Some(result),
                 _ = &mut pane.canceled => None,
             };
             match opened {
@@ -364,9 +372,16 @@ impl SshClient {
                         result = connection.info(initial_size) => result.map(Some),
                         _ = &mut pane.canceled => Ok(None),
                     };
+                    let _ = pane
+                        .events
+                        .send(SessionEvent::Trace(connection.trace.snapshot()))
+                        .await;
                     match result {
                         Ok(Some(info)) => {
-                            let _ = pane.events.send(SessionEvent::State(ConnectionState::Connected(info))).await;
+                            let _ = pane
+                                .events
+                                .send(SessionEvent::State(ConnectionState::Connected(info)))
+                                .await;
                         }
                         Ok(None) => {}
                         Err(error) => finish(&pane.events, Err(error)).await,
@@ -377,7 +392,18 @@ impl SshClient {
                     live.send_replace(Some(Arc::downgrade(&connection)));
                     pane.run(&connection).await;
                 }
-                Some(Err(error)) => finish(&pane.events, Err(error)).await,
+                Some(Err(error)) => {
+                    trace.record(
+                        crate::domain::trace::TraceLevel::Error,
+                        "error",
+                        error.to_string(),
+                    );
+                    let _ = pane
+                        .events
+                        .send(SessionEvent::Trace(trace.snapshot()))
+                        .await;
+                    finish(&pane.events, Err(error)).await;
+                }
                 None => finish(&pane.events, Ok(session::ExitReason::Canceled)).await,
             }
         });

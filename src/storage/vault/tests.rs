@@ -80,6 +80,7 @@ fn vault_reopens_and_authenticates_the_master_key() {
         folder_path: vec!["Private projects".into(), "Operations".into()],
         tags: vec!["Production".into(), "production".into(), "Linux".into()],
         startup_snippet: None,
+        ..HostPlacement::default()
     };
     let id = vault
         .save_host(
@@ -201,6 +202,7 @@ fn hosts_folders_tags_snippets_and_known_keys_support_crud() {
         folder_path: vec!["Team".into(), "Prod".into()],
         tags: vec!["production".into()],
         startup_snippet: Some(snippet_id),
+        ..HostPlacement::default()
     };
     let id = vault
         .save_host(None, host("alpha"), &placement, password(b"original"))
@@ -358,6 +360,7 @@ fn clear_host_secret_retires_credential_without_altering_host() {
         folder_path: vec!["Ops".into()],
         tags: vec!["prod".into()],
         startup_snippet: None,
+        ..HostPlacement::default()
     };
     let id = vault
         .save_host(None, host("edge"), &placement, password(b"top-secret"))
@@ -617,6 +620,7 @@ fn failed_credential_save_rolls_back_host_folder_and_tag_changes() {
         folder_path: vec!["New folder".into()],
         tags: vec!["new tag".into()],
         startup_snippet: None,
+        ..HostPlacement::default()
     };
     assert!(matches!(
         vault.save_host(
@@ -720,7 +724,11 @@ fn host_overrides_migrate_from_v3_and_persist_across_reopen() {
         vault
             .connection
             .execute_batch(
-                "ALTER TABLE hosts DROP COLUMN pinned;
+                "DROP TABLE folder_defaults;
+                 ALTER TABLE hosts DROP COLUMN startup_command;
+                 ALTER TABLE hosts DROP COLUMN forward_agent;
+                 ALTER TABLE hosts DROP COLUMN jump_host_id;
+                 ALTER TABLE hosts DROP COLUMN pinned;
                  ALTER TABLE hosts DROP COLUMN last_connected_at_ms;
                  ALTER TABLE hosts DROP COLUMN overrides;
                  PRAGMA user_version = 3;",
@@ -823,7 +831,11 @@ fn migrates_hosts_table_for_last_connected_and_pinned_and_persists_last_view() {
         vault
             .connection
             .execute_batch(
-                "ALTER TABLE hosts DROP COLUMN pinned;
+                "DROP TABLE folder_defaults;
+                 ALTER TABLE hosts DROP COLUMN startup_command;
+                 ALTER TABLE hosts DROP COLUMN forward_agent;
+                 ALTER TABLE hosts DROP COLUMN jump_host_id;
+                 ALTER TABLE hosts DROP COLUMN pinned;
                  ALTER TABLE hosts DROP COLUMN last_connected_at_ms;
                  PRAGMA user_version = 4;",
             )
@@ -863,4 +875,127 @@ fn migrates_hosts_table_for_last_connected_and_pinned_and_persists_last_view() {
         let updated = vault.snapshot().unwrap();
         assert!(!updated.hosts[0].value.pinned);
     }
+}
+
+#[test]
+fn migrates_v5_to_v6_preserving_hosts_overrides_pins_and_encrypts_folder_defaults_and_startup_cmd()
+{
+    use crate::domain::{folder::FolderDefaults, host::HostOverrides};
+
+    let file = TestDatabase::new();
+    let secrets = Arc::new(MemorySecretStore::default());
+
+    let (folder_id, bastion_id, app_id) = {
+        let mut vault = Vault::open(&file.0, secrets.clone()).unwrap();
+        let mut bastion = host("bastion-v5");
+        bastion.overrides.accent_color = Some(0x3b82f6);
+        let bastion_id = vault
+            .save_host(None, bastion, &HostPlacement::default(), SecretChange::Keep)
+            .unwrap();
+        vault.set_host_pinned(bastion_id, true).unwrap();
+        let app_id = vault
+            .save_host(
+                None,
+                host("app-v5"),
+                &HostPlacement {
+                    folder_path: vec!["Prod".into()],
+                    ..HostPlacement::default()
+                },
+                SecretChange::Keep,
+            )
+            .unwrap();
+        let folder_id = vault.snapshot().unwrap().folders[0].id;
+        vault
+            .connection
+            .execute_batch(
+                "DROP TABLE folder_defaults;
+                 ALTER TABLE hosts DROP COLUMN startup_command;
+                 ALTER TABLE hosts DROP COLUMN forward_agent;
+                 ALTER TABLE hosts DROP COLUMN jump_host_id;
+                 PRAGMA user_version = 5;",
+            )
+            .unwrap();
+        (folder_id, bastion_id, app_id)
+    };
+
+    // Reopen runs Migration #6 cleanly without losing overrides or pins.
+    {
+        let mut vault = Vault::open(&file.0, secrets.clone()).unwrap();
+        let snapshot = vault.snapshot().unwrap();
+        let bastion = snapshot.hosts.iter().find(|h| h.id == bastion_id).unwrap();
+        assert!(bastion.value.pinned);
+        assert_eq!(bastion.value.host.overrides.accent_color, Some(0x3b82f6));
+        assert_eq!(bastion.value.jump_host_id, None);
+        assert_eq!(bastion.value.startup_command, None);
+
+        // Save folder defaults and host jump/agent/startup_command.
+        vault
+            .save_folder_defaults(
+                folder_id,
+                &FolderDefaults {
+                    default_username: Some("prod-ops".into()),
+                    default_port: Some(2222),
+                    default_auth: Some(AuthMethod::Agent),
+                    default_jump_host_id: Some(bastion_id.to_string()),
+                    default_forward_agent: Some(true),
+                    default_startup_command: Some("tmux new-session -A -s prod".into()),
+                    default_overrides: HostOverrides {
+                        accent_color: Some(0xef4444),
+                        ..HostOverrides::default()
+                    },
+                },
+            )
+            .unwrap();
+
+        let mut app = snapshot
+            .hosts
+            .iter()
+            .find(|h| h.id == app_id)
+            .unwrap()
+            .value
+            .host
+            .clone();
+        app.forward_agent = true;
+        vault
+            .save_host(
+                Some(app_id),
+                app,
+                &HostPlacement {
+                    folder_path: vec!["Prod".into()],
+                    jump_host_id: Some(bastion_id.to_string()),
+                    startup_command: Some("cd /srv/app && exec bash".into()),
+                    ..HostPlacement::default()
+                },
+                SecretChange::Keep,
+            )
+            .unwrap();
+    }
+
+    // Verify encrypted blobs on disk contain no plaintext secrets/commands and round-trip cleanly.
+    let raw_db = std::fs::read(&file.0).unwrap();
+    for plaintext in ["prod-ops", "tmux new-session -A -s prod", "cd /srv/app"] {
+        assert!(
+            !raw_db
+                .windows(plaintext.len())
+                .any(|w| w == plaintext.as_bytes()),
+            "expected encrypted storage for {plaintext:?}"
+        );
+    }
+
+    let mut reopened = Vault::open(&file.0, secrets).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    let defaults = snapshot.folder_defaults.get(&folder_id).unwrap();
+    assert_eq!(defaults.default_username.as_deref(), Some("prod-ops"));
+    assert_eq!(defaults.default_port, Some(2222));
+    let app = snapshot.hosts.iter().find(|h| h.id == app_id).unwrap();
+    assert_eq!(app.value.jump_host_id, Some(bastion_id.to_string()));
+    assert!(app.value.forward_agent);
+    assert_eq!(
+        app.value.startup_command.as_deref(),
+        Some("cd /srv/app && exec bash")
+    );
+    let chain = snapshot.jump_chain(app_id).unwrap();
+    assert_eq!(chain.len(), 2);
+    assert_eq!(chain[0].record_id, Some(bastion_id));
+    assert_eq!(chain[1].record_id, Some(app_id));
 }

@@ -1,4 +1,5 @@
 mod components;
+mod folder_editor_drawer;
 mod host_editor_drawer;
 mod host_sidebar;
 mod hosts_page;

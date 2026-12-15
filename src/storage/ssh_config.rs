@@ -258,4 +258,46 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(aliases, ["parent", "normal"]);
     }
+
+    #[test]
+    fn import_links_matching_proxy_jump_aliases_and_preserves_forward_agent() {
+        let text = br#"
+            Host bastion
+                HostName bastion.example.test
+                User jumpuser
+            Host internal-app
+                HostName 10.20.30.40
+                User appuser
+                ProxyJump bastion
+                ForwardAgent yes
+        "#;
+        let parsed = parse_config(&mut text.as_slice(), Path::new("test-home")).unwrap();
+        let mut vault = Vault::in_memory(Arc::new(MemorySecretStore::default())).unwrap();
+        let report = vault.import_hosts(parsed).unwrap();
+        assert_eq!(
+            report,
+            ImportReport {
+                added: 2,
+                skipped: 0
+            }
+        );
+        let snapshot = vault.snapshot().unwrap();
+        let bastion = snapshot
+            .hosts
+            .iter()
+            .find(|h| h.value.host.alias == "bastion")
+            .unwrap();
+        let app = snapshot
+            .hosts
+            .iter()
+            .find(|h| h.value.host.alias == "internal-app")
+            .unwrap();
+        assert_eq!(app.value.jump_host_id, Some(bastion.id.to_string()));
+        assert!(app.value.forward_agent);
+        assert!(app.value.host.forward_agent);
+        let chain = snapshot.jump_chain(app.id).unwrap();
+        assert_eq!(chain.len(), 2);
+        assert_eq!(chain[0].host.alias, "bastion");
+        assert_eq!(chain[1].host.alias, "internal-app");
+    }
 }
