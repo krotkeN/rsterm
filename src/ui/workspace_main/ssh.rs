@@ -51,7 +51,7 @@ pub(super) struct PendingPrompt {
 }
 
 impl WorkspaceMain {
-    pub(super) fn active_ssh_tab(&self) -> Option<&SessionTab> {
+    pub(in crate::ui) fn active_ssh_tab(&self) -> Option<&SessionTab> {
         self.tabs.iter().find(|tab| Some(tab.id) == self.active_tab)
     }
 
@@ -287,9 +287,18 @@ impl WorkspaceMain {
             SessionEvent::State(state) => {
                 match owner {
                     Owner::Pane(tab_id, pane_id) => {
+                        let mut newly_connected_host = None;
                         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id)
                             && let Some(pane) = tab.panes.iter_mut().find(|pane| pane.id == pane_id)
                         {
+                            let was_connected = matches!(pane.state, ConnectionState::Connected(_));
+                            let is_connected = matches!(state, ConnectionState::Connected(_));
+                            if !was_connected
+                                && is_connected
+                                && let TabTarget::Saved(host_id) = pane.target
+                            {
+                                newly_connected_host = Some(host_id);
+                            }
                             if !state.is_open() {
                                 pane.control = None;
                             }
@@ -300,6 +309,9 @@ impl WorkspaceMain {
                             }
                             tab.sftp
                                 .update(cx, |browser, cx| browser.set_online(connected, cx));
+                        }
+                        if let Some(host_id) = newly_connected_host {
+                            self.record_host_connected(host_id, cx);
                         }
                         if self.active_tab == Some(tab_id) {
                             self.open_sftp_if_visible(cx);

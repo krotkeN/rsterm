@@ -32,6 +32,8 @@ impl StatesReference {
                     tags: vec![1, 2],
                     startup_snippet: None,
                     has_secret: false,
+                    last_connected_at_ms: None,
+                    pinned: false,
                 },
             }],
             folders: vec![Saved {

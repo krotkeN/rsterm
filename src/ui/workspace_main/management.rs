@@ -75,7 +75,7 @@ impl SidebarView {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum RecordAction {
+pub(in crate::ui) enum RecordAction {
     ClearSecret(RecordId),
     RevokeKnownKey(RecordId),
     DeleteSnippet(RecordId),
@@ -83,14 +83,14 @@ pub(super) enum RecordAction {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum ManagementRow {
+pub(in crate::ui) enum ManagementRow {
     Credential(RecordId),
     KnownKey(RecordId),
     Snippet(RecordId),
     Forward(RecordId),
 }
 
-pub(super) struct LiveTunnel {
+pub(in crate::ui) struct LiveTunnel {
     pub rule_id: RecordId,
     pub state: TunnelState,
     _control: TunnelControl,
@@ -858,7 +858,7 @@ impl WorkspaceMain {
         self.close_overlay(window, cx);
     }
 
-    pub(super) fn insert_snippet(
+    pub(in crate::ui) fn insert_snippet(
         &mut self,
         id: RecordId,
         window: &mut Window,
@@ -867,7 +867,7 @@ impl WorkspaceMain {
         self.insert_snippet_with(id, self.run_snippets, self.broadcast_snippets, window, cx);
     }
 
-    fn insert_snippet_with(
+    pub(in crate::ui) fn insert_snippet_with(
         &mut self,
         id: RecordId,
         execute: bool,
@@ -923,12 +923,16 @@ impl WorkspaceMain {
         } else {
             Err("Connect to a host before inserting a snippet.")
         };
+        if sent.is_ok() && self.hosts_page_active {
+            self.hosts_page_active = false;
+            self.persist_last_view(false, cx);
+        }
         self.terminal_feedback = sent.err();
         self.active_focus().focus(window, cx);
         cx.notify();
     }
 
-    fn open_snippet_editor(
+    pub(in crate::ui) fn open_snippet_editor(
         &mut self,
         original: Option<Saved<Snippet>>,
         window: &mut Window,
@@ -944,7 +948,7 @@ impl WorkspaceMain {
         self.show_management_editor(editor, window, cx);
     }
 
-    fn open_forward_editor(
+    pub(in crate::ui) fn open_forward_editor(
         &mut self,
         original: Option<Saved<ForwardRule>>,
         window: &mut Window,
@@ -1013,7 +1017,7 @@ impl WorkspaceMain {
         .detach();
     }
 
-    fn start_tunnel(&mut self, rule_id: RecordId, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn start_tunnel(&mut self, rule_id: RecordId, cx: &mut Context<Self>) {
         if self.states_preview {
             return;
         }
@@ -1099,7 +1103,7 @@ impl WorkspaceMain {
         .detach();
     }
 
-    fn stop_tunnel(&mut self, rule_id: RecordId, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn stop_tunnel(&mut self, rule_id: RecordId, cx: &mut Context<Self>) {
         if let Some(tab) = self
             .tabs
             .iter_mut()
@@ -1125,18 +1129,28 @@ impl WorkspaceMain {
         }
     }
 
-    fn edit_host_auth(&mut self, id: RecordId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn edit_host_auth(
+        &mut self,
+        id: RecordId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(record) = self.saved_host(id).cloned() {
             self.show_editor_for(Some(record), None, None, true, window, cx);
         }
     }
 
-    fn toggle_known_key_details(&mut self, id: RecordId, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn toggle_known_key_details(&mut self, id: RecordId, cx: &mut Context<Self>) {
         self.expanded_known_key = (self.expanded_known_key != Some(id)).then_some(id);
         cx.notify();
     }
 
-    fn toggle_forward(&mut self, id: RecordId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn toggle_forward(
+        &mut self,
+        id: RecordId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(saved) = self.vault.forwards.iter().find(|entry| entry.id == id) else {
             return;
         };
@@ -1157,7 +1171,7 @@ impl WorkspaceMain {
         self.open_forward_editor(Some(saved.clone()), window, cx);
     }
 
-    fn select_management_row(
+    pub(in crate::ui) fn select_management_row(
         &mut self,
         row: ManagementRow,
         window: &mut Window,
@@ -1167,7 +1181,11 @@ impl WorkspaceMain {
             self.management_selection = Some(row);
             self.confirm_record = None;
         }
-        self.sidebar_focus.focus(window, cx);
+        if self.hosts_page_active {
+            self.hosts_page_focus.focus(window, cx);
+        } else {
+            self.sidebar_focus.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -1203,7 +1221,7 @@ impl WorkspaceMain {
             }))
     }
 
-    fn ask_record_confirmation(
+    pub(in crate::ui) fn ask_record_confirmation(
         &mut self,
         row: ManagementRow,
         action: RecordAction,
@@ -2197,7 +2215,7 @@ impl WorkspaceMain {
             })
     }
 
-    fn confirm_strip(
+    pub(in crate::ui) fn confirm_strip(
         &self,
         id: (&'static str, usize),
         prompt: &'static str,

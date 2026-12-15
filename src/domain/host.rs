@@ -225,6 +225,8 @@ pub struct HostRecord {
     pub tags: Vec<RecordId>,
     pub startup_snippet: Option<RecordId>,
     pub has_secret: bool,
+    pub last_connected_at_ms: Option<i64>,
+    pub pinned: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

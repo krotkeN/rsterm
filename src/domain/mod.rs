@@ -1,5 +1,6 @@
 pub mod forward;
 pub mod host;
+pub mod hosts_dashboard;
 pub mod navigation;
 pub mod panes;
 pub mod quick_connect;

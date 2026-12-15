@@ -20,7 +20,7 @@ use crate::ui::{
 
 use super::{Overlay, SessionTab, TabTarget, WorkspaceMain, ssh::Owner};
 
-pub(super) struct SessionPane {
+pub(in crate::ui) struct SessionPane {
     pub id: PaneId,
     pub target: TabTarget,
     pub state: ConnectionState,
@@ -102,6 +102,9 @@ impl Render for ResizePreview {
 
 impl WorkspaceMain {
     pub(super) fn active_focus(&self) -> FocusHandle {
+        if self.hosts_page_active {
+            return self.hosts_page_focus.clone();
+        }
         self.active_ssh_tab().map_or_else(
             || self.terminal_focus.clone(),
             |tab| tab.pane().focus.clone(),

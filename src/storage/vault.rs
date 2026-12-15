@@ -61,6 +61,8 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE port_forwards (id INTEGER PRIMARY KEY AUTOINCREMENT, payload BLOB NOT NULL);",
     "CREATE TABLE app_settings (key TEXT PRIMARY KEY, payload BLOB NOT NULL);",
     "ALTER TABLE hosts ADD COLUMN overrides BLOB;",
+    "ALTER TABLE hosts ADD COLUMN last_connected_at_ms INTEGER;
+     ALTER TABLE hosts ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -226,7 +228,7 @@ impl Vault {
         let mut recent = Vec::new();
         let mut hosts = Vec::new();
         let mut statement = tx.prepare(
-            "SELECT id, payload, folder, startup_snippet, last_used, overrides FROM hosts ORDER BY last_used DESC, id",
+            "SELECT id, payload, folder, startup_snippet, last_used, overrides, last_connected_at_ms, pinned FROM hosts ORDER BY last_used DESC, id",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
@@ -253,6 +255,8 @@ impl Vault {
                     tags: links.remove(&id).unwrap_or_default(),
                     startup_snippet: row.get(3)?,
                     has_secret: data.credential.is_some(),
+                    last_connected_at_ms: row.get(6)?,
+                    pinned: row.get::<_, i64>(7)? != 0,
                 },
             });
         }
@@ -480,6 +484,25 @@ impl Vault {
         let changed = self.connection.execute(
             "UPDATE hosts SET last_used = (SELECT COALESCE(MAX(last_used), 0) + 1 FROM hosts) WHERE id = ?1",
             [id],
+        )?;
+        require_changed(changed)
+    }
+
+    pub fn mark_host_connected(&self, id: RecordId, connected_at_ms: i64) -> Result<()> {
+        let changed = self.connection.execute(
+            "UPDATE hosts
+             SET last_connected_at_ms = ?1,
+                 last_used = (SELECT COALESCE(MAX(last_used), 0) + 1 FROM hosts)
+             WHERE id = ?2",
+            params![connected_at_ms, id],
+        )?;
+        require_changed(changed)
+    }
+
+    pub fn set_host_pinned(&self, id: RecordId, pinned: bool) -> Result<()> {
+        let changed = self.connection.execute(
+            "UPDATE hosts SET pinned = ?1 WHERE id = ?2",
+            params![i64::from(pinned), id],
         )?;
         require_changed(changed)
     }
@@ -761,6 +784,34 @@ impl Vault {
         )?;
         // Keep legacy key synchronized for backwards-compatible readers.
         self.save_terminal_font_size(normalized.font_size)?;
+        Ok(())
+    }
+
+    pub fn last_active_view_hosts_page(&self) -> Result<Option<bool>> {
+        let payload: Option<Vec<u8>> = self
+            .connection
+            .query_row(
+                "SELECT payload FROM app_settings WHERE key = 'last_view_hosts_page'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        payload
+            .map(|bytes| {
+                let plain = open(&self.cipher, "app_settings:last_view_hosts_page", &bytes)?;
+                serde_json::from_slice(&plain).map_err(|_| VaultError::Encoding)
+            })
+            .transpose()
+    }
+
+    pub fn save_last_active_view_hosts_page(&mut self, hosts_page: bool) -> Result<()> {
+        let plain = serde_json::to_vec(&hosts_page).map_err(|_| VaultError::Encoding)?;
+        let payload = seal(&self.cipher, "app_settings:last_view_hosts_page", &plain)?;
+        self.connection.execute(
+            "INSERT INTO app_settings (key, payload) VALUES ('last_view_hosts_page', ?1)
+             ON CONFLICT(key) DO UPDATE SET payload = excluded.payload",
+            [payload],
+        )?;
         Ok(())
     }
 }

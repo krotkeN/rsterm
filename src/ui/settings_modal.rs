@@ -13,9 +13,10 @@ use gpui_kit::*;
 use rsterm::domain::{
     settings::{
         AppSettings, CtrlDBehavior, DEFAULT_TERMINAL_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY,
-        MAX_KEEPALIVE_SECONDS, MAX_SCROLLBACK_LINES, MAX_TERMINAL_LINE_HEIGHT, MAX_UI_FONT_SIZE,
-        MIN_SCROLLBACK_LINES, MIN_TERMINAL_LINE_HEIGHT, MIN_UI_FONT_SIZE, Osc52Mode, SftpDockSide,
-        TerminalCursorStyle, export_settings_json, import_settings_json, resolve_font_family,
+        HostNavigationMode, MAX_KEEPALIVE_SECONDS, MAX_SCROLLBACK_LINES, MAX_TERMINAL_LINE_HEIGHT,
+        MAX_UI_FONT_SIZE, MIN_SCROLLBACK_LINES, MIN_TERMINAL_LINE_HEIGHT, MIN_UI_FONT_SIZE,
+        Osc52Mode, SftpDockSide, StartupView, TerminalCursorStyle, export_settings_json,
+        import_settings_json, resolve_font_family,
     },
     theme::{
         ThemeDefinition, all_themes, export_theme_json, import_theme_json, is_builtin_theme_id,
@@ -87,7 +88,7 @@ impl SettingsCategory {
 }
 
 pub enum SettingsModalEvent {
-    Changed(AppSettings),
+    Changed(Box<AppSettings>),
     Closed,
 }
 
@@ -344,7 +345,7 @@ impl SettingsModal {
         self.settings = self.settings.clone().normalized();
         self.status_banner = None;
         self.confirm_reset = false;
-        cx.emit(SettingsModalEvent::Changed(self.settings.clone()));
+        cx.emit(SettingsModalEvent::Changed(Box::new(self.settings.clone())));
         cx.notify();
     }
 
@@ -419,7 +420,7 @@ impl SettingsModal {
         let defaults = AppSettings::default();
         self.sync_external(defaults.clone(), window, cx);
         self.status_banner = Some(("Settings restored to defaults.".into(), false));
-        cx.emit(SettingsModalEvent::Changed(defaults));
+        cx.emit(SettingsModalEvent::Changed(Box::new(defaults)));
         cx.notify();
     }
 
@@ -515,7 +516,7 @@ impl SettingsModal {
                                 format!("Imported settings from {}.", path.display()).into(),
                                 false,
                             ));
-                            cx.emit(SettingsModalEvent::Changed(imported));
+                            cx.emit(SettingsModalEvent::Changed(Box::new(imported)));
                         }
                         Err(message) => {
                             modal.status_banner = Some((message.into(), true));
@@ -629,7 +630,9 @@ impl SettingsModal {
                                 .into(),
                                 false,
                             ));
-                            cx.emit(SettingsModalEvent::Changed(modal.settings.clone()));
+                            cx.emit(SettingsModalEvent::Changed(Box::new(
+                                modal.settings.clone(),
+                            )));
                         }
                         Err(message) => {
                             modal.status_banner = Some((message.into(), true));
@@ -651,7 +654,7 @@ impl SettingsModal {
             self.settings = self.settings.clone().normalized();
             self.refresh_theme_and_font_selects(window, cx);
             self.status_banner = Some(("Removed custom theme.".into(), false));
-            cx.emit(SettingsModalEvent::Changed(self.settings.clone()));
+            cx.emit(SettingsModalEvent::Changed(Box::new(self.settings.clone())));
             cx.notify();
         }
     }
@@ -693,7 +696,45 @@ impl SettingsModal {
         let modules = &ws.sidebar_modules;
         column()
             .gap(SPACE_MD)
-            .child(section_heading("Panels & Chrome", cx))
+            .child(section_heading("Startup & Navigation", cx))
+            .child(setting_row(
+                "On Startup",
+                "Choose whether rsterm opens onto the Hosts dashboard, the session workspace, or restores your last view.",
+                segmented_control(
+                    "SettingsStartupView",
+                    &[
+                        ("Hosts Page", StartupView::HostsPage),
+                        ("Workspace", StartupView::Workspace),
+                        ("Restore Last", StartupView::RestoreLast),
+                    ],
+                    self.settings.startup_view,
+                    cx,
+                    |value, this, _, cx| {
+                        this.update_settings(cx, |s| s.startup_view = value);
+                    },
+                ),
+                cx,
+            ))
+            .child(separator(cx))
+            .child(setting_row(
+                "Host Navigation Mode",
+                "Use a pinned Hosts tab, the left host sidebar, or both.",
+                segmented_control(
+                    "SettingsHostNavigationMode",
+                    &[
+                        ("Hosts Tab", HostNavigationMode::HostsTabOnly),
+                        ("Sidebar", HostNavigationMode::SidebarOnly),
+                        ("Both", HostNavigationMode::Both),
+                    ],
+                    self.settings.host_navigation_mode,
+                    cx,
+                    |value, this, _, cx| {
+                        this.update_settings(cx, |s| s.host_navigation_mode = value);
+                    },
+                ),
+                cx,
+            ))
+            .child(div().pt(SPACE_SM).child(section_heading("Panels & Chrome", cx)))
             .child(setting_row(
                 "Show Host Sidebar",
                 "Display the left sidebar containing hosts, keychain, snippets, and port forwards.",
@@ -1882,6 +1923,7 @@ fn shortcut_cheatsheet(settings: &AppSettings) -> Vec<(&'static str, &'static st
     if cfg!(target_os = "macos") {
         vec![
             ("Quick Connect / New Tab", "Cmd+K / Cmd+T"),
+            ("Open Hosts / Vault Page", "Cmd+Shift+H"),
             ("Open Settings", "Cmd+,"),
             ("Toggle Host Sidebar", "Cmd+B"),
             ("Toggle SFTP Browser", "Cmd+Shift+E"),
@@ -1903,7 +1945,7 @@ fn shortcut_cheatsheet(settings: &AppSettings) -> Vec<(&'static str, &'static st
     } else {
         let split_h = match settings.ctrl_d_behavior {
             CtrlDBehavior::SplitPaneHorizontal => "Ctrl+D",
-            CtrlDBehavior::SendShellEof => "Ctrl+Shift+H / Header",
+            CtrlDBehavior::SendShellEof => "Ctrl+Alt+H / Header",
         };
         let eof = match settings.ctrl_d_behavior {
             CtrlDBehavior::SplitPaneHorizontal => "Ctrl+Alt+D",
@@ -1911,6 +1953,7 @@ fn shortcut_cheatsheet(settings: &AppSettings) -> Vec<(&'static str, &'static st
         };
         vec![
             ("Quick Connect / New Tab", "Ctrl+Shift+K / Ctrl+Shift+T"),
+            ("Open Hosts / Vault Page", "Ctrl+Shift+H"),
             ("Open Settings", "Ctrl+,"),
             ("Toggle Host Sidebar", "Ctrl+Shift+B"),
             ("Toggle SFTP Browser", "Ctrl+Shift+E"),

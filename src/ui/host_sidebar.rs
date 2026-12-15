@@ -580,54 +580,71 @@ impl<'a> HostTree<'a> {
                         this.highlight_saved_host(id, window, cx);
                     }),
                 )
-                .context_menu(move |menu, _, _| {
-                    menu.item(
-                        menu_item("Connect", &owner, move |workspace, window, cx| {
-                            workspace.connect_saved_host(id, window, cx);
-                        })
-                        .icon(IconName::Play),
-                    )
-                    .item(
-                        menu_item(
-                            "Connect in Split Pane",
-                            &owner,
-                            move |workspace, window, cx| {
-                                workspace.connect_host_in_split(id, window, cx);
-                            },
+                .context_menu({
+                    let pinned = saved.value.pinned;
+                    move |menu, _, _| {
+                        menu.item(
+                            menu_item("Connect", &owner, move |workspace, window, cx| {
+                                workspace.connect_saved_host(id, window, cx);
+                            })
+                            .icon(IconName::Play),
                         )
-                        .icon(IconName::Columns2),
-                    )
-                    .separator()
-                    .item(
-                        menu_item("Edit Host", &owner, move |workspace, window, cx| {
-                            workspace.edit_saved_host(id, window, cx);
-                        })
-                        .icon(IconName::Pencil),
-                    )
-                    .item(
-                        menu_item("Duplicate Host", &owner, move |workspace, _, cx| {
-                            workspace.duplicate_saved_host(id, cx);
-                        })
-                        .icon(IconName::Copy),
-                    )
-                    .item(
-                        menu_item("Copy SSH Command", &owner, move |workspace, _, cx| {
-                            if let Some(host) = workspace.saved_host(id) {
-                                let command =
-                                    host.value.host.ssh_command(cfg!(target_os = "windows"));
-                                cx.write_to_clipboard(ClipboardItem::new_string(command));
-                            }
-                        })
-                        .icon(IconName::Terminal),
-                    )
-                    .separator()
-                    .item(
-                        menu_item("Delete Host", &owner, move |workspace, window, cx| {
-                            workspace.request_delete_host(id, window, cx);
-                        })
-                        .icon(IconName::Trash)
-                        .danger(),
-                    )
+                        .item(
+                            menu_item(
+                                "Connect in Split Pane",
+                                &owner,
+                                move |workspace, window, cx| {
+                                    workspace.connect_host_in_split(id, window, cx);
+                                },
+                            )
+                            .icon(IconName::Columns2),
+                        )
+                        .separator()
+                        .item(
+                            menu_item(
+                                if pinned { "Unpin Host" } else { "Pin Host" },
+                                &owner,
+                                move |workspace, _, cx| {
+                                    workspace.toggle_host_pinned(id, cx);
+                                },
+                            )
+                            .icon(if pinned {
+                                IconName::PinOff
+                            } else {
+                                IconName::Pin
+                            }),
+                        )
+                        .item(
+                            menu_item("Edit Host", &owner, move |workspace, window, cx| {
+                                workspace.edit_saved_host(id, window, cx);
+                            })
+                            .icon(IconName::Pencil),
+                        )
+                        .item(
+                            menu_item("Duplicate Host", &owner, move |workspace, _, cx| {
+                                workspace.duplicate_saved_host(id, cx);
+                            })
+                            .icon(IconName::Copy),
+                        )
+                        .item(
+                            menu_item("Copy SSH Command", &owner, move |workspace, _, cx| {
+                                if let Some(host) = workspace.saved_host(id) {
+                                    let command =
+                                        host.value.host.ssh_command(cfg!(target_os = "windows"));
+                                    cx.write_to_clipboard(ClipboardItem::new_string(command));
+                                }
+                            })
+                            .icon(IconName::Terminal),
+                        )
+                        .separator()
+                        .item(
+                            menu_item("Delete Host", &owner, move |workspace, window, cx| {
+                                workspace.request_delete_host(id, window, cx);
+                            })
+                            .icon(IconName::Trash)
+                            .danger(),
+                        )
+                    }
                 })
             }))
             .children((!subfolders.is_empty()).then(|| column().pl(SPACE_SM).children(subfolders)))

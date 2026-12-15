@@ -12,6 +12,31 @@ use crate::domain::{
     transfer::RemotePath,
 };
 
+/// Minimum width (in logical px) for each card in the Hosts Page grid view.
+pub const HOSTS_GRID_MIN_CARD_WIDTH: f32 = 260.0;
+/// Uniform gap (in logical px) between cards in the Hosts Page grid view.
+pub const HOSTS_GRID_GAP: f32 = 12.0;
+
+/// Computes the responsive column count (`>= 1`) for the Hosts Page card grid so every
+/// card retains at least `min_card_width` logical pixels with `gap` pixels between columns.
+pub fn hosts_grid_columns(available_width: f32, min_card_width: f32, gap: f32) -> usize {
+    if !available_width.is_finite() || available_width <= 0.0 {
+        return 1;
+    }
+    let min_card = if min_card_width.is_finite() && min_card_width > 0.0 {
+        min_card_width
+    } else {
+        HOSTS_GRID_MIN_CARD_WIDTH
+    };
+    let gap = if gap.is_finite() && gap >= 0.0 {
+        gap
+    } else {
+        0.0
+    };
+    let count = ((available_width + gap) / (min_card + gap)).floor() as isize;
+    count.max(1) as usize
+}
+
 /// Resolved pixel dimensions for the top-level workspace panes (`HostSidebar`, center `TerminalPane`,
 /// and `SftpPane`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -686,6 +711,46 @@ mod tests {
             compacted_short
                 .iter()
                 .all(|seg| matches!(seg, BreadcrumbSegment::Path { .. }))
+        );
+    }
+
+    #[test]
+    fn hosts_grid_columns_scales_responsively_and_never_drops_below_one() {
+        assert_eq!(
+            hosts_grid_columns(0.0, HOSTS_GRID_MIN_CARD_WIDTH, HOSTS_GRID_GAP),
+            1
+        );
+        assert_eq!(
+            hosts_grid_columns(f32::NAN, HOSTS_GRID_MIN_CARD_WIDTH, HOSTS_GRID_GAP),
+            1
+        );
+        assert_eq!(
+            hosts_grid_columns(259.0, HOSTS_GRID_MIN_CARD_WIDTH, HOSTS_GRID_GAP),
+            1
+        );
+        assert_eq!(
+            hosts_grid_columns(531.0, HOSTS_GRID_MIN_CARD_WIDTH, HOSTS_GRID_GAP),
+            1
+        );
+        // 260 * 2 + 12 = 532 -> 2 columns
+        assert_eq!(
+            hosts_grid_columns(532.0, HOSTS_GRID_MIN_CARD_WIDTH, HOSTS_GRID_GAP),
+            2
+        );
+        // 260 * 3 + 24 = 804 -> 3 columns
+        assert_eq!(
+            hosts_grid_columns(804.0, HOSTS_GRID_MIN_CARD_WIDTH, HOSTS_GRID_GAP),
+            3
+        );
+        // 260 * 4 + 36 = 1076 -> 4 columns
+        assert_eq!(
+            hosts_grid_columns(1076.0, HOSTS_GRID_MIN_CARD_WIDTH, HOSTS_GRID_GAP),
+            4
+        );
+        // 260 * 5 + 48 = 1348 -> 5 columns
+        assert_eq!(
+            hosts_grid_columns(1348.0, HOSTS_GRID_MIN_CARD_WIDTH, HOSTS_GRID_GAP),
+            5
         );
     }
 }

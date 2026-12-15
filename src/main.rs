@@ -105,8 +105,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let states_preview = std::env::args_os()
         .skip(1)
         .any(|arg| arg == "--preview-states");
-    let (saved_window, mut settings) = if states_preview {
-        (None, AppSettings::default())
+    let (saved_window, mut settings, last_view_hosts_page) = if states_preview {
+        (None, AppSettings::default(), None)
     } else {
         load_saved_startup_settings(vault_path.as_deref())
     };
@@ -174,7 +174,15 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 cx,
                 move |window, cx| {
                     cx.new(|cx| {
-                        WorkspaceMain::new(states_preview, vault_path, settings, ssh, window, cx)
+                        WorkspaceMain::new(
+                            states_preview,
+                            vault_path,
+                            settings,
+                            last_view_hosts_page,
+                            ssh,
+                            window,
+                            cx,
+                        )
                     })
                 },
             )
@@ -185,11 +193,13 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
 }
 
-fn load_saved_startup_settings(vault_path: Option<&Path>) -> (Option<WindowState>, AppSettings) {
+fn load_saved_startup_settings(
+    vault_path: Option<&Path>,
+) -> (Option<WindowState>, AppSettings, Option<bool>) {
     let vault = match vault_path {
         Some(path) => {
             if !path.exists() {
-                return (None, AppSettings::default());
+                return (None, AppSettings::default(), None);
             }
             Vault::open_native_at(path).ok()
         }
@@ -199,11 +209,12 @@ fn load_saved_startup_settings(vault_path: Option<&Path>) -> (Option<WindowState
             .and_then(|_| Vault::open_native().ok()),
     };
     let Some(vault) = vault else {
-        return (None, AppSettings::default());
+        return (None, AppSettings::default(), None);
     };
     let window = vault.window_state().ok().flatten();
     let settings = vault.app_settings().unwrap_or_default();
-    (window, settings)
+    let last_view_hosts_page = vault.last_active_view_hosts_page().ok().flatten();
+    (window, settings, last_view_hosts_page)
 }
 
 fn from_gpui_bounds(bounds: Bounds<Pixels>) -> Rect {

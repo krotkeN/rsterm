@@ -5,7 +5,7 @@ use gpui_kit::*;
 
 use crate::theme::metrics::CHROME_BAR_HEIGHT;
 use crate::theme::tokens::{SPACE_MD, SPACE_SM, SPACE_XS};
-use crate::ui::{HAIRLINE, dot, icon_button, mono, row};
+use crate::ui::{HAIRLINE, dot, icon, icon_button, mono, row};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui) enum TabItemState {
@@ -97,5 +97,44 @@ impl TabItem {
             cx,
         )
         .tooltip(|window, cx| Tooltip::new("Close Tab").build(window, cx))
+    }
+
+    pub fn hosts_tab(active: bool, cx: &App) -> Stateful<Div> {
+        let theme = cx.theme();
+        let hover_bg = theme.popover;
+        let icon_color = if active {
+            theme.primary
+        } else {
+            theme.secondary_foreground
+        };
+        let text_color = if active {
+            theme.tab_active_foreground
+        } else {
+            theme.foreground
+        };
+        row()
+            .id("HostsPageTab")
+            .h(CHROME_BAR_HEIGHT)
+            .flex_shrink_0()
+            .gap(SPACE_SM)
+            .px(SPACE_MD)
+            .cursor_pointer()
+            .when_else(
+                active,
+                |tab| {
+                    tab.bg(theme.tab_active)
+                        .border_t(px(2.0))
+                        .border_color(theme.ring)
+                },
+                |tab| tab.bg(theme.sidebar).hover(move |style| style.bg(hover_bg)),
+            )
+            .child(icon(IconName::Server, icon_color))
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .text_color(text_color)
+                    .when(active, |label| label.font_weight(FontWeight::MEDIUM))
+                    .child("Hosts"),
+            )
     }
 }

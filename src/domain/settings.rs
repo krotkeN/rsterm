@@ -117,6 +117,63 @@ pub enum SidebarSection {
     Forwards,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupView {
+    #[default]
+    HostsPage,
+    Workspace,
+    RestoreLast,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostNavigationMode {
+    HostsTabOnly,
+    SidebarOnly,
+    #[default]
+    Both,
+}
+
+impl HostNavigationMode {
+    pub fn shows_hosts_tab(self) -> bool {
+        matches!(self, Self::HostsTabOnly | Self::Both)
+    }
+
+    pub fn sidebar_default_open(self) -> bool {
+        matches!(self, Self::SidebarOnly | Self::Both)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostsPageLayout {
+    #[default]
+    Grid,
+    List,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostsPageSort {
+    #[default]
+    Name,
+    Recent,
+    Folder,
+}
+
+impl HostsPageSort {
+    pub const ALL: [Self; 3] = [Self::Name, Self::Recent, Self::Folder];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Recent => "Recent",
+            Self::Folder => "Folder",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolbarVisibility {
@@ -238,6 +295,11 @@ pub struct AppSettings {
     pub osc7_follow_sftp: bool,
     pub visual_bell: bool,
     pub audible_bell: bool,
+    // Startup & Navigation
+    pub startup_view: StartupView,
+    pub host_navigation_mode: HostNavigationMode,
+    pub hosts_page_layout: HostsPageLayout,
+    pub hosts_page_sort: HostsPageSort,
     // Layout & Modular Workspace
     /// Custom user-dragged `HostSidebar` width (`None` uses the symmetrical equal-pane default).
     pub sidebar_width: Option<f32>,
@@ -277,6 +339,10 @@ impl Default for AppSettings {
             osc7_follow_sftp: true,
             visual_bell: true,
             audible_bell: false,
+            startup_view: StartupView::HostsPage,
+            host_navigation_mode: HostNavigationMode::Both,
+            hosts_page_layout: HostsPageLayout::Grid,
+            hosts_page_sort: HostsPageSort::Name,
             sidebar_width: None,
             sidebar_open: true,
             sftp_pane_size: None,
@@ -427,6 +493,18 @@ impl AppSettings {
             TerminalColorScheme::FollowAppTheme => app_is_dark,
             TerminalColorScheme::RstermDark => true,
             TerminalColorScheme::RstermLight => false,
+        }
+    }
+
+    /// Resolves whether a fresh launch should open directly onto the full-canvas Hosts Page.
+    pub fn starts_on_hosts_page(&self, last_was_hosts_page: Option<bool>) -> bool {
+        if !self.host_navigation_mode.shows_hosts_tab() {
+            return false;
+        }
+        match self.startup_view {
+            StartupView::HostsPage => true,
+            StartupView::Workspace => false,
+            StartupView::RestoreLast => last_was_hosts_page.unwrap_or(true),
         }
     }
 }
@@ -1004,5 +1082,56 @@ mod tests {
         assert_eq!(imported.terminal_font_family, "Cascadia Mono");
         assert_eq!(imported.terminal_line_height, 1.35);
         assert!(!imported.terminal_ligatures);
+    }
+
+    #[test]
+    fn startup_view_and_host_navigation_mode_round_trip_and_resolve_launch_view() {
+        let defaults = AppSettings::default();
+        assert_eq!(defaults.startup_view, StartupView::HostsPage);
+        assert_eq!(defaults.host_navigation_mode, HostNavigationMode::Both);
+        assert_eq!(defaults.hosts_page_layout, HostsPageLayout::Grid);
+        assert_eq!(defaults.hosts_page_sort, HostsPageSort::Name);
+        assert!(defaults.starts_on_hosts_page(None));
+        assert!(defaults.starts_on_hosts_page(Some(false)));
+
+        let custom = AppSettings {
+            startup_view: StartupView::RestoreLast,
+            host_navigation_mode: HostNavigationMode::HostsTabOnly,
+            hosts_page_layout: HostsPageLayout::List,
+            hosts_page_sort: HostsPageSort::Recent,
+            ..AppSettings::default()
+        };
+        let json = export_settings_json(&custom).expect("export startup/nav settings");
+        let imported = import_settings_json(&json).expect("import startup/nav settings");
+        assert_eq!(imported.startup_view, StartupView::RestoreLast);
+        assert_eq!(
+            imported.host_navigation_mode,
+            HostNavigationMode::HostsTabOnly
+        );
+        assert_eq!(imported.hosts_page_layout, HostsPageLayout::List);
+        assert_eq!(imported.hosts_page_sort, HostsPageSort::Recent);
+
+        // RestoreLast honors persisted last view when Hosts tab is enabled.
+        assert!(imported.starts_on_hosts_page(None));
+        assert!(imported.starts_on_hosts_page(Some(true)));
+        assert!(!imported.starts_on_hosts_page(Some(false)));
+
+        // Workspace startup never opens Hosts Page initially.
+        let workspace_first = AppSettings {
+            startup_view: StartupView::Workspace,
+            host_navigation_mode: HostNavigationMode::Both,
+            ..AppSettings::default()
+        };
+        assert!(!workspace_first.starts_on_hosts_page(Some(true)));
+
+        // SidebarOnly disables Hosts Page regardless of startup_view.
+        let sidebar_only = AppSettings {
+            startup_view: StartupView::HostsPage,
+            host_navigation_mode: HostNavigationMode::SidebarOnly,
+            ..AppSettings::default()
+        };
+        assert!(!sidebar_only.host_navigation_mode.shows_hosts_tab());
+        assert!(!sidebar_only.starts_on_hosts_page(Some(true)));
+        assert!(!sidebar_only.starts_on_hosts_page(None));
     }
 }

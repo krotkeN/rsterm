@@ -720,7 +720,9 @@ fn host_overrides_migrate_from_v3_and_persist_across_reopen() {
         vault
             .connection
             .execute_batch(
-                "ALTER TABLE hosts DROP COLUMN overrides;
+                "ALTER TABLE hosts DROP COLUMN pinned;
+                 ALTER TABLE hosts DROP COLUMN last_connected_at_ms;
+                 ALTER TABLE hosts DROP COLUMN overrides;
                  PRAGMA user_version = 3;",
             )
             .unwrap();
@@ -799,5 +801,66 @@ fn host_overrides_migrate_from_v3_and_persist_across_reopen() {
             )
             .unwrap();
         assert!(cleared_blob.is_none());
+    }
+}
+
+#[test]
+fn migrates_hosts_table_for_last_connected_and_pinned_and_persists_last_view() {
+    let file = TestDatabase::new();
+    let secrets = Arc::new(MemorySecretStore::default());
+
+    // Simulate a pre-Pass-11 schema v4 database without `last_connected_at_ms` or `pinned`.
+    let existing_id = {
+        let mut vault = Vault::open(&file.0, secrets.clone()).unwrap();
+        let id = vault
+            .save_host(
+                None,
+                host("legacy-dashboard-host"),
+                &HostPlacement::default(),
+                SecretChange::Keep,
+            )
+            .unwrap();
+        vault
+            .connection
+            .execute_batch(
+                "ALTER TABLE hosts DROP COLUMN pinned;
+                 ALTER TABLE hosts DROP COLUMN last_connected_at_ms;
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        id
+    };
+
+    // Reopening applies Migration #5 cleanly, defaulting existing hosts to unpinned and never connected.
+    {
+        let mut vault = Vault::open(&file.0, secrets.clone()).unwrap();
+        let snapshot = vault.snapshot().unwrap();
+        assert_eq!(snapshot.hosts.len(), 1);
+        assert_eq!(snapshot.hosts[0].id, existing_id);
+        assert_eq!(snapshot.hosts[0].value.last_connected_at_ms, None);
+        assert!(!snapshot.hosts[0].value.pinned);
+
+        vault
+            .mark_host_connected(existing_id, 1_760_000_123_456)
+            .unwrap();
+        vault.set_host_pinned(existing_id, true).unwrap();
+        vault.save_last_active_view_hosts_page(false).unwrap();
+    }
+
+    // Reopen and verify all three persisted cleanly across restart.
+    {
+        let mut vault = Vault::open(&file.0, secrets.clone()).unwrap();
+        let snapshot = vault.snapshot().unwrap();
+        assert_eq!(
+            snapshot.hosts[0].value.last_connected_at_ms,
+            Some(1_760_000_123_456)
+        );
+        assert!(snapshot.hosts[0].value.pinned);
+        assert_eq!(snapshot.recent, [existing_id]);
+        assert_eq!(vault.last_active_view_hosts_page().unwrap(), Some(false));
+
+        vault.set_host_pinned(existing_id, false).unwrap();
+        let updated = vault.snapshot().unwrap();
+        assert!(!updated.hosts[0].value.pinned);
     }
 }

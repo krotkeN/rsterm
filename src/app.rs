@@ -12,12 +12,18 @@ pub fn mouse_history(button: MouseButton) -> Option<HistoryDirection> {
 pub const WORKSPACE_CONTEXT: &str = "WorkspaceMain";
 pub const QUICK_CONNECT_CONTEXT: &str = "QuickConnectPalette";
 pub const HOST_SIDEBAR_CONTEXT: &str = "HostSidebar";
+pub const HOSTS_PAGE_CONTEXT: &str = "HostsPage";
 pub const TERMINAL_CONTEXT: &str = "SshTerminal";
 pub const TERMINAL_SEARCH_CONTEXT: &str = "TerminalSearch";
 
 actions!(
     workspace,
     [
+        OpenHostsPage,
+        ClearHostsSearch,
+        HostsPagePrevious,
+        HostsPageNext,
+        HostsPageConnect,
         ToggleHostSidebar,
         ToggleSftpPane,
         ToggleQuickConnect,
@@ -113,14 +119,19 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(shortcut!("t"), ToggleQuickConnect, workspace_shortcut),
         KeyBinding::new(shortcut!("n"), AddHost, workspace_shortcut),
         KeyBinding::new(shortcut!("shift-l"), ToggleTheme, context),
-        KeyBinding::new(shortcut!("shift-h"), EditHost, context),
+        KeyBinding::new(shortcut!("shift-h"), OpenHostsPage, context),
+        KeyBinding::new(shortcut!("alt-e"), EditHost, context),
         KeyBinding::new(shortcut!(","), OpenSettings, context),
         KeyBinding::new(shortcut!("w"), CloseSession, context),
+        KeyBinding::new("escape", ClearHostsSearch, Some("HostsPage")),
+        KeyBinding::new("up", HostsPagePrevious, Some("HostsPage")),
+        KeyBinding::new("down", HostsPageNext, Some("HostsPage")),
+        KeyBinding::new("enter", HostsPageConnect, Some("HostsPage && !Input")),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-d"
             } else {
-                "ctrl-shift-h"
+                "ctrl-alt-h"
             },
             SplitHorizontal,
             Some(TERMINAL_CONTEXT),

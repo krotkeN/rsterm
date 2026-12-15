@@ -7,25 +7,27 @@ use std::{
     collections::{HashSet, VecDeque},
     path::PathBuf,
     rc::Rc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, ThemeMode, WindowExt as _,
+    ActiveTheme as _, IndexPath, ThemeMode, WindowExt as _,
     input::{InputEvent, InputState},
+    select::{SelectEvent, SelectState},
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rsterm::domain::{
     host::{Host, HostPlacement, HostRecord, RecordId, Saved},
-    navigation::{History, HistoryDirection},
+    hosts_dashboard::{FolderFilter, HostsQuery, filter_and_sort_hosts},
+    navigation::{History, HistoryDirection, selection_index},
     panes::{Direction, PaneId, PaneTree, SplitAxis},
     responsive::{StatusBarLayout, WorkspacePaneSizes, resolve_workspace_panes},
     settings::{
-        AppSettings, AppThemePreference, CtrlDAction, SftpDockSide, clamp_bottom_pane_height,
-        clamp_side_pane_width,
+        AppSettings, AppThemePreference, CtrlDAction, HostNavigationMode, HostsPageLayout,
+        HostsPageSort, SftpDockSide, clamp_bottom_pane_height, clamp_side_pane_width,
     },
     theme::{DEFAULT_DARK_THEME_ID, DEFAULT_LIGHT_THEME_ID},
     window::{
@@ -43,12 +45,13 @@ use rsterm::storage::{
 };
 
 use crate::app::{
-    AcceptSshPrompt, AddHost, CloseOverlay, CloseSession, ConnectSelectedHost, EditFailedAuth,
-    EditHost, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, ImportSshConfig,
-    NavigateBack, NavigateForward, NextSession, OpenSettings, PreviousSession, ReconnectActivePane,
-    ShowHostKeyPreview, SplitHorizontal, SplitVertical, TerminalZoomIn, TerminalZoomOut,
-    TerminalZoomReset, ToggleHostSidebar, ToggleQuickConnect, ToggleSftpPane, ToggleTerminalSearch,
-    ToggleTheme, WORKSPACE_CONTEXT, mouse_history,
+    AcceptSshPrompt, AddHost, ClearHostsSearch, CloseOverlay, CloseSession, ConnectSelectedHost,
+    EditFailedAuth, EditHost, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp,
+    HostsPageConnect, HostsPageNext, HostsPagePrevious, ImportSshConfig, NavigateBack,
+    NavigateForward, NextSession, OpenHostsPage, OpenSettings, PreviousSession,
+    ReconnectActivePane, ShowHostKeyPreview, SplitHorizontal, SplitVertical, TerminalZoomIn,
+    TerminalZoomOut, TerminalZoomReset, ToggleHostSidebar, ToggleQuickConnect, ToggleSftpPane,
+    ToggleTerminalSearch, ToggleTheme, WORKSPACE_CONTEXT, mouse_history,
 };
 use crate::theme::{
     self,
@@ -73,6 +76,7 @@ use crate::ui::{
     sftp_pane::SftpPane,
     states::{ConnectionErrorBanner, EmptyVaultState, HostKeyVerifyDialog, StatesReference},
     terminal_pane::{TerminalPane, TerminalViewport},
+    v_separator,
     vault_worker::VaultWorker,
 };
 use management::{LiveTunnel, ManagementEditor, ManagementRow, RecordAction, SidebarView};
@@ -138,27 +142,38 @@ enum Overlay {
 }
 
 #[derive(Clone, PartialEq)]
-enum TabTarget {
+pub(in crate::ui) enum TabTarget {
     Saved(RecordId),
     AdHoc(Box<Host>),
 }
 
-struct SessionTab {
+pub(in crate::ui) struct SessionTab {
     id: usize,
     target: TabTarget,
     tree: PaneTree,
     panes: Vec<SessionPane>,
     active_pane: PaneId,
     sftp: Entity<SftpPane>,
-    tunnels: Vec<LiveTunnel>,
+    pub(in crate::ui) tunnels: Vec<LiveTunnel>,
 }
 
 pub struct WorkspaceMain {
     sidebar_open: bool,
     sftp_open: bool,
-    states_preview: bool,
+    pub(super) hosts_page_active: bool,
+    pub(super) hosts_page_section: SidebarView,
+    hosts_page_history: History<SidebarView>,
+    pub(super) hosts_page_focus: FocusHandle,
+    pub(super) hosts_page_search: Entity<InputState>,
+    pub(super) hosts_sort_select: Entity<SelectState<Vec<SharedString>>>,
+    pub(super) hosts_page_folder_filter: FolderFilter,
+    pub(super) hosts_page_tag_filter: Option<RecordId>,
+    pub(super) hosts_page_selection: Option<RecordId>,
+    pub(super) hosts_grid_width: Rc<Cell<f32>>,
+    _hosts_page_subscriptions: [Subscription; 2],
+    pub(super) states_preview: bool,
     overlay: Overlay,
-    tabs: Vec<SessionTab>,
+    pub(super) tabs: Vec<SessionTab>,
     next_tab: usize,
     active_tab: Option<usize>,
     ssh: SshClient,
@@ -201,19 +216,19 @@ pub struct WorkspaceMain {
     context_menu: Entity<ContextMenuHost>,
     last_window_state: Option<WindowState>,
     window_save_task: Option<Task<()>>,
-    vault: VaultSnapshot,
+    pub(super) vault: VaultSnapshot,
     worker: VaultWorker,
-    vault_ready: bool,
-    vault_busy: bool,
-    notice: Option<(String, bool)>,
-    collapsed_folders: HashSet<RecordId>,
-    ungrouped_collapsed: bool,
+    pub(super) vault_ready: bool,
+    pub(super) vault_busy: bool,
+    pub(super) notice: Option<(String, bool)>,
+    pub(super) collapsed_folders: HashSet<RecordId>,
+    pub(super) ungrouped_collapsed: bool,
     sidebar_view: SidebarView,
-    confirm_record: Option<RecordAction>,
-    management_selection: Option<ManagementRow>,
-    expanded_known_key: Option<RecordId>,
-    run_snippets: bool,
-    broadcast_snippets: bool,
+    pub(super) confirm_record: Option<RecordAction>,
+    pub(super) management_selection: Option<ManagementRow>,
+    pub(super) expanded_known_key: Option<RecordId>,
+    pub(super) run_snippets: bool,
+    pub(super) broadcast_snippets: bool,
 }
 
 impl WorkspaceMain {
@@ -221,19 +236,73 @@ impl WorkspaceMain {
         states_preview: bool,
         vault_path: Option<PathBuf>,
         settings: AppSettings,
+        last_view_hosts_page: Option<bool>,
         ssh: SshClient,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let settings = settings.normalized();
+        let hosts_page_active =
+            !states_preview && settings.starts_on_hosts_page(last_view_hosts_page);
         let terminal_focus = cx.focus_handle();
-        let initial_focus = terminal_focus.clone();
-        window.on_next_frame(move |window, cx| initial_focus.focus(window, cx));
+        let hosts_page_focus = cx.focus_handle();
         let host_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter hosts or tags…"));
+        let hosts_page_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search hosts, user@host, folders, or tags…")
+        });
+        let sort_labels: Vec<SharedString> = HostsPageSort::ALL
+            .into_iter()
+            .map(|sort| SharedString::from(format!("Sort: {}", sort.label())))
+            .collect();
+        let sort_index = HostsPageSort::ALL
+            .iter()
+            .position(|sort| *sort == settings.hosts_page_sort)
+            .unwrap_or(0);
+        let hosts_sort_select = cx
+            .new(|cx| SelectState::new(sort_labels, Some(IndexPath::new(sort_index)), window, cx));
         let command_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("ssh user@host or search…"));
         let search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Find in terminal…"));
+        let initial_focus = if hosts_page_active {
+            hosts_page_search.read(cx).focus_handle(cx)
+        } else {
+            terminal_focus.clone()
+        };
+        window.on_next_frame(move |window, cx| initial_focus.focus(window, cx));
+        let hosts_page_subscriptions = [
+            cx.subscribe_in(
+                &hosts_page_search,
+                window,
+                |workspace, _, event, window, cx| match event {
+                    InputEvent::Change => {
+                        workspace.hosts_page_selection = None;
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. }
+                        if workspace.hosts_page_active
+                            && workspace.hosts_page_section == SidebarView::Hosts =>
+                    {
+                        workspace.connect_hosts_page_match(window, cx);
+                    }
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &hosts_sort_select,
+                window,
+                |workspace, select, event, _, cx| {
+                    if let SelectEvent::Confirm(_) = event
+                        && let Some(idx) = select.read(cx).selected_index(cx)
+                        && let Some(&sort) = HostsPageSort::ALL.get(idx.row)
+                        && workspace.settings.hosts_page_sort != sort
+                    {
+                        workspace.set_hosts_page_sort(sort, cx);
+                    }
+                },
+            ),
+        ];
         let subscriptions = [
             cx.subscribe_in(
                 &host_filter,
@@ -299,10 +368,11 @@ impl WorkspaceMain {
                 true
             });
         }
-        let settings = settings.normalized();
         let mut workspace = Self {
             sidebar_open: if states_preview {
                 true
+            } else if settings.host_navigation_mode == HostNavigationMode::HostsTabOnly {
+                false
             } else {
                 settings.sidebar_open
             },
@@ -311,6 +381,17 @@ impl WorkspaceMain {
             } else {
                 settings.sftp_open
             },
+            hosts_page_active,
+            hosts_page_section: SidebarView::Hosts,
+            hosts_page_history: History::default(),
+            hosts_page_focus,
+            hosts_page_search,
+            hosts_sort_select,
+            hosts_page_folder_filter: FolderFilter::All,
+            hosts_page_tag_filter: None,
+            hosts_page_selection: None,
+            hosts_grid_width: Rc::new(Cell::new(0.0)),
+            _hosts_page_subscriptions: hosts_page_subscriptions,
             states_preview,
             overlay: Overlay::None,
             tabs: Vec::new(),
@@ -428,7 +509,7 @@ impl WorkspaceMain {
         }
     }
 
-    fn load_vault(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn load_vault(&mut self, cx: &mut Context<Self>) {
         if self.vault_busy {
             return;
         }
@@ -518,6 +599,9 @@ impl WorkspaceMain {
             if self.sidebar_selection == Some(id) {
                 self.sidebar_selection = None;
             }
+            if self.hosts_page_selection == Some(id) {
+                self.hosts_page_selection = None;
+            }
             self.tabs.retain(|tab| tab.target != TabTarget::Saved(id));
             let removed_panes: Vec<_> = self
                 .tabs
@@ -539,19 +623,19 @@ impl WorkspaceMain {
         self.close_overlay(window, cx);
     }
 
-    pub(super) fn saved_host(&self, id: RecordId) -> Option<&Saved<HostRecord>> {
+    pub(in crate::ui) fn saved_host(&self, id: RecordId) -> Option<&Saved<HostRecord>> {
         self.vault.hosts.iter().find(|host| host.id == id)
     }
 
-    fn tab_host<'a>(&'a self, tab: &'a SessionTab) -> Option<&'a Host> {
-        self.host_for_target(&tab.target)
-    }
-
-    fn host_for_target<'a>(&'a self, target: &'a TabTarget) -> Option<&'a Host> {
+    pub(in crate::ui) fn host_for_target<'a>(&'a self, target: &'a TabTarget) -> Option<&'a Host> {
         match target {
             TabTarget::Saved(id) => self.saved_host(*id).map(|host| &host.value.host),
             TabTarget::AdHoc(host) => Some(host),
         }
+    }
+
+    fn tab_host<'a>(&'a self, tab: &'a SessionTab) -> Option<&'a Host> {
+        self.host_for_target(&tab.target)
     }
 
     fn selected_host(&self) -> Option<RecordId> {
@@ -597,6 +681,314 @@ impl WorkspaceMain {
         .detach();
     }
 
+    pub(super) fn record_host_connected(&mut self, id: RecordId, cx: &mut Context<Self>) {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        if let Some(entry) = self.vault.hosts.iter_mut().find(|host| host.id == id) {
+            entry.value.last_connected_at_ms = Some(now_ms);
+        }
+        self.vault.recent.retain(|recent| *recent != id);
+        self.vault.recent.insert(0, id);
+        if self.states_preview {
+            return;
+        }
+        let task = self.worker.request(move |vault| {
+            vault
+                .mark_host_connected(id, now_ms)
+                .map_err(|error| error.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = task.await {
+                let _ = this.update(cx, |workspace, cx| {
+                    workspace.notice = Some((error, true));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(in crate::ui) fn toggle_host_pinned(&mut self, id: RecordId, cx: &mut Context<Self>) {
+        let Some(entry) = self.vault.hosts.iter_mut().find(|host| host.id == id) else {
+            return;
+        };
+        let next_pinned = !entry.value.pinned;
+        entry.value.pinned = next_pinned;
+        cx.notify();
+        if self.states_preview {
+            return;
+        }
+        let task = self.worker.request(move |vault| {
+            vault
+                .set_host_pinned(id, next_pinned)
+                .map_err(|error| error.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = task.await {
+                let _ = this.update(cx, |workspace, cx| {
+                    if let Some(entry) = workspace.vault.hosts.iter_mut().find(|h| h.id == id) {
+                        entry.value.pinned = !next_pinned;
+                    }
+                    workspace.notice = Some((error, true));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn persist_last_view(&self, hosts_page: bool, cx: &mut Context<Self>) {
+        if self.states_preview {
+            return;
+        }
+        let worker = self.worker.clone();
+        cx.spawn(async move |_, _| {
+            let _ = worker
+                .request(move |vault| {
+                    vault
+                        .save_last_active_view_hosts_page(hosts_page)
+                        .map_err(|error| error.to_string())
+                })
+                .await;
+        })
+        .detach();
+    }
+
+    pub(in crate::ui) fn open_hosts_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.settings.host_navigation_mode.shows_hosts_tab() {
+            self.sidebar_open = true;
+            self.sidebar_focus.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.search_open {
+            self.terminal_input_for(None, TerminalCommand::SearchClear, cx);
+            self.search_open = false;
+        }
+        self.hosts_page_active = true;
+        self.overlay = Overlay::None;
+        self.confirm_record = None;
+        self.persist_last_view(true, cx);
+        let search_focus = self.hosts_page_search.read(cx).focus_handle(cx);
+        window.on_next_frame(move |window, cx| search_focus.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn switch_hosts_page_section(
+        &mut self,
+        section: SidebarView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hosts_page_history
+            .visit(&self.hosts_page_section, &section);
+        self.show_hosts_page_section(section, window, cx);
+    }
+
+    pub(in crate::ui) fn navigate_hosts_page_history(
+        &mut self,
+        direction: HistoryDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.confirm_record.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if let Some(section) = self
+            .hosts_page_history
+            .step(&self.hosts_page_section, direction)
+        {
+            self.show_hosts_page_section(section, window, cx);
+        }
+    }
+
+    fn show_hosts_page_section(
+        &mut self,
+        section: SidebarView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hosts_page_section = section;
+        self.confirm_record = None;
+        let placeholder = match section {
+            SidebarView::Hosts => "Search hosts, user@host, folders, or tags…",
+            SidebarView::Keychain => "Search host keys, paths, or fingerprints…",
+            SidebarView::Snippets => "Search snippets by name, command, or tag…",
+            SidebarView::Forwards => "Search port forwards by name, host, or address…",
+        };
+        self.hosts_page_search.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, window, cx)
+        });
+        if section == SidebarView::Keychain && !self.states_preview {
+            self.load_vault(cx);
+        }
+        self.hosts_page_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn set_hosts_page_layout(
+        &mut self,
+        layout: HostsPageLayout,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.hosts_page_layout != layout {
+            self.settings.hosts_page_layout = layout;
+            self.persist_settings(cx);
+            cx.notify();
+        }
+    }
+
+    pub(in crate::ui) fn set_hosts_page_sort(
+        &mut self,
+        sort: HostsPageSort,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.hosts_page_sort != sort {
+            self.settings.hosts_page_sort = sort;
+            self.persist_settings(cx);
+            cx.notify();
+        }
+    }
+
+    pub(in crate::ui) fn select_hosts_page_host(
+        &mut self,
+        id: RecordId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hosts_page_selection = Some(id);
+        self.sidebar_selection = Some(id);
+        self.hosts_page_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn set_hosts_page_folder_filter(
+        &mut self,
+        filter: FolderFilter,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hosts_page_folder_filter != filter {
+            self.hosts_page_folder_filter = filter;
+            self.hosts_page_selection = None;
+            cx.notify();
+        }
+    }
+
+    pub(in crate::ui) fn toggle_hosts_page_tag_filter(
+        &mut self,
+        tag_id: RecordId,
+        cx: &mut Context<Self>,
+    ) {
+        self.hosts_page_tag_filter = if self.hosts_page_tag_filter == Some(tag_id) {
+            None
+        } else {
+            Some(tag_id)
+        };
+        self.hosts_page_selection = None;
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn clear_hosts_page_filters(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.hosts_page_folder_filter = FolderFilter::All;
+        self.hosts_page_tag_filter = None;
+        self.hosts_page_selection = None;
+        self.hosts_page_search
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    fn clear_hosts_page_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.hosts_page_active {
+            return;
+        }
+        let has_query = !self.hosts_page_search.read(cx).value().is_empty();
+        if has_query {
+            self.hosts_page_search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            cx.notify();
+        } else if self.hosts_page_folder_filter != FolderFilter::All
+            || self.hosts_page_tag_filter.is_some()
+        {
+            self.hosts_page_folder_filter = FolderFilter::All;
+            self.hosts_page_tag_filter = None;
+            cx.notify();
+        }
+    }
+
+    fn hosts_page_filtered_ids(&self, cx: &App) -> Vec<RecordId> {
+        let query = self.hosts_page_search.read(cx).value();
+        filter_and_sort_hosts(
+            &self.vault.hosts,
+            &self.vault.folders,
+            &self.vault.tags,
+            &self.vault.recent,
+            HostsQuery {
+                text: &query,
+                folder: self.hosts_page_folder_filter,
+                tag: self.hosts_page_tag_filter,
+                sort: self.settings.hosts_page_sort,
+            },
+        )
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect()
+    }
+
+    fn step_hosts_page_selection(&mut self, down: bool, cx: &mut Context<Self>) {
+        if !self.hosts_page_active || self.hosts_page_section != SidebarView::Hosts {
+            return;
+        }
+        let ids = self.hosts_page_filtered_ids(cx);
+        let current = self
+            .hosts_page_selection
+            .and_then(|id| ids.iter().position(|candidate| *candidate == id));
+        if let Some(next_idx) = selection_index(current, ids.len(), down) {
+            let next_id = ids[next_idx];
+            self.hosts_page_selection = Some(next_id);
+            self.sidebar_selection = Some(next_id);
+            cx.notify();
+        }
+    }
+
+    fn connect_hosts_page_match(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.hosts_page_active || self.hosts_page_section != SidebarView::Hosts {
+            return;
+        }
+        let ids = self.hosts_page_filtered_ids(cx);
+        let target = self
+            .hosts_page_selection
+            .filter(|id| ids.contains(id))
+            .or_else(|| ids.first().copied());
+        if let Some(id) = target {
+            self.connect_saved_host(id, window, cx);
+        }
+    }
+
+    pub(in crate::ui) fn connect_host_in_split_from_dashboard(
+        &mut self,
+        id: RecordId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_tab.is_none()
+            && let Some(last) = self.tabs.last().map(|tab| tab.id)
+        {
+            self.active_tab = Some(last);
+        }
+        if self.hosts_page_active {
+            self.hosts_page_active = false;
+            self.persist_last_view(false, cx);
+        }
+        self.connect_host_in_split(id, window, cx);
+    }
+
     fn adjust_terminal_font_size(
         &mut self,
         delta: f32,
@@ -638,7 +1030,7 @@ impl WorkspaceMain {
         let subscription =
             cx.subscribe_in(&modal, window, |this, _, event, window, cx| match event {
                 SettingsModalEvent::Changed(next) => {
-                    this.apply_settings(next.clone(), false, window, cx);
+                    this.apply_settings((**next).clone(), false, window, cx);
                 }
                 SettingsModalEvent::Closed => {}
             });
@@ -664,6 +1056,8 @@ impl WorkspaceMain {
             || (self.settings.ui_font_size - next.ui_font_size).abs() > f32::EPSILON
             || self.settings.terminal_font_family != next.terminal_font_family;
         let show_hidden_changed = self.settings.sftp_show_hidden != next.sftp_show_hidden;
+        let nav_mode_changed = self.settings.host_navigation_mode != next.host_navigation_mode;
+        let sort_changed = self.settings.hosts_page_sort != next.hosts_page_sort;
         let sftp_opened = !self.sftp_open && next.sftp_open;
         let term_opts_changed =
             TerminalOptions::from(&self.settings) != TerminalOptions::from(&next);
@@ -671,6 +1065,31 @@ impl WorkspaceMain {
         if !self.states_preview {
             self.sidebar_open = self.settings.sidebar_open;
             self.sftp_open = self.settings.sftp_open;
+            if nav_mode_changed {
+                match self.settings.host_navigation_mode {
+                    HostNavigationMode::SidebarOnly => {
+                        if self.hosts_page_active {
+                            self.hosts_page_active = false;
+                            self.persist_last_view(false, cx);
+                        }
+                        self.sidebar_open = true;
+                        self.settings.sidebar_open = true;
+                    }
+                    HostNavigationMode::HostsTabOnly => {
+                        self.sidebar_open = false;
+                    }
+                    HostNavigationMode::Both => {}
+                }
+            }
+            if sort_changed
+                && let Some(idx) = HostsPageSort::ALL
+                    .iter()
+                    .position(|sort| *sort == self.settings.hosts_page_sort)
+            {
+                self.hosts_sort_select.update(cx, |select, cx| {
+                    select.set_selected_index(Some(IndexPath::new(idx)), window, cx);
+                });
+            }
             let allowed_view =
                 SidebarView::from_section(self.settings.workspace.active_sidebar_view);
             if !self
@@ -1005,7 +1424,7 @@ impl WorkspaceMain {
         let horizontal = if cfg!(target_os = "macos") {
             "Cmd+D"
         } else {
-            "Ctrl+Shift+H"
+            "Ctrl+Alt+H"
         };
         let vertical = if cfg!(target_os = "macos") {
             "Cmd+Shift+D"
@@ -1132,6 +1551,11 @@ impl WorkspaceMain {
             self.terminal_input_for(None, TerminalCommand::SearchClear, cx);
             self.search_open = false;
         }
+        let was_hosts_page = self.hosts_page_active;
+        self.hosts_page_active = false;
+        if was_hosts_page {
+            self.persist_last_view(false, cx);
+        }
         self.active_tab = Some(id);
         self.bell_tabs.remove(&id);
         if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
@@ -1152,6 +1576,17 @@ impl WorkspaceMain {
         {
             return;
         }
+        if self.hosts_page_active {
+            let target = if backward {
+                self.tabs.last()
+            } else {
+                self.tabs.first()
+            };
+            if let Some(tab) = target {
+                self.select_tab(tab.id, window, cx);
+            }
+            return;
+        }
         let index = self
             .tabs
             .iter()
@@ -1165,7 +1600,8 @@ impl WorkspaceMain {
     }
 
     fn open_sftp_if_visible(&self, cx: &mut Context<Self>) {
-        if self.sftp_open
+        if !self.hosts_page_active
+            && self.sftp_open
             && let Some(tab) = self.active_ssh_tab()
         {
             tab.sftp.update(cx, SftpPane::open_if_needed);
@@ -1227,7 +1663,9 @@ impl WorkspaceMain {
             .filter(|_| self.states_preview)
             .map(|host| host.id);
         if let Some(id) = self
-            .sidebar_selection
+            .hosts_page_selection
+            .filter(|_| self.hosts_page_active)
+            .or(self.sidebar_selection)
             .or(self.selected_host())
             .or(preview_host)
         {
@@ -1399,8 +1837,12 @@ impl WorkspaceMain {
                     Ok(snapshot) => workspace.editor_saved(Ok(snapshot), Some(id), window, cx),
                     Err(error) => workspace.notice = Some((error, true)),
                 }
-                if workspace.sidebar_open && matches!(workspace.overlay, Overlay::None) {
-                    workspace.sidebar_focus.focus(window, cx);
+                if matches!(workspace.overlay, Overlay::None) {
+                    if workspace.hosts_page_active {
+                        workspace.hosts_page_focus.focus(window, cx);
+                    } else if workspace.sidebar_open {
+                        workspace.sidebar_focus.focus(window, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -1544,7 +1986,9 @@ impl WorkspaceMain {
                 });
             }
             Overlay::None => {
-                if self.sftp_open
+                if self.hosts_page_active {
+                    self.navigate_hosts_page_history(direction, window, cx);
+                } else if self.sftp_open
                     && let Some(sftp) = self.active_ssh_tab().map(|tab| &tab.sftp)
                     && sftp.read(cx).contains_focus(window, cx)
                 {
@@ -1559,8 +2003,12 @@ impl WorkspaceMain {
                     Overlay::HostEditor(_) | Overlay::Management(_)
                 );
                 self.close_overlay(window, cx);
-                if sidebar_editor && self.sidebar_open && matches!(self.overlay, Overlay::None) {
-                    self.sidebar_focus.focus(window, cx);
+                if sidebar_editor && matches!(self.overlay, Overlay::None) {
+                    if self.hosts_page_active {
+                        self.hosts_page_focus.focus(window, cx);
+                    } else if self.sidebar_open {
+                        self.sidebar_focus.focus(window, cx);
+                    }
                 }
             }
             _ => {}
@@ -1608,6 +2056,8 @@ impl WorkspaceMain {
             self.open_sftp_if_visible(cx);
             if self.active_tab.is_some() {
                 self.active_focus().focus(window, cx);
+            } else if self.settings.host_navigation_mode.shows_hosts_tab() {
+                self.open_hosts_page(window, cx);
             } else if self.sidebar_open {
                 self.sidebar_focus.focus(window, cx);
             } else {
@@ -1786,6 +2236,13 @@ impl WorkspaceMain {
             Some(CaptionButton::Close),
         ];
         let chrome_opacity = if window.is_window_active() { 1.0 } else { 0.7 };
+        let show_hosts_tab = self.settings.host_navigation_mode.shows_hosts_tab();
+        let hosts_shortcut = if cfg!(target_os = "macos") {
+            "Cmd+Shift+H"
+        } else {
+            "Ctrl+Shift+H"
+        };
+        let hosts_page_active = self.hosts_page_active;
         Self::titlebar_drag_region(row().id("TitleTabBar"), can_drag, cx)
             .h(TITLE_TAB_BAR_HEIGHT)
             .w_full()
@@ -1796,24 +2253,54 @@ impl WorkspaceMain {
             .bg(theme.sidebar)
             .border_b(HAIRLINE)
             .border_color(theme.border)
-            .child(
-                icon_button(
-                    "SidebarToggle",
-                    IconName::PanelLeft,
-                    if self.sidebar_open {
-                        theme.primary
-                    } else {
-                        theme.secondary_foreground
-                    },
-                    cx,
-                )
-                .occlude()
-                .opacity(chrome_opacity)
-                .when(self.sidebar_open, |button| button.bg(theme.popover))
-                .tooltip(move |window, cx| {
-                    Tooltip::new(format!("Toggle Sidebar ({sidebar_shortcut})")).build(window, cx)
-                })
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
+            .when_else(
+                show_hosts_tab,
+                |bar| {
+                    bar.child(
+                        TabItem::hosts_tab(hosts_page_active, cx)
+                            .h_full()
+                            .occlude()
+                            .opacity(chrome_opacity)
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(format!("Hosts & Vault ({hosts_shortcut})"))
+                                    .build(window, cx)
+                            })
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_hosts_page(window, cx)),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .h_full()
+                            .flex_shrink_0()
+                            .px(px(2.0))
+                            .child(v_separator(cx).h(px(18.0))),
+                    )
+                },
+                |bar| {
+                    bar.child(
+                        icon_button(
+                            "SidebarToggle",
+                            IconName::PanelLeft,
+                            if self.sidebar_open {
+                                theme.primary
+                            } else {
+                                theme.secondary_foreground
+                            },
+                            cx,
+                        )
+                        .occlude()
+                        .opacity(chrome_opacity)
+                        .when(self.sidebar_open, |button| button.bg(theme.popover))
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(format!("Toggle Sidebar ({sidebar_shortcut})"))
+                                .build(window, cx)
+                        })
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)),
+                        ),
+                    )
+                },
             )
             .child(
                 row()
@@ -1859,7 +2346,8 @@ impl WorkspaceMain {
                         let id = tab.id;
                         let host = self.tab_host(tab)?;
                         let connected = tab.is_connected();
-                        let state = match (tab.is_open(), Some(id) == self.active_tab) {
+                        let is_active = !hosts_page_active && Some(id) == self.active_tab;
+                        let state = match (tab.is_open(), is_active) {
                             (true, true) => TabItemState::Active,
                             (true, false) => TabItemState::Inactive,
                             _ => TabItemState::Disconnected,
@@ -1915,7 +2403,30 @@ impl WorkspaceMain {
                     .gap(SPACE_XS)
                     .pl(SPACE_SM)
                     .pr(SPACE_SM)
-                    .when(show_sftp_toggle, |bar| {
+                    .when(show_hosts_tab && !hosts_page_active, |bar| {
+                        bar.child(
+                            icon_button(
+                                "SidebarToggle",
+                                IconName::PanelLeft,
+                                if self.sidebar_open {
+                                    theme.primary
+                                } else {
+                                    theme.secondary_foreground
+                                },
+                                cx,
+                            )
+                            .occlude()
+                            .when(self.sidebar_open, |button| button.bg(theme.popover))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(format!("Toggle Sidebar ({sidebar_shortcut})"))
+                                    .build(window, cx)
+                            })
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)),
+                            ),
+                        )
+                    })
+                    .when(show_sftp_toggle && !hosts_page_active, |bar| {
                         bar.child(
                             icon_button(
                                 "SftpDrawerToggle",
@@ -2008,12 +2519,28 @@ impl WorkspaceMain {
     fn status_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let status_layout = StatusBarLayout::for_width(f32::from(window.viewport_size().width));
-        let tab = self.active_ssh_tab();
+        let tab = (!self.hosts_page_active)
+            .then(|| self.active_ssh_tab())
+            .flatten();
         let connected = tab.and_then(|tab| match &tab.pane().state {
             ConnectionState::Connected(info) => Some(info),
             _ => None,
         });
-        let state = tab.map_or("Disconnected", |tab| tab.pane().state.label());
+        let vault_host_count = self.vault.hosts.len();
+        let state = if self.hosts_page_active {
+            format!(
+                "Vault • {} {}",
+                vault_host_count,
+                if vault_host_count == 1 {
+                    "host"
+                } else {
+                    "hosts"
+                }
+            )
+        } else {
+            tab.map_or("Disconnected", |tab| tab.pane().state.label())
+                .to_owned()
+        };
         let tunnels = self
             .tabs
             .iter()
@@ -2048,7 +2575,7 @@ impl WorkspaceMain {
                         theme.muted_foreground
                     }))
                     .child(div().min_w_0().truncate().child(connected.map_or_else(
-                        || state.into(),
+                        || state.clone(),
                         |info| {
                             if status_layout.show_auth_method {
                                 format!("Connected • {}", info.authentication.label())
@@ -2085,7 +2612,11 @@ impl WorkspaceMain {
                         )
                         .tooltip(|window, cx| Tooltip::new("Open Port Forwards").build(window, cx))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_sidebar_view(SidebarView::Forwards, window, cx);
+                            if this.hosts_page_active {
+                                this.switch_hosts_page_section(SidebarView::Forwards, window, cx);
+                            } else {
+                                this.open_sidebar_view(SidebarView::Forwards, window, cx);
+                            }
                         }))
                     },
                 ),
@@ -2118,7 +2649,7 @@ impl WorkspaceMain {
             }))
     }
 
-    fn vault_notice(&self, cx: &App) -> Option<Stateful<Div>> {
+    pub(super) fn vault_notice(&self, cx: &App) -> Option<Stateful<Div>> {
         let theme = cx.theme();
         self.notice.as_ref().map(|(message, error)| {
             div()
@@ -2257,7 +2788,18 @@ impl WorkspaceMain {
             .min_h_0()
             .overflow_hidden()
             .child(self.title_tab_bar(window, cx))
-            .child(
+            .child(if self.hosts_page_active {
+                row()
+                    .id("BodyRow")
+                    .flex_1()
+                    .w_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .items_stretch()
+                    .child(self.render_hosts_page(window, cx))
+                    .into_any_element()
+            } else {
                 row()
                     .id("BodyRow")
                     .flex_1()
@@ -2596,8 +3138,9 @@ impl WorkspaceMain {
                                         split.child(handle).child(sftp_shell)
                                     }),
                             ),
-                    ),
-            )
+                    )
+                    .into_any_element()
+            })
             .when(show_status_bar, |view| {
                 view.child(self.status_bar(window, cx))
             })
@@ -2919,12 +3462,31 @@ impl Render for WorkspaceMain {
             .on_action(cx.listener(|this, _: &FocusPaneDown, window, cx| {
                 this.focus_neighbor(Direction::Down, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ToggleHostSidebar, window, cx| {
-                this.toggle_sidebar(window, cx)
-            }))
             .on_action(
-                cx.listener(|this, _: &ToggleSftpPane, window, cx| this.toggle_sftp(window, cx)),
+                cx.listener(|this, _: &OpenHostsPage, window, cx| this.open_hosts_page(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ClearHostsSearch, window, cx| {
+                this.clear_hosts_page_search(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &HostsPagePrevious, _, cx| {
+                this.step_hosts_page_selection(false, cx)
+            }))
+            .on_action(cx.listener(|this, _: &HostsPageNext, _, cx| {
+                this.step_hosts_page_selection(true, cx)
+            }))
+            .on_action(cx.listener(|this, _: &HostsPageConnect, window, cx| {
+                this.connect_hosts_page_match(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleHostSidebar, window, cx| {
+                if !this.hosts_page_active {
+                    this.toggle_sidebar(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSftpPane, window, cx| {
+                if !this.hosts_page_active {
+                    this.toggle_sftp(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &ToggleQuickConnect, window, cx| {
                 this.toggle_palette(window, cx)
             }))
@@ -2978,7 +3540,9 @@ impl Render for WorkspaceMain {
             )
             .on_action(cx.listener(|this, _: &CloseSession, window, cx| {
                 if matches!(this.overlay, Overlay::None) && this.prompts.is_empty() {
-                    this.close_active_pane(window, cx);
+                    if !this.hosts_page_active {
+                        this.close_active_pane(window, cx);
+                    }
                 } else {
                     this.close_overlay(window, cx);
                 }
