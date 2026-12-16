@@ -116,9 +116,12 @@ public sealed class CoreTests
     {
         using var temp = new TemporaryVault();
         using var vault = VaultClient.Open(temp.Path);
-        using var reserved = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        reserved.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        var port = ((IPEndPoint)reserved.LocalEndPoint!).Port;
+        int port;
+        using (var reserved = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+        {
+            reserved.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            port = ((IPEndPoint)reserved.LocalEndPoint!).Port;
+        }
         const string marker = "dont-leak-test-marker";
         using var session = vault.ConnectAdhoc($"token={marker}@127.0.0.1:{port}");
         for (var attempt = 0; attempt < 2; attempt++)

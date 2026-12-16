@@ -77,7 +77,8 @@ copy_runtime_files() {
     esac
   done
   shopt -u nullglob
-  chmod +x "$dest/rsterm"
+  chmod -R a+rX "$dest"
+  chmod 0755 "$dest/rsterm"
 }
 
 if [[ "$RID" == linux-* ]]; then

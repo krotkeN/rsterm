@@ -191,6 +191,8 @@ jobs:
             libice-dev \
             libsm-dev \
             libx11-dev \
+            dbus-x11 \
+            gnome-keyring \
             python3-paramiko
 
       - name: Install Python Paramiko for loopback SSH tests (Windows)
@@ -220,8 +222,18 @@ jobs:
             11.0.x
           dotnet-quality: preview
 
+      - name: Run .NET xUnit tests (Linux headless keyring)
+        if: matrix.run_tests && runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dbus-run-session -- bash -c '
+            printf "\n" | gnome-keyring-daemon --unlock --components=secrets --daemonize >/dev/null 2>&1 || true
+            dotnet test ui-avalonia/Rsterm.slnx -c Release
+          '
+
       - name: Run .NET xUnit tests (dynamic cdylib path)
-        if: matrix.run_tests
+        if: matrix.run_tests && runner.os != 'Linux'
         run: dotnet test ui-avalonia/Rsterm.slnx -c Release
 
       - name: Publish static-linked NativeAOT desktop binary
