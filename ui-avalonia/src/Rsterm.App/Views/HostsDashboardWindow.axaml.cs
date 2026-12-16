@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Chrome;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Styling;
@@ -18,6 +19,7 @@ public sealed partial class HostsDashboardWindow : Window
     public HostsDashboardWindow()
     {
         InitializeComponent();
+        ConfigurePlatformWindowChrome();
         DataContext = model;
         model.PropertyChanged += ModelChanged;
         Opened += async (_, _) => await LoadVaultAsync();
@@ -213,16 +215,57 @@ public sealed partial class HostsDashboardWindow : Window
         ThemeButton.Content = theme == ThemeVariant.Light ? "Dark" : "Light";
     }
 
+    private void ConfigurePlatformWindowChrome()
+    {
+        WindowDecorations = WindowDecorations.Full;
+
+        if (OperatingSystem.IsWindows())
+        {
+            // Native DWM frame with extended client area gives Windows 11 rounded corners,
+            // drop shadow, Snap Layouts on Maximize hover, and eliminates the top black frame artifact.
+            ExtendClientAreaToDecorationsHint = true;
+            ExtendClientAreaTitleBarHeightHint = 51;
+            WindowDrawnDecorations.SetTitleBarDecorations(this, TitleBarDecorations.None);
+            WindowCaptionButtons.IsVisible = true;
+            PropertyChanged += (_, args) =>
+            {
+                if (args.Property == OffScreenMarginProperty)
+                    RootChromeGrid.Margin = OffScreenMargin;
+            };
+        }
+        else if (OperatingSystem.IsMacOS())
+        {
+            // Native macOS traffic lights on the left; keep the top bar integrated without Windows buttons.
+            ExtendClientAreaToDecorationsHint = true;
+            ExtendClientAreaTitleBarHeightHint = 51;
+            WindowDrawnDecorations.SetTitleBarDecorations(this, TitleBarDecorations.None);
+            WindowCaptionButtons.IsVisible = false;
+            TitleTabStrip.Margin = new Thickness(78, 0, 0, 0);
+        }
+        else
+        {
+            // Native Linux WM decorations (KDE/GNOME titlebar + shadows; cleanly borderless on tiling WMs).
+            ExtendClientAreaToDecorationsHint = false;
+            WindowCaptionButtons.IsVisible = false;
+        }
+    }
+
     private void DragWindow(object? sender, PointerPressedEventArgs e)
     {
+        if (!ExtendClientAreaToDecorationsHint)
+            return;
         if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed && e.ClickCount == 1)
             BeginMoveDrag(e);
     }
 
     private void MinimizeWindow(object? sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
 
-    private void ToggleWindowSize(object? sender, RoutedEventArgs e) =>
+    private void ToggleWindowSize(object? sender, RoutedEventArgs e)
+    {
+        if (!ExtendClientAreaToDecorationsHint && ReferenceEquals(sender, TitleDragArea))
+            return;
         WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    }
 
     private void CloseWindow(object? sender, RoutedEventArgs e) => Close();
 }

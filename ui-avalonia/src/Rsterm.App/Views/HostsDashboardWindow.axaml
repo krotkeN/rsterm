@@ -1,16 +1,17 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:chrome="using:Avalonia.Controls.Chrome"
         xmlns:c="using:Rsterm.App.Controls"
         xmlns:v="using:Rsterm.App.Views"
         xmlns:m="using:Rsterm.Core"
         x:Class="Rsterm.App.Views.HostsDashboardWindow" x:DataType="m:HostsDashboardViewModel"
         Title="rsterm — Hosts" Width="1440" Height="900" MinWidth="720" MinHeight="480"
-        WindowStartupLocation="CenterScreen" WindowDecorations="BorderOnly"
+        WindowStartupLocation="CenterScreen" WindowDecorations="Full"
         Background="{DynamicResource backgrounds/canvas.Brush}">
-  <Grid RowDefinitions="51,*">
+  <Grid x:Name="RootChromeGrid" RowDefinitions="51,*">
     <Border x:Name="TitleTabBar" Background="{DynamicResource backgrounds/titlebar.Brush}">
       <Grid ColumnDefinitions="Auto,*,Auto">
-        <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}"
+        <StackPanel x:Name="TitleTabStrip" Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}"
                     Margin="9,0,0,0" VerticalAlignment="Center">
           <c:ActionButton x:Name="HostsTab" Classes="quiet tab selected" Click="SelectHosts" CornerRadius="{StaticResource Radius/tab}">
             <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}">
@@ -39,7 +40,8 @@
             <c:SvgIcon Icon="PlusGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
           </c:IconButton>
         </StackPanel>
-        <Border Grid.Column="1" Background="{DynamicResource backgrounds/titlebar.Brush}"
+        <Border x:Name="TitleDragArea" Grid.Column="1" Background="{DynamicResource backgrounds/titlebar.Brush}"
+                chrome:WindowDecorationProperties.ElementRole="TitleBar"
                 PointerPressed="DragWindow" DoubleTapped="ToggleWindowSize" />
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
           <c:ActionButton x:Name="SyncStatusPill" Classes="quiet sync-pill" IsVisible="False"
@@ -59,18 +61,23 @@
           </c:ActionButton>
           <c:ActionButton x:Name="ThemeButton" Classes="quiet" Click="ToggleTheme"
                           ToolTip.Tip="Switch theme preview" AutomationProperties.Name="Switch theme preview" />
-          <c:IconButton Classes="window-control" Click="MinimizeWindow" ToolTip.Tip="Minimize"
-                        AutomationProperties.Name="Minimize">
-            <c:SvgIcon Icon="MinimizeGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
-          </c:IconButton>
-          <c:IconButton Classes="window-control" Click="ToggleWindowSize" ToolTip.Tip="Maximize or restore"
-                        AutomationProperties.Name="Maximize or restore">
-            <c:SvgIcon Icon="MaximizeGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
-          </c:IconButton>
-          <c:IconButton Classes="window-control window-close" Click="CloseWindow" ToolTip.Tip="Close"
-                        AutomationProperties.Name="Close">
-            <c:SvgIcon Icon="CloseGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
-          </c:IconButton>
+          <StackPanel x:Name="WindowCaptionButtons" Orientation="Horizontal" VerticalAlignment="Center">
+            <c:IconButton Classes="window-control" Click="MinimizeWindow" ToolTip.Tip="Minimize"
+                          chrome:WindowDecorationProperties.ElementRole="MinimizeButton"
+                          AutomationProperties.Name="Minimize">
+              <c:SvgIcon Icon="MinimizeGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+            </c:IconButton>
+            <c:IconButton Classes="window-control" Click="ToggleWindowSize" ToolTip.Tip="Maximize or restore"
+                          chrome:WindowDecorationProperties.ElementRole="MaximizeButton"
+                          AutomationProperties.Name="Maximize or restore">
+              <c:SvgIcon Icon="MaximizeGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+            </c:IconButton>
+            <c:IconButton Classes="window-control window-close" Click="CloseWindow" ToolTip.Tip="Close"
+                          chrome:WindowDecorationProperties.ElementRole="CloseButton"
+                          AutomationProperties.Name="Close">
+              <c:SvgIcon Icon="CloseGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+            </c:IconButton>
+          </StackPanel>
         </StackPanel>
       </Grid>
     </Border>

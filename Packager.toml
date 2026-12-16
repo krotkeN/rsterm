@@ -15,7 +15,7 @@
 name = "rsterm"
 product-name = "rsterm"
 identifier = "dev.rsterm.client"
-version = "0.5.0"
+version = "0.5.1"
 description = "Native cross-platform SSH & SFTP desktop client built with Rust and GPUI"
 long-description = """
 rsterm is a fast, genuinely native cross-platform SSH & SFTP desktop client written
