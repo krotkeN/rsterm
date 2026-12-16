@@ -1,0 +1,42 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Rsterm.App.Controls"
+             x:Class="Rsterm.App.Views.CommandPaletteOverlay">
+  <Grid>
+    <Border Background="{DynamicResource backgrounds/backdrop.Brush}" PointerPressed="BackdropPressed" />
+    <Border Classes="modal-shell" Width="560" MaxHeight="440" VerticalAlignment="Top" Margin="0,92,0,0"
+            HorizontalAlignment="Center">
+      <Grid RowDefinitions="Auto,*,Auto">
+        <Border Padding="14,12" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
+          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+            <c:SvgIcon Icon="SearchGlyph" VerticalAlignment="Center"
+                       Stroke="{DynamicResource text/secondary_readable.Brush}" />
+            <TextBox x:Name="QueryBox" Grid.Column="1" Classes="host-search"
+                     PlaceholderText="Search hosts, folders, tags, snippets, or user@host:port…"
+                     AutomationProperties.Name="Command palette search"
+                     TextChanged="QueryChanged" KeyDown="QueryKeyDown" />
+            <Border Grid.Column="2" Padding="6,2" VerticalAlignment="Center"
+                    CornerRadius="{StaticResource Radius/button_sm}"
+                    BorderBrush="{DynamicResource borders/default.Brush}" BorderThickness="1">
+              <TextBlock Text="Esc" Classes="shortcut" />
+            </Border>
+          </Grid>
+        </Border>
+
+        <ScrollViewer Grid.Row="1" MaxHeight="310" HorizontalScrollBarVisibility="Disabled"
+                      VerticalScrollBarVisibility="Auto">
+          <StackPanel x:Name="ResultsList" Margin="8,8" Spacing="2" />
+        </ScrollViewer>
+
+        <Border Grid.Row="2" Padding="14,9" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,1,0,0"
+                Background="{DynamicResource backgrounds/sidebar.Brush}" CornerRadius="0,0,14,14">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="↑↓ Navigate  ·  Enter Connect / Run  ·  Ctrl+Enter Split Pane  ·  Esc Close"
+                       Classes="caption" VerticalAlignment="Center" />
+            <TextBlock x:Name="MatchCount" Grid.Column="1" Classes="caption" VerticalAlignment="Center" />
+          </Grid>
+        </Border>
+      </Grid>
+    </Border>
+  </Grid>
+</UserControl>

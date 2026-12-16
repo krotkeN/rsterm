@@ -8,9 +8,15 @@
     <controls:HostContextMenu x:Name="HostMenu">
       <MenuItem Header="Connect" Click="ConnectHost" />
       <MenuItem Header="Connect in Split Pane" Click="ConnectSplit" />
+      <MenuItem Header="Open SFTP" Click="OpenSftp" />
       <Separator />
+      <MenuItem Header="Edit" Click="EditHost" />
+      <MenuItem Header="Duplicate" Click="DuplicateHost" />
       <MenuItem Header="{Binding PinLabel}" Command="{Binding TogglePin}" />
+      <MenuItem Header="Copy SSH Command" Click="CopySshCommand" />
       <MenuItem Header="Copy address" Click="CopyAddress" />
+      <Separator />
+      <MenuItem Header="Delete" Click="DeleteHost" />
     </controls:HostContextMenu>
   </UserControl.ContextMenu>
   <Border Classes="host-card" Height="56" Padding="10,9"

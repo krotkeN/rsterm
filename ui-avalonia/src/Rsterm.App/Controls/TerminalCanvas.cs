@@ -33,6 +33,7 @@ public sealed partial class TerminalCanvas : Control, IDisposable
     private RstermGridHeader header;
     private SessionClient? session;
     private float fontSize = DefaultFontSize;
+    private float lineHeightMultiplier = 1.25f;
     private float cellWidth = 8.4f;
     private float cellHeight = 20;
     private float scale = 1;
@@ -89,6 +90,35 @@ public sealed partial class TerminalCanvas : Control, IDisposable
         UpdateMetrics();
     }
 
+    internal void SetLineHeight(float multiplier)
+    {
+        lock (gate) lineHeightMultiplier = Math.Clamp(multiplier, 1.0f, 1.6f);
+        UpdateMetrics();
+    }
+
+    internal void ApplyThemeOverride(Rsterm.Core.ThemeOptionDto? theme)
+    {
+        if (theme is null)
+        {
+            ClearValue(CanvasBrushProperty);
+            ClearValue(TextBrushProperty);
+            ClearValue(CursorBrushProperty);
+            ClearValue(SelectionBrushProperty);
+            UpdatePalette();
+            InvalidateVisual();
+            return;
+        }
+        static SolidColorBrush BrushFromRgb(uint rgb, byte alpha = 255) =>
+            new(Color.FromArgb(alpha, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+        CanvasBrush = BrushFromRgb(theme.Background);
+        TextBrush = BrushFromRgb(theme.Foreground);
+        CursorBrush = BrushFromRgb(theme.Cursor);
+        SelectionBrush = BrushFromRgb(theme.Selection, 128);
+        if (session is { IsClosed: false } active && theme.Ansi.Length == 16)
+            active.SetPalette(theme.Ansi);
+        InvalidateVisual();
+    }
+
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
@@ -127,7 +157,7 @@ public sealed partial class TerminalCanvas : Control, IDisposable
         {
             scale = (float)(TopLevel.GetTopLevel(this)?.RenderScaling ?? 1);
             cellWidth = MathF.Max(1 / scale, Snap(fontSize * 0.6f));
-            cellHeight = MathF.Max(1 / scale, Snap(fontSize * (20f / 14)));
+            cellHeight = MathF.Max(1 / scale, Snap(fontSize * MathF.Max(1.0f, lineHeightMultiplier * (20f / 17.5f))));
         }
         if (Bounds.Width > 0 && Bounds.Height > 0 && session is { IsClosed: false } active)
         {

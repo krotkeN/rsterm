@@ -24,14 +24,16 @@ public sealed partial class HostsDashboardWindow : Window
         Closed += (_, _) =>
         {
             CloseAllTerminals();
+            SftpSectionPanel.Dispose();
             model.PropertyChanged -= ModelChanged;
             model.Dispose();
         };
         InitializeTerminals();
+        InitializePassA3a();
         KeyBindings.Add(new KeyBinding
         {
             Gesture = new KeyGesture(Key.K, OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control),
-            Command = new CommunityToolkit.Mvvm.Input.RelayCommand(OpenQuickConnect),
+            Command = new CommunityToolkit.Mvvm.Input.RelayCommand(OpenCommandPalette),
         });
         SetTheme(ThemeVariant.Dark);
         RenderFolderChips();
@@ -41,8 +43,13 @@ public sealed partial class HostsDashboardWindow : Window
     private async Task LoadVaultAsync()
     {
         await model.RefreshCommand.ExecuteAsync(null);
+        var bundle = LoadSettingsBundle();
         if (!themePreviewChosen)
             SetTheme(model.Theme == VaultTheme.Light ? ThemeVariant.Light : ThemeVariant.Dark);
+        model.IsList = bundle.Settings.HostsPageLayout == "list";
+        HostsTab.IsVisible = bundle.Settings.HostNavigationMode != "sidebar_only";
+        SftpSectionPanel.UpdateHosts(model.SavedHosts);
+        SftpSectionPanel.ApplySettings(bundle.Settings);
     }
 
     private void ModelChanged(object? sender, PropertyChangedEventArgs args)
@@ -50,6 +57,7 @@ public sealed partial class HostsDashboardWindow : Window
         switch (args.PropertyName)
         {
             case nameof(model.SavedHosts):
+                SftpSectionPanel.UpdateHosts(model.SavedHosts);
                 foreach (var tab in terminals)
                     tab.Workspace.UpdateHosts(model.SavedHosts);
                 break;
@@ -117,13 +125,22 @@ public sealed partial class HostsDashboardWindow : Window
                 content.Children.Add(CreateIcon("FolderGlyph"));
                 content.Children.Add(new TextBlock { Text = filter.Label, MaxWidth = 250, TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis });
                 content.Children.Add(CreateIcon("ChevronRightGlyph"));
-                FolderChips.Children.Add(new FolderChip
+                var chip = new FolderChip
                 {
                     Content = content,
                     Command = model.FilterFolderCommand,
                     CommandParameter = filter,
                     GroupName = "VaultFolders",
-                });
+                };
+                if (filter.FolderId is long folderId)
+                {
+                    var settingsItem = new MenuItem { Header = "Folder Settings…" };
+                    settingsItem.Click += (_, _) => OpenFolderSettings(folderId);
+                    var menu = new HostContextMenu();
+                    menu.Items.Add(settingsItem);
+                    chip.ContextMenu = menu;
+                }
+                FolderChips.Children.Add(chip);
             }
         }
         foreach (var chip in FolderChips.Children.Cast<FolderChip>())
@@ -190,7 +207,7 @@ public sealed partial class HostsDashboardWindow : Window
     private void SetTheme(ThemeVariant theme)
     {
         RequestedThemeVariant = theme;
-        ThemeButton.Content = theme == ThemeVariant.Dark ? "Light" : "Dark";
+        ThemeButton.Content = theme == ThemeVariant.Light ? "Dark" : "Light";
     }
 
     private void DragWindow(object? sender, PointerPressedEventArgs e)

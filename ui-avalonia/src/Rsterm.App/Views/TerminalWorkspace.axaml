@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:c="using:Rsterm.App.Controls"
+             xmlns:v="using:Rsterm.App.Views"
              x:Class="Rsterm.App.Views.TerminalWorkspace">
   <Grid x:Name="WorkspaceLayout" ColumnDefinitions="288,*,288"
         Background="{DynamicResource terminal/background.Brush}">
@@ -66,31 +67,91 @@
       <ContentControl x:Name="PaneLayout" Grid.Row="2" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
       <Border Grid.Row="3" Padding="15,0" Background="{DynamicResource backgrounds/sidebar.Brush}"
               BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,1,0,0">
-        <Grid ColumnDefinitions="*,Auto">
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12">
           <TextBlock x:Name="WorkspaceStatus" Classes="caption" VerticalAlignment="Center" />
-          <TextBlock x:Name="Dimensions" Grid.Column="1" Classes="mono" VerticalAlignment="Center" />
+          <c:ActionButton x:Name="TunnelsButton" Grid.Column="1" Content="Tunnels: 0" Classes="quiet" Height="24"
+                          FontSize="11" VerticalAlignment="Center" Click="OpenTunnelsPopover"
+                          AutomationProperties.Name="Active port forwards">
+            <c:ActionButton.Flyout>
+              <Flyout Placement="TopEdgeAlignedRight">
+                <StackPanel Width="360" Spacing="10">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="Live Port Forwards" FontWeight="Bold" FontSize="14" />
+                    <TextBlock x:Name="TunnelsFlyoutSummary" Grid.Column="1" Classes="caption" VerticalAlignment="Center" />
+                  </Grid>
+                  <StackPanel x:Name="ActiveTunnelsList" Spacing="6" />
+                  <Border Height="1" Background="{DynamicResource borders/subtle.Brush}" />
+                  <TextBlock Text="Saved Rules" Classes="field-label" />
+                  <StackPanel x:Name="SavedTunnelsList" Spacing="6" />
+                  <Border Height="1" Background="{DynamicResource borders/subtle.Brush}" />
+                  <TextBlock Text="Quick Local Forward (-L)" Classes="field-label" />
+                  <Grid ColumnDefinitions="76,*,76,Auto" ColumnSpacing="6">
+                    <TextBox x:Name="QuickBindPortBox" Classes="field mono" PlaceholderText="Local"
+                             AutomationProperties.Name="Quick tunnel bind port" />
+                    <TextBox x:Name="QuickDestHostBox" Grid.Column="1" Classes="field mono" Text="127.0.0.1"
+                             AutomationProperties.Name="Quick tunnel destination host" />
+                    <TextBox x:Name="QuickDestPortBox" Grid.Column="2" Classes="field mono" PlaceholderText="Port"
+                             AutomationProperties.Name="Quick tunnel destination port" />
+                    <c:ActionButton Grid.Column="3" Content="Start" Classes="primary" Click="StartQuickTunnel" />
+                  </Grid>
+                  <TextBlock x:Name="TunnelErrorText" Classes="caption error" IsVisible="False" TextWrapping="Wrap" />
+                </StackPanel>
+              </Flyout>
+            </c:ActionButton.Flyout>
+          </c:ActionButton>
+          <TextBlock x:Name="Dimensions" Grid.Column="2" Classes="mono" VerticalAlignment="Center" />
         </Grid>
       </Border>
     </Grid>
-    <Border x:Name="SftpPanel" Grid.Column="2" Padding="20,15" Background="{DynamicResource backgrounds/sidebar.Brush}"
-            BorderThickness="1,0,0,0" BorderBrush="{DynamicResource borders/subtle.Brush}">
-      <StackPanel Spacing="{StaticResource Spacing/lg}">
-        <Grid ColumnDefinitions="*,Auto" Height="36">
-          <TextBlock Text="SFTP" FontSize="18" FontWeight="Bold" VerticalAlignment="Center" />
-          <c:IconButton Grid.Column="1" Click="ToggleSftpPanel" ToolTip.Tip="Collapse SFTP panel"
-                        AutomationProperties.Name="Collapse SFTP panel">
-            <c:SvgIcon Icon="TerminalMoreGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
-          </c:IconButton>
-        </Grid>
-        <TextBlock x:Name="SftpHost" Classes="mono" TextTrimming="CharacterEllipsis" />
-        <Border Background="{DynamicResource backgrounds/input_bg.Brush}" Padding="{StaticResource Spacing/md.Inset}"
-                CornerRadius="{StaticResource Radius/input}">
-          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{StaticResource Spacing/sm}">
-            <c:SvgIcon Icon="FolderGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
-            <TextBlock x:Name="SftpPath" Grid.Column="1" Classes="mono" TextTrimming="CharacterEllipsis" />
+
+    <!-- Docked Live SFTP Panel -->
+    <Border x:Name="SftpPanel" Grid.Column="2" Background="{DynamicResource backgrounds/sidebar.Brush}"
+            BorderThickness="1,0,0,0" BorderBrush="{DynamicResource borders/subtle.Brush}"
+            DragDrop.AllowDrop="True">
+      <Grid RowDefinitions="Auto,*,Auto">
+        <StackPanel Margin="16,14,16,10" Spacing="10">
+          <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="4" Height="32">
+            <TextBlock Text="SFTP" FontSize="18" FontWeight="Bold" VerticalAlignment="Center" />
+            <c:ActionButton x:Name="FollowCwdBtn" Grid.Column="1" Content="Follow CWD" Classes="quiet selected"
+                            Height="24" FontSize="11" Click="ToggleFollowCwd"
+                            ToolTip.Tip="Automatically follow terminal OSC 7 directory changes" />
+            <c:ActionButton Grid.Column="2" Content="↑" Classes="quiet" Height="24" Width="26" Padding="0" Click="DockedSftpUp"
+                            ToolTip.Tip="Parent folder" AutomationProperties.Name="Docked SFTP parent folder" />
+            <c:IconButton Grid.Column="3" Click="ToggleSftpPanel" ToolTip.Tip="Collapse SFTP panel"
+                          AutomationProperties.Name="Collapse SFTP panel">
+              <c:SvgIcon Icon="TerminalMoreGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+            </c:IconButton>
           </Grid>
-        </Border>
-      </StackPanel>
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+            <TextBlock x:Name="SftpHost" Classes="mono" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            <c:ActionButton Grid.Column="1" Content="↻" Classes="quiet" Height="24" Width="26" Padding="0" Click="RefreshDockedSftp"
+                            ToolTip.Tip="Refresh SFTP" AutomationProperties.Name="Refresh docked SFTP" />
+            <c:ActionButton Grid.Column="2" Content="Upload" Classes="quiet" Height="24" FontSize="11" Click="UploadDockedSftp" />
+          </Grid>
+          <Border Background="{DynamicResource backgrounds/input_bg.Brush}" Padding="8,6"
+                  CornerRadius="{StaticResource Radius/input}">
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
+              <c:SvgIcon Icon="FolderGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+              <TextBlock x:Name="SftpPath" Grid.Column="1" Classes="mono" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+            </Grid>
+          </Border>
+        </StackPanel>
+
+        <Grid Grid.Row="1">
+          <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="DockedSftpRows" Margin="10,0,10,10" Spacing="2" />
+          </ScrollViewer>
+          <Border x:Name="DockedDropOverlay" IsVisible="False" IsHitTestVisible="False"
+                  Background="{DynamicResource accents/primary_subtle.Brush}"
+                  BorderBrush="{DynamicResource accents/primary.Brush}" BorderThickness="2" Margin="8"
+                  CornerRadius="{StaticResource Radius/section_card}">
+            <TextBlock x:Name="DockedDropLabel" Text="Drop to upload" FontWeight="Bold"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="12" />
+          </Border>
+        </Grid>
+
+        <v:SftpTransferStrip x:Name="DockedTransferStrip" Grid.Row="2" />
+      </Grid>
     </Border>
   </Grid>
 </UserControl>

@@ -1,0 +1,182 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Rsterm.App.Controls"
+             x:Class="Rsterm.App.Views.SettingsModal">
+  <Grid>
+    <Border Background="{DynamicResource backgrounds/backdrop.Brush}" PointerPressed="BackdropPressed" />
+    <Border Classes="modal-shell" Width="860" Height="620" VerticalAlignment="Center" HorizontalAlignment="Center">
+      <Grid ColumnDefinitions="196,*">
+        <!-- Left Category Rail -->
+        <Border Background="{DynamicResource backgrounds/sidebar.Brush}"
+                BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,1,0"
+                CornerRadius="14,0,0,14" Padding="12,16">
+          <Grid RowDefinitions="Auto,*,Auto">
+            <TextBlock Text="Settings" FontSize="18" FontWeight="Bold" Margin="8,0,0,14" />
+            <StackPanel Grid.Row="1" Spacing="4">
+              <c:NavRailItem x:Name="CatGeneral" Content="General" Classes="selected" Click="SelectGeneral" />
+              <c:NavRailItem x:Name="CatWorkspace" Content="Workspace" Click="SelectWorkspace" />
+              <c:NavRailItem x:Name="CatAppearance" Content="Appearance" Click="SelectAppearance" />
+              <c:NavRailItem x:Name="CatTerminal" Content="Terminal" Click="SelectTerminal" />
+              <c:NavRailItem x:Name="CatSshSftp" Content="SSH &amp; SFTP" Click="SelectSshSftp" />
+              <c:NavRailItem x:Name="CatShortcuts" Content="Shortcuts" Click="SelectShortcuts" />
+            </StackPanel>
+            <TextBlock Grid.Row="2" Text="Stored in encrypted vault" Classes="caption" Margin="8,4" />
+          </Grid>
+        </Border>
+
+        <!-- Right Content Pane -->
+        <Grid Grid.Column="1" RowDefinitions="Auto,*,Auto">
+          <Border Padding="22,16" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock x:Name="CategoryHeading" Text="General" FontSize="18" FontWeight="Bold" VerticalAlignment="Center" />
+              <c:IconButton Grid.Column="1" Click="CloseClicked" AutomationProperties.Name="Close settings">
+                <c:SvgIcon Icon="CloseGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+              </c:IconButton>
+            </Grid>
+          </Border>
+
+          <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="22,18" Spacing="16">
+              <!-- General -->
+              <StackPanel x:Name="PanelGeneral" Spacing="14">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Default SSH Port" Classes="field-label" />
+                  <TextBox x:Name="DefaultPortBox" Classes="field mono" Width="140" HorizontalAlignment="Left"
+                           AutomationProperties.Name="Default SSH port" />
+                </StackPanel>
+                <CheckBox x:Name="ConfirmCloseTabCheck" Content="Confirm before closing an active SSH tab" />
+                <Border Height="1" Background="{DynamicResource borders/subtle.Brush}" Margin="0,4" />
+                <StackPanel Spacing="8">
+                  <TextBlock Text="Settings Backup (Secret-Free)" Classes="section" />
+                  <TextBlock Classes="caption" TextWrapping="Wrap"
+                             Text="Export or import appearance, terminal, and workspace preferences as JSON. Passwords, private keys, and known_hosts are never included." />
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <c:ActionButton Content="Export Settings JSON…" Click="ExportSettingsClicked" />
+                    <c:ActionButton Content="Import Settings JSON…" Click="ImportSettingsClicked" />
+                  </StackPanel>
+                  <TextBlock x:Name="BackupStatus" Classes="caption" IsVisible="False" TextWrapping="Wrap" />
+                </StackPanel>
+              </StackPanel>
+
+              <!-- Workspace -->
+              <StackPanel x:Name="PanelWorkspace" Spacing="14" IsVisible="False">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="On Startup" Classes="field-label" />
+                  <ComboBox x:Name="StartupViewCombo" Classes="field" AutomationProperties.Name="On startup view" />
+                </StackPanel>
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Host Navigation Mode" Classes="field-label" />
+                  <ComboBox x:Name="HostNavCombo" Classes="field" AutomationProperties.Name="Host navigation mode" />
+                </StackPanel>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                  <StackPanel Spacing="4">
+                    <TextBlock Text="Default Hosts Layout" Classes="field-label" />
+                    <ComboBox x:Name="HostsLayoutCombo" Classes="field" AutomationProperties.Name="Default hosts layout" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Spacing="4">
+                    <TextBlock Text="Default Hosts Sort" Classes="field-label" />
+                    <ComboBox x:Name="HostsSortCombo" Classes="field" AutomationProperties.Name="Default hosts sort" />
+                  </StackPanel>
+                </Grid>
+              </StackPanel>
+
+              <!-- Appearance -->
+              <StackPanel x:Name="PanelAppearance" Spacing="14" IsVisible="False">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Application Theme" Classes="field-label" />
+                  <Border Padding="3" CornerRadius="{StaticResource Radius/input}"
+                          Background="{DynamicResource backgrounds/search_input_bg.Brush}" Width="300" HorizontalAlignment="Left">
+                    <Grid ColumnDefinitions="*,*,*" ColumnSpacing="3">
+                      <c:ActionButton x:Name="ThemeDarkBtn" Content="Dark" Classes="segmented selected"
+                                      AutomationProperties.Name="Theme Dark" Click="SelectDarkTheme" />
+                      <c:ActionButton x:Name="ThemeLightBtn" Grid.Column="1" Content="Light" Classes="segmented"
+                                      AutomationProperties.Name="Theme Light" Click="SelectLightTheme" />
+                      <c:ActionButton x:Name="ThemeSystemBtn" Grid.Column="2" Content="System" Classes="segmented"
+                                      AutomationProperties.Name="Theme System" Click="SelectSystemTheme" />
+                    </Grid>
+                  </Border>
+                </StackPanel>
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Terminal Color Scheme" Classes="field-label" />
+                  <ComboBox x:Name="TerminalThemeCombo" Classes="field" AutomationProperties.Name="Terminal color scheme" />
+                  <TextBlock Classes="caption" Text="Choose Follow App Theme or pick any built-in/custom ANSI 16 terminal palette." />
+                </StackPanel>
+                <StackPanel Spacing="4">
+                  <TextBlock Text="UI Font Size (11–15 pt)" Classes="field-label" />
+                  <TextBox x:Name="UiFontSizeBox" Classes="field mono" Width="120" HorizontalAlignment="Left"
+                           AutomationProperties.Name="UI font size" />
+                </StackPanel>
+              </StackPanel>
+
+              <!-- Terminal -->
+              <StackPanel x:Name="PanelTerminal" Spacing="14" IsVisible="False">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Terminal Font Family" Classes="field-label" />
+                  <TextBox x:Name="TermFontFamilyBox" Classes="field" PlaceholderText="JetBrains Mono"
+                           AutomationProperties.Name="Terminal font family" />
+                </StackPanel>
+                <Grid ColumnDefinitions="*,*,*" ColumnSpacing="12">
+                  <StackPanel Spacing="4">
+                    <TextBlock Text="Font Size (9–24 pt)" Classes="field-label" />
+                    <TextBox x:Name="TermFontSizeBox" Classes="field mono" AutomationProperties.Name="Terminal font size" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Spacing="4">
+                    <TextBlock Text="Line Height (1.0–1.6)" Classes="field-label" />
+                    <TextBox x:Name="TermLineHeightBox" Classes="field mono" AutomationProperties.Name="Terminal line height" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Spacing="4">
+                    <TextBlock Text="Scrollback Lines" Classes="field-label" />
+                    <TextBox x:Name="ScrollbackBox" Classes="field mono" AutomationProperties.Name="Scrollback lines" />
+                  </StackPanel>
+                </Grid>
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Cursor Style" Classes="field-label" />
+                  <ComboBox x:Name="CursorStyleCombo" Classes="field" Width="220" HorizontalAlignment="Left"
+                            AutomationProperties.Name="Cursor style" />
+                </StackPanel>
+                <CheckBox x:Name="CopyOnSelectCheck" Content="Copy selection to clipboard automatically" />
+                <CheckBox x:Name="RightClickPasteCheck" Content="Paste on right-click inside terminal" />
+                <CheckBox x:Name="Osc52Check" Content="Allow remote OSC 52 clipboard writes (opt-in)" />
+              </StackPanel>
+
+              <!-- SSH & SFTP -->
+              <StackPanel x:Name="PanelSshSftp" Spacing="14" IsVisible="False">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="SSH Keepalive Interval (seconds, 0 to disable)" Classes="field-label" />
+                  <TextBox x:Name="KeepaliveBox" Classes="field mono" Width="140" HorizontalAlignment="Left"
+                           AutomationProperties.Name="Keepalive seconds" />
+                </StackPanel>
+                <StackPanel Spacing="4">
+                  <TextBlock Text="SFTP Double-Click Action" Classes="field-label" />
+                  <ComboBox x:Name="SftpDoubleClickCombo" Classes="field" Width="240" HorizontalAlignment="Left"
+                            AutomationProperties.Name="SFTP double-click action" />
+                </StackPanel>
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Custom Local Editor Command (for SFTP Edit-on-Save)" Classes="field-label" />
+                  <TextBox x:Name="SftpEditorBox" Classes="field mono" PlaceholderText="e.g. code --wait"
+                           AutomationProperties.Name="SFTP editor command" />
+                </StackPanel>
+                <CheckBox x:Name="SftpHiddenCheck" Content="Show hidden dotfiles in SFTP browser by default" />
+                <CheckBox x:Name="Osc7FollowCheck" Content="Sync SFTP directory with terminal OSC 7 working directory" />
+              </StackPanel>
+
+              <!-- Shortcuts -->
+              <StackPanel x:Name="PanelShortcuts" Spacing="8" IsVisible="False">
+                <TextBlock Classes="caption" Text="Primary keyboard shortcuts active across the workspace." />
+                <StackPanel x:Name="ShortcutsList" Spacing="6" />
+              </StackPanel>
+            </StackPanel>
+          </ScrollViewer>
+
+          <Border Grid.Row="2" Padding="22,14" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,1,0,0">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+              <TextBlock x:Name="StatusText" Classes="caption error" VerticalAlignment="Center" IsVisible="False" TextWrapping="Wrap" />
+              <c:ActionButton Grid.Column="1" Content="Cancel" Click="CloseClicked" />
+              <c:ActionButton Grid.Column="2" Content="Save Settings" Classes="primary" Click="SaveClicked" />
+            </Grid>
+          </Border>
+        </Grid>
+      </Grid>
+    </Border>
+  </Grid>
+</UserControl>

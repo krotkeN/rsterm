@@ -1,0 +1,149 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Rsterm.App.Controls"
+             xmlns:v="using:Rsterm.App.Views"
+             x:Class="Rsterm.App.Views.SftpBrowserView">
+  <Grid RowDefinitions="Auto,*,Auto">
+    <!-- Top Connection & Status Bar -->
+    <Border Padding="20,12" Background="{DynamicResource backgrounds/sidebar.Brush}"
+            BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
+      <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="10">
+        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <c:SvgIcon Icon="FolderGlyph" Stroke="{DynamicResource accents/primary.Brush}" />
+          <TextBlock Text="SFTP Browser" FontSize="17" FontWeight="Bold" VerticalAlignment="Center" />
+        </StackPanel>
+        <TextBox x:Name="AdhocTargetBox" Grid.Column="1" Classes="field mono" MaxWidth="340" HorizontalAlignment="Right"
+                 PlaceholderText="Saved host or user@host:22…" AutomationProperties.Name="SFTP target destination" />
+        <ComboBox x:Name="HostPicker" Grid.Column="2" Classes="field" Width="220"
+                  SelectionChanged="HostPickerChanged" AutomationProperties.Name="SFTP saved host picker" />
+        <c:ActionButton x:Name="ConnectBtn" Grid.Column="3" Content="Connect" Classes="primary" Click="ConnectRemoteClicked" />
+        <Border x:Name="RemoteStatusBadge" Grid.Column="4" Padding="10,4" VerticalAlignment="Center"
+                CornerRadius="{StaticResource Radius/badge}"
+                Background="{DynamicResource backgrounds/surface_elevated.Brush}">
+          <TextBlock x:Name="RemoteStatusText" Text="Disconnected" Classes="micro" />
+        </Border>
+      </Grid>
+    </Border>
+
+    <!-- Dual Pane Local | Remote -->
+    <Grid Grid.Row="1" ColumnDefinitions="*,4,*">
+      <!-- Left Pane: Local -->
+      <Border x:Name="LocalPaneRoot" Grid.Column="0" Background="{DynamicResource backgrounds/canvas.Brush}"
+              DragDrop.AllowDrop="True">
+        <Grid RowDefinitions="Auto,Auto,Auto,*">
+          <Border Padding="14,10" Background="{DynamicResource backgrounds/sidebar.Brush}"
+                  BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+              <Border Padding="8,2" CornerRadius="{StaticResource Radius/badge}" VerticalAlignment="Center"
+                      Background="{DynamicResource accents/primary_subtle.Brush}">
+                <TextBlock Text="Local" Classes="micro" />
+              </Border>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <c:ActionButton Content="←" Classes="quiet" Height="26" Click="LocalBack" ToolTip.Tip="Back (Alt+Left)" />
+                <c:ActionButton Content="→" Classes="quiet" Height="26" Click="LocalForward" ToolTip.Tip="Forward (Alt+Right)" />
+                <c:ActionButton Content="↑" Classes="quiet" Height="26" Click="LocalUp" ToolTip.Tip="Parent folder (Backspace)" />
+              </StackPanel>
+              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <c:ActionButton x:Name="LocalHiddenBtn" Content="Hidden" Classes="quiet" Height="26" Click="ToggleLocalHidden" />
+                <c:ActionButton Content="New Folder" Classes="quiet" Height="26" Click="LocalNewFolder" />
+                <c:ActionButton Content="Upload →" Height="26" Click="UploadSelectedLocal" />
+              </StackPanel>
+            </Grid>
+          </Border>
+
+          <Border Grid.Row="1" Padding="14,6" Background="{DynamicResource backgrounds/surface.Brush}"
+                  BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
+            <StackPanel x:Name="LocalBreadcrumbs" Orientation="Horizontal" Spacing="4" />
+          </Border>
+
+          <Border Grid.Row="2" Padding="14,6" Background="{DynamicResource backgrounds/sidebar.Brush}"
+                  BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
+            <Grid ColumnDefinitions="*,90,90,130" ColumnSpacing="8">
+              <c:ActionButton x:Name="LocalColName" Content="Name ▲" Classes="quiet" Height="22" HorizontalContentAlignment="Left" Click="SortLocalName" />
+              <c:ActionButton x:Name="LocalColSize" Grid.Column="1" Content="Size" Classes="quiet" Height="22" HorizontalContentAlignment="Right" Click="SortLocalSize" />
+              <c:ActionButton x:Name="LocalColPerms" Grid.Column="2" Content="Perms" Classes="quiet" Height="22" HorizontalContentAlignment="Left" Click="SortLocalPerms" />
+              <c:ActionButton x:Name="LocalColMod" Grid.Column="3" Content="Modified" Classes="quiet" Height="22" HorizontalContentAlignment="Right" Click="SortLocalMod" />
+            </Grid>
+          </Border>
+
+          <Grid Grid.Row="3">
+            <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+              <StackPanel x:Name="LocalRows" Margin="8,6" Spacing="2" />
+            </ScrollViewer>
+            <Border x:Name="LocalDropOverlay" IsVisible="False" IsHitTestVisible="False"
+                    Background="{DynamicResource accents/primary_subtle.Brush}"
+                    BorderBrush="{DynamicResource accents/primary.Brush}" BorderThickness="2" Margin="8"
+                    CornerRadius="{StaticResource Radius/section_card}">
+              <TextBlock x:Name="LocalDropLabel" Text="Drop to download here" FontSize="15" FontWeight="Bold"
+                         HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
+          </Grid>
+        </Grid>
+      </Border>
+
+      <!-- Drag-Resizable Splitter -->
+      <GridSplitter Grid.Column="1" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Stretch" MinWidth="0" MinHeight="0"
+                    Background="{DynamicResource borders/strong.Brush}" />
+
+      <!-- Right Pane: Remote -->
+      <Border x:Name="RemotePaneRoot" Grid.Column="2" Background="{DynamicResource backgrounds/canvas.Brush}"
+              DragDrop.AllowDrop="True">
+        <Grid RowDefinitions="Auto,Auto,Auto,*">
+          <Border Padding="14,10" Background="{DynamicResource backgrounds/sidebar.Brush}"
+                  BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+              <Border Padding="8,2" CornerRadius="{StaticResource Radius/badge}" VerticalAlignment="Center"
+                      Background="{DynamicResource accents/success_subtle.Brush}">
+                <TextBlock Text="Remote" Classes="micro" />
+              </Border>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <c:ActionButton Content="←" Classes="quiet" Height="26" Click="RemoteBack" ToolTip.Tip="Back (Alt+Left)" />
+                <c:ActionButton Content="→" Classes="quiet" Height="26" Click="RemoteForward" ToolTip.Tip="Forward (Alt+Right)" />
+                <c:ActionButton Content="↑" Classes="quiet" Height="26" Click="RemoteUp" ToolTip.Tip="Parent folder (Backspace)" />
+                <c:ActionButton Content="↻" Classes="quiet" Height="26" Click="RefreshRemoteClicked" ToolTip.Tip="Refresh" />
+              </StackPanel>
+              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <c:ActionButton x:Name="RemoteHiddenBtn" Content="Hidden" Classes="quiet" Height="26" Click="ToggleRemoteHidden" />
+                <c:ActionButton Content="New Folder" Classes="quiet" Height="26" Click="RemoteNewFolder" />
+                <c:ActionButton Content="Upload…" Classes="quiet" Height="26" Click="UploadFilesPicker" />
+                <c:ActionButton Content="← Download" Height="26" Click="DownloadSelectedRemote" />
+              </StackPanel>
+            </Grid>
+          </Border>
+
+          <Border Grid.Row="1" Padding="14,6" Background="{DynamicResource backgrounds/surface.Brush}"
+                  BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
+            <StackPanel x:Name="RemoteBreadcrumbs" Orientation="Horizontal" Spacing="4" />
+          </Border>
+
+          <Border Grid.Row="2" Padding="14,6" Background="{DynamicResource backgrounds/sidebar.Brush}"
+                  BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
+            <Grid ColumnDefinitions="*,90,90,130" ColumnSpacing="8">
+              <c:ActionButton x:Name="RemoteColName" Content="Name ▲" Classes="quiet" Height="22" HorizontalContentAlignment="Left" Click="SortRemoteName" />
+              <c:ActionButton x:Name="RemoteColSize" Grid.Column="1" Content="Size" Classes="quiet" Height="22" HorizontalContentAlignment="Right" Click="SortRemoteSize" />
+              <c:ActionButton x:Name="RemoteColPerms" Grid.Column="2" Content="Perms" Classes="quiet" Height="22" HorizontalContentAlignment="Left" Click="SortRemotePerms" />
+              <c:ActionButton x:Name="RemoteColMod" Grid.Column="3" Content="Modified" Classes="quiet" Height="22" HorizontalContentAlignment="Right" Click="SortRemoteMod" />
+            </Grid>
+          </Border>
+
+          <Grid Grid.Row="3">
+            <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+              <StackPanel x:Name="RemoteRows" Margin="8,6" Spacing="2" />
+            </ScrollViewer>
+            <Border x:Name="RemoteDropOverlay" IsVisible="False" IsHitTestVisible="False"
+                    Background="{DynamicResource accents/primary_subtle.Brush}"
+                    BorderBrush="{DynamicResource accents/primary.Brush}" BorderThickness="2" Margin="8"
+                    CornerRadius="{StaticResource Radius/section_card}">
+              <TextBlock x:Name="RemoteDropLabel" Text="Drop to upload into /" FontSize="15" FontWeight="Bold"
+                         HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
+          </Grid>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <!-- Shared Bottom TransferBar & Active Edit-on-Save Strip -->
+    <v:SftpTransferStrip x:Name="TransferStrip" Grid.Row="2" />
+  </Grid>
+</UserControl>

@@ -25,7 +25,7 @@ public sealed record SessionEvent(
     string? Fingerprint, string? Algorithm, string? Prompt, string? Authentication,
     string? Reason, ulong LatencyMs);
 
-public sealed record SavedSnippet(string Name, string Command, string[] Tags, string Description);
+public sealed record SavedSnippet(long Id, string Name, string Command, string[] Tags, string Description);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(SessionEvent[]))]
@@ -132,6 +132,44 @@ public sealed unsafe class SessionClient : SafeHandle
     {
         var bytes = NativeMethods.rsterm_session_link_at((RstermSessionHandle*)raw, generation, row, col);
         try { return bytes.len == 0 ? null : Encoding.UTF8.GetString(VaultClient.AsSpan(bytes)); }
+        finally { NativeMethods.rsterm_bytes_free(bytes); }
+    });
+
+    public SftpClient OpenSftp() => WithHandle(raw =>
+    {
+        var sftp = NativeMethods.rsterm_sftp_open_from_session((RstermSessionHandle*)raw);
+        return sftp is null ? throw VaultClient.ReadError() : new SftpClient((nint)sftp);
+    });
+
+    public ActiveForwardDto StartForward(StartForwardRequest request) => WithHandle(raw =>
+    {
+        var json = JsonSerializer.SerializeToUtf8Bytes(request, SftpJsonContext.Default.StartForwardRequest);
+        fixed (byte* ptr = json)
+        {
+            var bytes = NativeMethods.rsterm_session_start_forward_json((RstermSessionHandle*)raw, ptr, (nuint)json.Length);
+            if (bytes.ptr is null)
+                throw VaultClient.ReadError();
+            try
+            {
+                return JsonSerializer.Deserialize(VaultClient.AsSpan(bytes), SftpJsonContext.Default.ActiveForwardDto)
+                    ?? throw new VaultException("Failed to decode started tunnel.");
+            }
+            finally { NativeMethods.rsterm_bytes_free(bytes); }
+        }
+    });
+
+    public bool StopForward(ulong forwardId) => WithHandle(raw =>
+        NativeMethods.rsterm_session_stop_forward((RstermSessionHandle*)raw, forwardId));
+
+    public ActiveForwardDto[] ListActiveForwards() => WithHandle(raw =>
+    {
+        var bytes = NativeMethods.rsterm_session_list_active_forwards_json((RstermSessionHandle*)raw);
+        if (bytes.ptr is null)
+            throw VaultClient.ReadError();
+        try
+        {
+            return JsonSerializer.Deserialize(VaultClient.AsSpan(bytes), SftpJsonContext.Default.ActiveForwardDtoArray) ?? [];
+        }
         finally { NativeMethods.rsterm_bytes_free(bytes); }
     });
 

@@ -64,6 +64,8 @@ public sealed partial class TerminalPaneView : UserControl, IDisposable
 
     internal void FocusCanvas() => Canvas.Focus();
     internal void SetFontSize(float size) => Canvas.SetFontSize(size);
+    internal void SetLineHeight(float multiplier) => Canvas.SetLineHeight(multiplier);
+    internal void ApplyThemeOverride(Rsterm.Core.ThemeOptionDto? theme) => Canvas.ApplyThemeOverride(theme);
     internal void SetRemoteClipboardWrites(bool enabled)
     {
         if (Session.SetRemoteClipboardWrites(enabled))

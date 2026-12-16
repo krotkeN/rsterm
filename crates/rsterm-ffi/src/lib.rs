@@ -3,6 +3,9 @@
 mod dashboard;
 mod grid;
 mod session;
+mod sftp;
+mod tunnels;
+mod vault_crud;
 
 use std::{
     cell::RefCell,
@@ -248,6 +251,16 @@ pub unsafe extern "C" fn rsterm_vault_set_terminal_font_size(
     })
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SnippetDisplay {
+    id: RecordId,
+    name: String,
+    command: String,
+    tags: Vec<String>,
+    description: String,
+}
+
 /// # Safety
 /// Any non-null handle must remain live throughout the call.
 #[unsafe(no_mangle)]
@@ -261,7 +274,13 @@ pub unsafe extern "C" fn rsterm_vault_list_snippets_json(
                 .snapshot()?
                 .snippets
                 .into_iter()
-                .map(|entry| entry.value)
+                .map(|entry| SnippetDisplay {
+                    id: entry.id,
+                    name: entry.value.name,
+                    command: entry.value.command,
+                    tags: entry.value.tags,
+                    description: entry.value.description,
+                })
                 .collect();
             Ok(RstermBytes::from_vec(serde_json::to_vec(&snippets)?))
         })

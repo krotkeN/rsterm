@@ -26,11 +26,13 @@ public sealed partial class TerminalWorkspace : UserControl, IDisposable
     internal event Action<TerminalWorkspace>? Changed;
     internal event Action<TerminalWorkspace>? CloseRequested;
     internal event Action<TerminalWorkspace, TerminalTarget, SplitAxis>? SplitRequested;
+    internal event Action<TerminalWorkspace, SavedSnippet>? SnippetRunRequested;
     internal event Action<float>? Zoom;
 
     public TerminalWorkspace()
     {
         InitializeComponent();
+        InitializeDockedSftpAndTunnels();
         SizeChanged += (_, _) => ResizeSidePanels();
     }
 
@@ -51,12 +53,36 @@ public sealed partial class TerminalWorkspace : UserControl, IDisposable
             PopulateSidePanel();
     }
 
+    internal void UpdateSnippets(IReadOnlyList<SavedSnippet> saved)
+    {
+        snippets = saved;
+        if (!hostMode)
+            PopulateSidePanel();
+    }
+
+    internal void SendResolvedSnippet(string command, bool execute)
+    {
+        var payload = execute ? $"{command}\r" : command;
+        RouteInput(tree.Active, new TerminalInput(execute ? InputKind.Text : InputKind.Snippet, payload));
+        FocusTerminal();
+    }
+
     internal void FocusTerminal() => tree.Active.FocusCanvas();
     internal void FocusSearch() => TerminalSearch.FocusInput();
     internal void SetFontSize(float size)
     {
         foreach (var pane in tree.Panes)
             pane.SetFontSize(size);
+    }
+
+    internal void ApplyAppearance(float fontSize, float lineHeight, ThemeOptionDto? theme)
+    {
+        foreach (var pane in tree.Panes)
+        {
+            pane.SetFontSize(fontSize);
+            pane.SetLineHeight(lineHeight);
+            pane.ApplyThemeOverride(theme);
+        }
     }
 
     internal void AddPane(TerminalPaneView pane, SplitAxis axis)
@@ -198,7 +224,8 @@ public sealed partial class TerminalWorkspace : UserControl, IDisposable
         WorkspaceStatus.Text = $"{tree.Count} {(tree.Count == 1 ? "pane" : "panes")} · Broadcast {(tree.Broadcast ? "on" : "off")}";
         Dimensions.Text = tree.Active.Columns == 0 ? "UTF-8" : $"UTF-8  ·  {tree.Active.Columns} cols";
         SftpHost.Text = tree.Active.Target.Destination;
-        SftpPath.Text = tree.Active.Cwd ?? "Remote directory unavailable";
+        SyncDockedSftpToActivePane();
+        UpdateTunnelsBadge();
         Changed?.Invoke(this);
     }
 
@@ -290,7 +317,9 @@ public sealed partial class TerminalWorkspace : UserControl, IDisposable
                 var button = SideButton(snippet.Name, snippet.Command);
                 button.Click += (_, _) =>
                 {
-                    if (tree.Active.IsConnected)
+                    if (SnippetRunRequested is not null)
+                        SnippetRunRequested.Invoke(this, snippet);
+                    else if (tree.Active.IsConnected)
                     {
                         RouteInput(tree.Active, new TerminalInput(InputKind.Snippet, snippet.Command));
                         FocusTerminal();
@@ -346,6 +375,8 @@ public sealed partial class TerminalWorkspace : UserControl, IDisposable
         if (disposed)
             return;
         disposed = true;
+        dockedTimer.Stop();
+        DetachDockedSftp();
         foreach (var pane in tree.Panes)
             pane.Dispose();
     }

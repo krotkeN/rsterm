@@ -1,7 +1,14 @@
 use std::{fs, path::PathBuf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    for path in ["src/lib.rs", "src/session.rs", "src/grid.rs"] {
+    for path in [
+        "src/lib.rs",
+        "src/session.rs",
+        "src/grid.rs",
+        "src/vault_crud.rs",
+        "src/sftp.rs",
+        "src/tunnels.rs",
+    ] {
         println!("cargo:rerun-if-changed={path}");
     }
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?);
@@ -11,6 +18,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .input_extern_file(manifest.join("src/lib.rs"))
         .input_extern_file(manifest.join("src/session.rs"))
         .input_extern_file(manifest.join("src/grid.rs"))
+        .input_extern_file(manifest.join("src/vault_crud.rs"))
+        .input_extern_file(manifest.join("src/sftp.rs"))
+        .input_extern_file(manifest.join("src/tunnels.rs"))
         .csharp_dll_name("rsterm_ffi")
         .csharp_namespace("Rsterm.Core.Interop")
         .generate_csharp_file(&generated)?;

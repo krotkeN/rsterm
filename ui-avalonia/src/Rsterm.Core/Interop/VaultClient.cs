@@ -1,6 +1,8 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 
 namespace Rsterm.Core.Interop;
 
@@ -28,20 +30,200 @@ public sealed unsafe class VaultClient : IDisposable
         }
     }
 
-    public DashboardSnapshot ListHosts() => WithHandle(raw =>
+    public DashboardSnapshot ListHosts() => ReadJson(
+        raw => NativeMethods.rsterm_vault_list_hosts_json(raw),
+        VaultJsonContext.Default.DashboardSnapshot);
+
+    public HostDetailDto GetHost(string hostId) => WithHandle(raw =>
     {
-        var bytes = NativeMethods.rsterm_vault_list_hosts_json((RstermVaultHandle*)raw);
-        if (bytes.ptr is null)
-            throw ReadError();
+        var utf8 = Encoding.UTF8.GetBytes(hostId);
+        fixed (byte* pointer = utf8)
+            return DeserializeBytes(
+                NativeMethods.rsterm_vault_get_host_json((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length),
+                VaultCrudJsonContext.Default.HostDetailDto);
+    });
+
+    public string SaveHost(SaveHostRequest request) => WithHandle(raw =>
+    {
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(request, VaultCrudJsonContext.Default.SaveHostRequest);
         try
         {
-            return JsonSerializer.Deserialize(AsSpan(bytes), VaultJsonContext.Default.DashboardSnapshot)
-                ?? throw new VaultException("The vault returned an empty dashboard.");
+            fixed (byte* pointer = utf8)
+                return DeserializeBytes(
+                    NativeMethods.rsterm_vault_save_host_json((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length),
+                    VaultCrudJsonContext.Default.StringIdResponse).Id;
         }
         finally
         {
-            NativeMethods.rsterm_bytes_free(bytes);
+            CryptographicOperations.ZeroMemory(utf8);
         }
+    });
+
+    public void DeleteHost(string hostId) => WithHandle(raw =>
+    {
+        var utf8 = Encoding.UTF8.GetBytes(hostId);
+        fixed (byte* pointer = utf8)
+        {
+            if (!NativeMethods.rsterm_vault_delete_host((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length))
+                throw ReadError();
+        }
+        return true;
+    });
+
+    public string DuplicateHost(string hostId) => WithHandle(raw =>
+    {
+        var utf8 = Encoding.UTF8.GetBytes(hostId);
+        fixed (byte* pointer = utf8)
+            return DeserializeBytes(
+                NativeMethods.rsterm_vault_duplicate_host((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length),
+                VaultCrudJsonContext.Default.StringIdResponse).Id;
+    });
+
+    public ImportReportDto ImportSshConfig(string? path = null) => WithHandle(raw =>
+    {
+        var utf8 = string.IsNullOrWhiteSpace(path) ? [] : Encoding.UTF8.GetBytes(path);
+        fixed (byte* pointer = utf8)
+            return DeserializeBytes(
+                NativeMethods.rsterm_vault_import_ssh_config_json((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length),
+                VaultCrudJsonContext.Default.ImportReportDto);
+    });
+
+    public FolderDefaultsItemDto[] ListFolderDefaults() => ReadJson(
+        raw => NativeMethods.rsterm_vault_list_folder_defaults_json(raw),
+        VaultCrudJsonContext.Default.FolderDefaultsItemDtoArray);
+
+    public void SaveFolderDefaults(long folderId, FolderDefaultsDto defaults) => WithHandle(raw =>
+    {
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(defaults, VaultCrudJsonContext.Default.FolderDefaultsDto);
+        fixed (byte* pointer = utf8)
+        {
+            if (!NativeMethods.rsterm_vault_save_folder_defaults_json((RstermVaultHandle*)raw, folderId, pointer, (nuint)utf8.Length))
+                throw ReadError();
+        }
+        return true;
+    });
+
+    public EffectiveHostResolutionDto ResolveEffectiveHost(ResolveEffectiveHostRequest request) => WithHandle(raw =>
+    {
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(request, VaultCrudJsonContext.Default.ResolveEffectiveHostRequest);
+        fixed (byte* pointer = utf8)
+            return DeserializeBytes(
+                NativeMethods.rsterm_vault_resolve_effective_host_json((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length),
+                VaultCrudJsonContext.Default.EffectiveHostResolutionDto);
+    });
+
+    public KeychainSnapshotDto ListKeychain() => ReadJson(
+        raw => NativeMethods.rsterm_vault_list_keychain_json(raw),
+        VaultCrudJsonContext.Default.KeychainSnapshotDto);
+
+    public long SaveKnownHost(SaveKnownHostRequest request) => WithHandle(raw =>
+    {
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(request, VaultCrudJsonContext.Default.SaveKnownHostRequest);
+        fixed (byte* pointer = utf8)
+            return DeserializeBytes(
+                NativeMethods.rsterm_vault_save_known_host_json((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length),
+                VaultCrudJsonContext.Default.NumericIdResponse).Id;
+    });
+
+    public void DeleteKnownHost(long knownHostId) => WithHandle(raw =>
+        NativeMethods.rsterm_vault_delete_known_host((RstermVaultHandle*)raw, knownHostId) ? true : throw ReadError());
+
+    public void ClearHostSecret(string hostId) => WithHandle(raw =>
+    {
+        var utf8 = Encoding.UTF8.GetBytes(hostId);
+        fixed (byte* pointer = utf8)
+        {
+            if (!NativeMethods.rsterm_vault_clear_host_secret((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length))
+                throw ReadError();
+        }
+        return true;
+    });
+
+    public SavedSnippet[] ListSnippets() => ReadJson(
+        raw => NativeMethods.rsterm_vault_list_snippets_json(raw),
+        TerminalJson.Default.SavedSnippetArray);
+
+    public long SaveSnippet(SaveSnippetRequest request) => WithHandle(raw =>
+    {
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(request, VaultCrudJsonContext.Default.SaveSnippetRequest);
+        fixed (byte* pointer = utf8)
+            return DeserializeBytes(
+                NativeMethods.rsterm_vault_save_snippet_json((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length),
+                VaultCrudJsonContext.Default.NumericIdResponse).Id;
+    });
+
+    public void DeleteSnippet(long snippetId) => WithHandle(raw =>
+        NativeMethods.rsterm_vault_delete_snippet((RstermVaultHandle*)raw, snippetId) ? true : throw ReadError());
+
+    public static SnippetVariableDto[] ParseSnippetVariables(string template)
+    {
+        var utf8 = Encoding.UTF8.GetBytes(template);
+        fixed (byte* pointer = utf8)
+            return DeserializeBytes(
+                NativeMethods.rsterm_snippet_parse_variables_json(pointer, (nuint)utf8.Length),
+                VaultCrudJsonContext.Default.SnippetVariableDtoArray);
+    }
+
+    public static string RenderSnippetTemplate(string template, Dictionary<string, string> values)
+    {
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(
+            new RenderSnippetRequest(template, values),
+            VaultCrudJsonContext.Default.RenderSnippetRequest);
+        fixed (byte* pointer = utf8)
+            return DeserializeBytes(
+                NativeMethods.rsterm_snippet_render_template_json(pointer, (nuint)utf8.Length),
+                VaultCrudJsonContext.Default.RenderSnippetResponse).Rendered;
+    }
+
+    public ForwardRuleDto[] ListForwards() => ReadJson(
+        raw => NativeMethods.rsterm_vault_list_forwards_json(raw),
+        VaultCrudJsonContext.Default.ForwardRuleDtoArray);
+
+    public long SaveForward(SaveForwardRequest request) => WithHandle(raw =>
+    {
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(request, VaultCrudJsonContext.Default.SaveForwardRequest);
+        fixed (byte* pointer = utf8)
+            return DeserializeBytes(
+                NativeMethods.rsterm_vault_save_forward_json((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length),
+                VaultCrudJsonContext.Default.NumericIdResponse).Id;
+    });
+
+    public void DeleteForward(long forwardId) => WithHandle(raw =>
+        NativeMethods.rsterm_vault_delete_forward((RstermVaultHandle*)raw, forwardId) ? true : throw ReadError());
+
+    public SettingsBundleDto GetSettings() => ReadJson(
+        raw => NativeMethods.rsterm_vault_get_settings_json(raw),
+        VaultCrudJsonContext.Default.SettingsBundleDto);
+
+    public void SaveSettings(AppSettingsDto settings) => WithHandle(raw =>
+    {
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(settings, VaultCrudJsonContext.Default.AppSettingsDto);
+        fixed (byte* pointer = utf8)
+        {
+            if (!NativeMethods.rsterm_vault_save_settings_json((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length))
+                throw ReadError();
+        }
+        return true;
+    });
+
+    public string ExportSettingsJson() => WithHandle(raw =>
+    {
+        var bytes = NativeMethods.rsterm_vault_export_settings_json((RstermVaultHandle*)raw);
+        if (bytes.ptr is null)
+            throw ReadError();
+        try { return Encoding.UTF8.GetString(AsSpan(bytes)); }
+        finally { NativeMethods.rsterm_bytes_free(bytes); }
+    });
+
+    public void ImportSettingsJson(string json) => WithHandle(raw =>
+    {
+        var utf8 = Encoding.UTF8.GetBytes(json);
+        fixed (byte* pointer = utf8)
+        {
+            if (!NativeMethods.rsterm_vault_import_settings_json((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length))
+                throw ReadError();
+        }
+        return true;
     });
 
     public VaultTheme GetTheme() => WithHandle(raw =>
@@ -73,20 +255,33 @@ public sealed unsafe class VaultClient : IDisposable
     public void SetTerminalFontSize(float size) => WithHandle(raw =>
         NativeMethods.rsterm_vault_set_terminal_font_size((RstermVaultHandle*)raw, size) ? true : throw ReadError());
 
-    public SavedSnippet[] ListSnippets() => WithHandle(raw =>
-    {
-        var bytes = NativeMethods.rsterm_vault_list_snippets_json((RstermVaultHandle*)raw);
-        if (bytes.ptr is null)
-            throw ReadError();
-        try { return JsonSerializer.Deserialize(AsSpan(bytes), TerminalJson.Default.SavedSnippetArray) ?? []; }
-        finally { NativeMethods.rsterm_bytes_free(bytes); }
-    });
-
     public SessionClient ConnectSaved(string hostId, ushort cols = 100, ushort rows = 32) =>
         Connect(hostId, cols, rows, adhoc: false, forwardAgent: false);
 
     public SessionClient ConnectAdhoc(string destination, bool forwardAgent = false, ushort cols = 100, ushort rows = 32) =>
         Connect(destination, cols, rows, adhoc: true, forwardAgent);
+
+    public SftpClient OpenSftpHost(string hostId) => WithHandle(raw =>
+    {
+        ArgumentException.ThrowIfNullOrEmpty(hostId);
+        var utf8 = Encoding.UTF8.GetBytes(hostId);
+        fixed (byte* ptr = utf8)
+        {
+            var sftp = NativeMethods.rsterm_sftp_open_host((RstermVaultHandle*)raw, ptr, (nuint)utf8.Length);
+            return sftp is null ? throw ReadError() : new SftpClient((nint)sftp);
+        }
+    });
+
+    public SftpClient OpenSftpAdhoc(string destination) => WithHandle(raw =>
+    {
+        ArgumentException.ThrowIfNullOrEmpty(destination);
+        var utf8 = Encoding.UTF8.GetBytes(destination);
+        fixed (byte* ptr = utf8)
+        {
+            var sftp = NativeMethods.rsterm_sftp_open_adhoc((RstermVaultHandle*)raw, ptr, (nuint)utf8.Length);
+            return sftp is null ? throw ReadError() : new SftpClient((nint)sftp);
+        }
+    });
 
     private SessionClient Connect(string target, ushort cols, ushort rows, bool adhoc, bool forwardAgent) =>
         WithHandle(raw =>
@@ -104,6 +299,26 @@ public sealed unsafe class VaultClient : IDisposable
         });
 
     public void Dispose() => handle.Dispose();
+
+    private delegate RstermBytes BytesReader(RstermVaultHandle* handle);
+
+    private T ReadJson<T>(BytesReader reader, JsonTypeInfo<T> typeInfo) =>
+        WithHandle(raw => DeserializeBytes(reader((RstermVaultHandle*)raw), typeInfo));
+
+    private static T DeserializeBytes<T>(RstermBytes bytes, JsonTypeInfo<T> typeInfo)
+    {
+        if (bytes.ptr is null)
+            throw ReadError();
+        try
+        {
+            return JsonSerializer.Deserialize(AsSpan(bytes), typeInfo)
+                ?? throw new VaultException("The vault returned an empty response.");
+        }
+        finally
+        {
+            NativeMethods.rsterm_bytes_free(bytes);
+        }
+    }
 
     private T WithHandle<T>(Func<nint, T> operation)
     {

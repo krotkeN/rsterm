@@ -1,0 +1,103 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Rsterm.App.Controls"
+             x:Class="Rsterm.App.Views.PortForwardsView">
+  <Grid>
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+      <StackPanel Margin="25,22,25,20" Spacing="16">
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+          <StackPanel Spacing="2">
+            <TextBlock Text="Port Forwards" Classes="title" />
+            <TextBlock Text="Saved Local (-L), Remote (-R), and SOCKS5 (-D) tunneling rules."
+                       Classes="caption" />
+          </StackPanel>
+          <c:ActionButton Grid.Column="1" Content="+ New Forward" Classes="primary" Click="OpenCreate"
+                          VerticalAlignment="Center" />
+        </Grid>
+
+        <TextBox x:Name="FilterBox" Classes="field" PlaceholderText="Filter tunnels by name, host, or port…"
+                 TextChanged="FilterChanged" AutomationProperties.Name="Filter port forwards" />
+
+        <TextBlock x:Name="ErrorBanner" Classes="caption error" IsVisible="False" TextWrapping="Wrap" />
+        <StackPanel x:Name="ForwardsList" Spacing="8" />
+      </StackPanel>
+    </ScrollViewer>
+
+    <!-- Slide-over Forward Editor -->
+    <Grid x:Name="EditorOverlay" ColumnDefinitions="*,420" IsVisible="False">
+      <Border Background="{DynamicResource backgrounds/backdrop.Brush}" PointerPressed="CloseEditor" />
+      <Border Grid.Column="1" Classes="drawer-shell">
+        <Grid RowDefinitions="Auto,*,Auto">
+          <Border Padding="20,16" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock x:Name="EditorTitle" Text="New Port Forward" FontSize="18" FontWeight="Bold" VerticalAlignment="Center" />
+              <c:IconButton Grid.Column="1" Click="CloseEditorClick" AutomationProperties.Name="Close port forward editor">
+                <c:SvgIcon Icon="CloseGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+              </c:IconButton>
+            </Grid>
+          </Border>
+          <StackPanel Grid.Row="1" Margin="20,16" Spacing="12">
+            <StackPanel Spacing="4">
+              <TextBlock Text="Tunnel Type" Classes="field-label" />
+              <Border Padding="3" CornerRadius="{StaticResource Radius/input}"
+                      Background="{DynamicResource backgrounds/search_input_bg.Brush}">
+                <Grid ColumnDefinitions="*,*,*" ColumnSpacing="3">
+                  <c:ActionButton x:Name="LocalBtn" Content="Local (-L)" Classes="segmented selected" Click="SelectLocal" />
+                  <c:ActionButton x:Name="RemoteBtn" Grid.Column="1" Content="Remote (-R)" Classes="segmented" Click="SelectRemote" />
+                  <c:ActionButton x:Name="DynamicBtn" Grid.Column="2" Content="SOCKS5 (-D)" Classes="segmented" Click="SelectDynamic" />
+                </Grid>
+              </Border>
+            </StackPanel>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Rule Name" Classes="field-label" />
+              <TextBox x:Name="NameBox" Classes="field" PlaceholderText="e.g. Postgres local tunnel"
+                       AutomationProperties.Name="Forward name" />
+            </StackPanel>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Scoped Host" Classes="field-label" />
+              <ComboBox x:Name="HostCombo" Classes="field" AutomationProperties.Name="Forward host scope" />
+            </StackPanel>
+
+            <Grid ColumnDefinitions="*,110" ColumnSpacing="10">
+              <StackPanel Spacing="4">
+                <TextBlock Text="Bind IP" Classes="field-label" />
+                <TextBox x:Name="BindIpBox" Classes="field mono" Text="127.0.0.1"
+                         AutomationProperties.Name="Bind IP" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Spacing="4">
+                <TextBlock Text="Bind Port" Classes="field-label" />
+                <TextBox x:Name="BindPortBox" Classes="field mono" PlaceholderText="15432"
+                         AutomationProperties.Name="Bind port" />
+              </StackPanel>
+            </Grid>
+
+            <Grid x:Name="DestinationRow" ColumnDefinitions="*,110" ColumnSpacing="10">
+              <StackPanel Spacing="4">
+                <TextBlock Text="Destination Host" Classes="field-label" />
+                <TextBox x:Name="DestHostBox" Classes="field mono" PlaceholderText="127.0.0.1"
+                         AutomationProperties.Name="Destination host" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Spacing="4">
+                <TextBlock Text="Dest Port" Classes="field-label" />
+                <TextBox x:Name="DestPortBox" Classes="field mono" PlaceholderText="5432"
+                         AutomationProperties.Name="Destination port" />
+              </StackPanel>
+            </Grid>
+
+            <TextBlock x:Name="SocksNote" Classes="caption" IsVisible="False" TextWrapping="Wrap"
+                       Text="SOCKS5 dynamic proxy must bind to a loopback address (127.0.0.1 or ::1); clients choose destinations dynamically." />
+            <TextBlock x:Name="EditorError" Classes="caption error" IsVisible="False" TextWrapping="Wrap" />
+          </StackPanel>
+          <Border Grid.Row="2" Padding="20,14" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,1,0,0">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+              <c:ActionButton Content="Cancel" Click="CloseEditorClick" />
+              <c:ActionButton Content="Save Forward" Classes="primary" Click="SaveForwardClick" />
+            </StackPanel>
+          </Border>
+        </Grid>
+      </Border>
+    </Grid>
+  </Grid>
+</UserControl>

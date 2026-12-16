@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:c="using:Rsterm.App.Controls"
+        xmlns:v="using:Rsterm.App.Views"
         xmlns:m="using:Rsterm.Core"
         x:Class="Rsterm.App.Views.HostsDashboardWindow" x:DataType="m:HostsDashboardViewModel"
         Title="rsterm — Hosts" Width="1440" Height="900" MinWidth="720" MinHeight="480"
@@ -17,10 +18,17 @@
               <TextBlock Text="Hosts" />
             </StackPanel>
           </c:ActionButton>
+          <c:ActionButton x:Name="SftpTab" Classes="quiet tab" Click="SelectSftpSection" CornerRadius="{StaticResource Radius/tab}"
+                          AutomationProperties.Name="SFTP Tab">
+            <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}">
+              <c:SvgIcon Icon="FolderGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+              <TextBlock Text="SFTP" />
+            </StackPanel>
+          </c:ActionButton>
           <ScrollViewer x:Name="SessionTabViewport" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
             <StackPanel x:Name="SessionTabs" Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}" />
           </ScrollViewer>
-          <c:IconButton ToolTip.Tip="Quick Connect" AutomationProperties.Name="Quick Connect" Click="FocusSearch">
+          <c:IconButton ToolTip.Tip="Quick Connect (Ctrl+K)" AutomationProperties.Name="Quick Connect" Click="OpenCommandPaletteClick">
             <c:SvgIcon Icon="PlusGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
           </c:IconButton>
         </StackPanel>
@@ -54,25 +62,31 @@
               <c:SvgIcon Icon="Vault" Width="16" VerticalAlignment="Center" Stroke="{DynamicResource text/secondary.Brush}" />
               <TextBlock Classes="section" Text="Vault" VerticalAlignment="Center" />
             </StackPanel>
-            <c:NavRailItem Classes="selected" Click="FocusSearch">
+            <c:NavRailItem x:Name="NavHosts" Classes="selected" Click="SelectHostsSection" AutomationProperties.Name="Vault Hosts">
               <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/sm}">
                 <c:SvgIcon Icon="ServerGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
                 <TextBlock Text="Hosts" VerticalAlignment="Center" />
               </StackPanel>
             </c:NavRailItem>
-            <c:NavRailItem IsEnabled="False">
+            <c:NavRailItem x:Name="NavSftp" Click="SelectSftpSection" AutomationProperties.Name="Vault SFTP">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/sm}">
+                <c:SvgIcon Icon="FolderGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+                <TextBlock Text="SFTP" VerticalAlignment="Center" />
+              </StackPanel>
+            </c:NavRailItem>
+            <c:NavRailItem x:Name="NavKeychain" Click="SelectKeychainSection" AutomationProperties.Name="Vault Keychain">
               <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/sm}">
                 <c:SvgIcon Icon="KeyGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
                 <TextBlock Text="Keychain" VerticalAlignment="Center" />
               </StackPanel>
             </c:NavRailItem>
-            <c:NavRailItem IsEnabled="False">
+            <c:NavRailItem x:Name="NavForwards" Click="SelectForwardsSection" AutomationProperties.Name="Vault Port Forwards">
               <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/sm}">
                 <c:SvgIcon Icon="ForwardGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
                 <TextBlock Text="Port Forwards" VerticalAlignment="Center" />
               </StackPanel>
             </c:NavRailItem>
-            <c:NavRailItem IsEnabled="False">
+            <c:NavRailItem x:Name="NavSnippets" Click="SelectSnippetsSection" AutomationProperties.Name="Vault Snippets">
               <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/sm}">
                 <c:SvgIcon Icon="TerminalGlyph1" Stroke="{DynamicResource text/secondary.Brush}" />
                 <TextBlock Text="Snippets" VerticalAlignment="Center" />
@@ -80,7 +94,8 @@
             </c:NavRailItem>
           </StackPanel>
           <StackPanel Grid.Row="2" Spacing="{StaticResource Spacing/sm}">
-            <c:NavRailItem Click="ToggleTheme" ToolTip.Tip="Switch theme preview">
+            <c:NavRailItem x:Name="SettingsNavButton" Click="OpenSettingsClick" ToolTip.Tip="Settings (Ctrl+,)"
+                           AutomationProperties.Name="Open Settings">
               <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/sm}">
                 <c:SvgIcon Icon="MoreGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
                 <TextBlock Text="Settings" VerticalAlignment="Center" />
@@ -92,104 +107,129 @@
         </Grid>
       </Border>
 
-      <Grid Grid.Column="1" RowDefinitions="56,45,*,33">
-        <Border x:Name="QuickConnectBar" Background="{DynamicResource backgrounds/sidebar.Brush}"
-                Padding="{StaticResource Spacing/md.Inset}">
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource Spacing/sm}">
-            <c:SearchInput x:Name="Search" Text="{Binding SearchText, Mode=TwoWay}" />
-            <c:ActionButton Grid.Column="1" Click="QuickConnect" Height="24" FontSize="12"
-                            VerticalAlignment="Center" CornerRadius="{StaticResource Radius/button_sm}">
-              <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}">
-                <c:SvgIcon Icon="ConnectGlyph4" Stroke="{DynamicResource text/secondary.Brush}" />
-                <TextBlock Text="Connect" />
-              </StackPanel>
-            </c:ActionButton>
-          </Grid>
-        </Border>
-        <Border Grid.Row="1" x:Name="HostsActionBar" Background="{DynamicResource backgrounds/sidebar.Brush}"
-                BorderThickness="0,0,0,1" BorderBrush="{DynamicResource borders/subtle.Brush}" Padding="12,0">
-          <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
-            <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/sm}">
-              <c:ActionButton Classes="primary" IsEnabled="False">
-                <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}">
-                  <c:SvgIcon Icon="PlusGlyph1" Stroke="{DynamicResource accents/primary.Brush}" />
-                  <TextBlock Text="New Host" />
-                </StackPanel>
-              </c:ActionButton>
-              <c:ActionButton IsEnabled="False">
-                <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}">
-                  <c:SvgIcon Icon="FolderGlyph1" Stroke="{DynamicResource text/primary.Brush}" />
-                  <TextBlock Text="Import" />
-                </StackPanel>
-              </c:ActionButton>
-              <c:ActionButton Content="Seed Demo Hosts" Command="{Binding SeedCommand}" IsVisible="{Binding CanSeed}" />
-            </StackPanel>
-            <Border Grid.Column="1" Padding="2" CornerRadius="{StaticResource Radius/input}"
-                    Background="{DynamicResource backgrounds/search_input_bg.Brush}">
-              <StackPanel Orientation="Horizontal" Spacing="2">
-                <c:ActionButton Content="Grid" Classes="quiet view-mode" Classes.selected="{Binding !IsList}" Click="ShowGrid" />
-                <c:ActionButton Content="List" Classes="quiet view-mode" Classes.selected="{Binding IsList}" Click="ShowList" />
-              </StackPanel>
-            </Border>
-          </Grid>
-        </Border>
-
-        <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-          <StackPanel x:Name="HostDirectory" Margin="25,22,25,20" Spacing="{StaticResource Spacing/lg}">
-            <Grid ColumnDefinitions="*,Auto" Height="36">
-              <TextBlock Text="Hosts" Classes="title" VerticalAlignment="Center" />
-              <TextBlock Grid.Column="1" Text="{Binding HostCountLabel}" Classes="caption" VerticalAlignment="Center" />
-            </Grid>
-            <Grid x:Name="Featured" ColumnDefinitions="*,*,*" ColumnSpacing="{StaticResource Spacing/md}"
-                  SizeChanged="ResizeFeatured" IsVisible="False">
-              <StackPanel x:Name="PinnedSection" Grid.ColumnSpan="2" Spacing="{StaticResource Spacing/sm}">
-                <TextBlock Text="Pinned" Classes="section" />
-                <c:HostCardGrid x:Name="PinnedGrid" MaximumColumns="2" ColumnSpacing="{StaticResource Spacing/md}" RowSpacing="{StaticResource Spacing/sm}" />
-              </StackPanel>
-              <StackPanel x:Name="RecentSection" Grid.Column="2" Spacing="{StaticResource Spacing/sm}">
-                <TextBlock Text="Recent" Classes="section" />
-                <c:HostCardGrid x:Name="RecentGrid" MaximumColumns="1" RowSpacing="{StaticResource Spacing/sm}" />
-              </StackPanel>
-            </Grid>
+      <!-- Main Vault Content Area -->
+      <Grid Grid.Column="1">
+        <!-- Hosts Section -->
+        <Grid x:Name="HostsSectionPanel" RowDefinitions="56,45,*,33">
+          <Border x:Name="QuickConnectBar" Background="{DynamicResource backgrounds/sidebar.Brush}"
+                  Padding="{StaticResource Spacing/md.Inset}">
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource Spacing/sm}">
-              <FlexPanel x:Name="FolderChips" Wrap="Wrap"
-                         ColumnSpacing="{StaticResource Spacing/sm}" RowSpacing="{StaticResource Spacing/sm}" />
-              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource Spacing/sm}" VerticalAlignment="Top">
-                <c:ActionButton x:Name="TagsButton" Content="Tags" Click="OpenMenu">
-                  <c:ActionButton.ContextMenu><c:HostContextMenu x:Name="TagsMenu" /></c:ActionButton.ContextMenu>
+              <c:SearchInput x:Name="Search" Text="{Binding SearchText, Mode=TwoWay}" />
+              <c:ActionButton Grid.Column="1" Click="QuickConnect" Height="24" FontSize="12"
+                              VerticalAlignment="Center" CornerRadius="{StaticResource Radius/button_sm}">
+                <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}">
+                  <c:SvgIcon Icon="ConnectGlyph4" Stroke="{DynamicResource text/secondary.Brush}" />
+                  <TextBlock Text="Connect" />
+                </StackPanel>
+              </c:ActionButton>
+            </Grid>
+          </Border>
+          <Border Grid.Row="1" x:Name="HostsActionBar" Background="{DynamicResource backgrounds/sidebar.Brush}"
+                  BorderThickness="0,0,0,1" BorderBrush="{DynamicResource borders/subtle.Brush}" Padding="12,0">
+            <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+              <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/sm}">
+                <c:ActionButton x:Name="NewHostButton" Classes="primary" Click="OpenNewHost"
+                                AutomationProperties.Name="New Host">
+                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}">
+                    <c:SvgIcon Icon="PlusGlyph1" Stroke="{DynamicResource text/on_primary.Brush}" />
+                    <TextBlock Text="New Host" />
+                  </StackPanel>
                 </c:ActionButton>
-                <c:ActionButton x:Name="SortButton" Content="Sort" Click="OpenMenu">
+                <c:ActionButton x:Name="ImportButton" Click="OpenMenu" AutomationProperties.Name="Import hosts">
                   <c:ActionButton.ContextMenu>
                     <c:HostContextMenu>
-                      <MenuItem Header="Saved order" Tag="{x:Static m:HostSort.SavedOrder}" Click="ChangeSort" />
-                      <MenuItem Header="Name" Tag="{x:Static m:HostSort.Name}" Click="ChangeSort" />
-                      <MenuItem Header="Recent" Tag="{x:Static m:HostSort.Recent}" Click="ChangeSort" />
-                      <MenuItem Header="Folder" Tag="{x:Static m:HostSort.Folder}" Click="ChangeSort" />
+                      <MenuItem Header="Import ~/.ssh/config" Click="ImportDefaultSshConfig" />
+                      <MenuItem Header="Import SSH config file…" Click="ImportPickedSshConfig" />
                     </c:HostContextMenu>
                   </c:ActionButton.ContextMenu>
+                  <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}">
+                    <c:SvgIcon Icon="FolderGlyph1" Stroke="{DynamicResource text/primary.Brush}" />
+                    <TextBlock Text="Import" />
+                  </StackPanel>
                 </c:ActionButton>
+                <c:ActionButton Content="Seed Demo Hosts" Command="{Binding SeedCommand}" IsVisible="{Binding CanSeed}" />
               </StackPanel>
+              <Border Grid.Column="1" Padding="2" CornerRadius="{StaticResource Radius/input}"
+                      Background="{DynamicResource backgrounds/search_input_bg.Brush}">
+                <StackPanel Orientation="Horizontal" Spacing="2">
+                  <c:ActionButton Content="Grid" Classes="quiet view-mode" Classes.selected="{Binding !IsList}" Click="ShowGrid" />
+                  <c:ActionButton Content="List" Classes="quiet view-mode" Classes.selected="{Binding IsList}" Click="ShowList" />
+                </StackPanel>
+              </Border>
             </Grid>
-            <TextBlock Classes="caption error" Text="{Binding Error}" IsVisible="{Binding !!Error}" TextWrapping="Wrap" />
-            <TextBlock Classes="caption" Text="{Binding EmptyMessage}" IsVisible="{Binding !!EmptyMessage}" />
-            <TextBlock Classes="caption" Text="Reading vault…" IsVisible="{Binding IsBusy}" />
-            <c:HostCardGrid x:Name="HostGrid"
-                            ColumnSpacing="{StaticResource Spacing/md}" RowSpacing="17" />
-          </StackPanel>
-        </ScrollViewer>
+          </Border>
 
-        <Border x:Name="HostsStatusBar" Grid.Row="3" Padding="{StaticResource Spacing/status.Inset}"
-                BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,1,0,0"
-                Background="{DynamicResource backgrounds/sidebar.Brush}">
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Text="Local storage" Classes="caption" VerticalAlignment="Center" />
-            <c:ActionButton Grid.Column="1" Classes="quiet" Height="24" FontSize="12"
-                            Content="Refresh" Command="{Binding RefreshCommand}" />
-          </Grid>
-        </Border>
+          <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="HostDirectory" Margin="25,22,25,20" Spacing="{StaticResource Spacing/lg}">
+              <Grid ColumnDefinitions="*,Auto" Height="36">
+                <TextBlock Text="Hosts" Classes="title" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="{Binding HostCountLabel}" Classes="caption" VerticalAlignment="Center" />
+              </Grid>
+              <Grid x:Name="Featured" ColumnDefinitions="*,*,*" ColumnSpacing="{StaticResource Spacing/md}"
+                    SizeChanged="ResizeFeatured" IsVisible="False">
+                <StackPanel x:Name="PinnedSection" Grid.ColumnSpan="2" Spacing="{StaticResource Spacing/sm}">
+                  <TextBlock Text="Pinned" Classes="section" />
+                  <c:HostCardGrid x:Name="PinnedGrid" MaximumColumns="2" ColumnSpacing="{StaticResource Spacing/md}" RowSpacing="{StaticResource Spacing/sm}" />
+                </StackPanel>
+                <StackPanel x:Name="RecentSection" Grid.Column="2" Spacing="{StaticResource Spacing/sm}">
+                  <TextBlock Text="Recent" Classes="section" />
+                  <c:HostCardGrid x:Name="RecentGrid" MaximumColumns="1" RowSpacing="{StaticResource Spacing/sm}" />
+                </StackPanel>
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource Spacing/sm}">
+                <FlexPanel x:Name="FolderChips" Wrap="Wrap"
+                           ColumnSpacing="{StaticResource Spacing/sm}" RowSpacing="{StaticResource Spacing/sm}" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource Spacing/sm}" VerticalAlignment="Top">
+                  <c:ActionButton x:Name="TagsButton" Content="Tags" Click="OpenMenu">
+                    <c:ActionButton.ContextMenu><c:HostContextMenu x:Name="TagsMenu" /></c:ActionButton.ContextMenu>
+                  </c:ActionButton>
+                  <c:ActionButton x:Name="SortButton" Content="Sort" Click="OpenMenu">
+                    <c:ActionButton.ContextMenu>
+                      <c:HostContextMenu>
+                        <MenuItem Header="Saved order" Tag="{x:Static m:HostSort.SavedOrder}" Click="ChangeSort" />
+                        <MenuItem Header="Name" Tag="{x:Static m:HostSort.Name}" Click="ChangeSort" />
+                        <MenuItem Header="Recent" Tag="{x:Static m:HostSort.Recent}" Click="ChangeSort" />
+                        <MenuItem Header="Folder" Tag="{x:Static m:HostSort.Folder}" Click="ChangeSort" />
+                      </c:HostContextMenu>
+                    </c:ActionButton.ContextMenu>
+                  </c:ActionButton>
+                </StackPanel>
+              </Grid>
+              <TextBlock Classes="caption error" Text="{Binding Error}" IsVisible="{Binding !!Error}" TextWrapping="Wrap" />
+              <TextBlock Classes="caption" Text="{Binding EmptyMessage}" IsVisible="{Binding !!EmptyMessage}" />
+              <TextBlock Classes="caption" Text="Reading vault…" IsVisible="{Binding IsBusy}" />
+              <c:HostCardGrid x:Name="HostGrid"
+                              ColumnSpacing="{StaticResource Spacing/md}" RowSpacing="17" />
+            </StackPanel>
+          </ScrollViewer>
+
+          <Border x:Name="HostsStatusBar" Grid.Row="3" Padding="{StaticResource Spacing/status.Inset}"
+                  BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,1,0,0"
+                  Background="{DynamicResource backgrounds/sidebar.Brush}">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock x:Name="StatusFeedback" Text="Local storage" Classes="caption" VerticalAlignment="Center" />
+              <c:ActionButton Grid.Column="1" Classes="quiet" Height="24" FontSize="12"
+                              Content="Refresh" Command="{Binding RefreshCommand}" />
+            </Grid>
+          </Border>
+        </Grid>
+
+        <!-- SFTP, Keychain, Port Forwards, Snippets Vault Sub-Views -->
+        <v:SftpBrowserView x:Name="SftpSectionPanel" IsVisible="False" />
+        <v:KeychainView x:Name="KeychainSectionPanel" IsVisible="False" />
+        <v:PortForwardsView x:Name="ForwardsSectionPanel" IsVisible="False" />
+        <v:SnippetsView x:Name="SnippetsSectionPanel" IsVisible="False" />
       </Grid>
     </Grid>
+
     <ContentControl x:Name="TerminalHost" Grid.Row="1" IsVisible="False"
                     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+
+    <!-- Slide-over Drawers & Modal Overlays -->
+    <v:HostEditorDrawer x:Name="HostEditorOverlay" Grid.Row="0" Grid.RowSpan="2" IsVisible="False" />
+    <v:FolderEditorDrawer x:Name="FolderEditorOverlay" Grid.Row="0" Grid.RowSpan="2" IsVisible="False" />
+    <v:CommandPaletteOverlay x:Name="PaletteOverlay" Grid.Row="0" Grid.RowSpan="2" IsVisible="False" />
+    <v:SnippetPromptModal x:Name="SnippetPromptOverlay" Grid.Row="0" Grid.RowSpan="2" IsVisible="False" />
+    <v:SettingsModal x:Name="SettingsOverlay" Grid.Row="0" Grid.RowSpan="2" IsVisible="False" />
   </Grid>
 </Window>

@@ -1,0 +1,86 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Rsterm.App.Controls"
+             x:Class="Rsterm.App.Views.KeychainView">
+  <Grid>
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+      <StackPanel Margin="25,22,25,20" Spacing="18">
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+          <StackPanel Spacing="2">
+            <TextBlock Text="Keychain" Classes="title" />
+            <TextBlock Text="SSH identities, stored host credentials, and trusted known_hosts fingerprints."
+                       Classes="caption" />
+          </StackPanel>
+          <c:ActionButton Grid.Column="1" Content="Refresh" Click="RefreshClicked" VerticalAlignment="Center" />
+          <c:ActionButton Grid.Column="2" Content="+ Add Known Host" Classes="primary" Click="OpenAddKnownHost"
+                          VerticalAlignment="Center" />
+        </Grid>
+
+        <TextBox x:Name="FilterBox" Classes="field" PlaceholderText="Filter keys, hosts, or SHA-256 fingerprints…"
+                 TextChanged="FilterChanged" AutomationProperties.Name="Filter keychain" />
+
+        <TextBlock x:Name="ErrorBanner" Classes="caption error" IsVisible="False" TextWrapping="Wrap" />
+
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="Identities &amp; Saved Credentials" Classes="section" />
+            <TextBlock x:Name="IdentityCount" Grid.Column="1" Classes="caption" />
+          </Grid>
+          <StackPanel x:Name="IdentitiesList" Spacing="8" />
+        </StackPanel>
+
+        <StackPanel Spacing="10">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="Trusted Host Keys (known_hosts)" Classes="section" />
+            <TextBlock x:Name="KnownHostsCount" Grid.Column="1" Classes="caption" />
+          </Grid>
+          <StackPanel x:Name="KnownHostsList" Spacing="8" />
+        </StackPanel>
+      </StackPanel>
+    </ScrollViewer>
+
+    <!-- Slide-over Known Host Editor -->
+    <Grid x:Name="EditorOverlay" ColumnDefinitions="*,420" IsVisible="False">
+      <Border Background="{DynamicResource backgrounds/backdrop.Brush}" PointerPressed="CloseEditor" />
+      <Border Grid.Column="1" Classes="drawer-shell">
+        <Grid RowDefinitions="Auto,*,Auto">
+          <Border Padding="20,16" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock x:Name="EditorTitle" Text="Add Known Host" FontSize="18" FontWeight="Bold" VerticalAlignment="Center" />
+              <c:IconButton Grid.Column="1" Click="CloseEditorClick" AutomationProperties.Name="Close known host editor">
+                <c:SvgIcon Icon="CloseGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+              </c:IconButton>
+            </Grid>
+          </Border>
+          <StackPanel Grid.Row="1" Margin="20,16" Spacing="12">
+            <Grid ColumnDefinitions="*,96" ColumnSpacing="10">
+              <StackPanel Spacing="4">
+                <TextBlock Text="Host Address" Classes="field-label" />
+                <TextBox x:Name="KhAddressBox" Classes="field mono" PlaceholderText="edge-01.lan" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Spacing="4">
+                <TextBlock Text="Port" Classes="field-label" />
+                <TextBox x:Name="KhPortBox" Classes="field mono" Text="22" />
+              </StackPanel>
+            </Grid>
+            <StackPanel Spacing="4">
+              <TextBlock Text="Key Algorithm" Classes="field-label" />
+              <TextBox x:Name="KhAlgoBox" Classes="field mono" PlaceholderText="ssh-ed25519" />
+            </StackPanel>
+            <StackPanel Spacing="4">
+              <TextBlock Text="SHA-256 Fingerprint" Classes="field-label" />
+              <TextBox x:Name="KhFingerprintBox" Classes="field mono" PlaceholderText="SHA256:..." />
+            </StackPanel>
+            <TextBlock x:Name="EditorError" Classes="caption error" IsVisible="False" TextWrapping="Wrap" />
+          </StackPanel>
+          <Border Grid.Row="2" Padding="20,14" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,1,0,0">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+              <c:ActionButton Content="Cancel" Click="CloseEditorClick" />
+              <c:ActionButton Content="Save Entry" Classes="primary" Click="SaveKnownHostClick" />
+            </StackPanel>
+          </Border>
+        </Grid>
+      </Border>
+    </Grid>
+  </Grid>
+</UserControl>

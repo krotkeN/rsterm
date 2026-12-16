@@ -317,6 +317,411 @@ namespace Rsterm.Core.Interop
         [DllImport(__DllName, EntryPoint = "rsterm_terminal_cell_geometry", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern int rsterm_terminal_cell_geometry(uint codepoint, ushort pixel_width, ushort pixel_height, RstermCellQuad* output, nuint capacity);
 
+        /// <summary>
+        ///  Returns the editable host record without leaking plaintext credentials.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live. host_id_ptr must address host_id_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_get_host_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_vault_get_host_json(RstermVaultHandle* handle, byte* host_id_ptr, nuint host_id_len);
+
+        /// <summary>
+        ///  Creates or updates a host record and stores any supplied secret in the OS credential store.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live. json_ptr must address json_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_save_host_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_vault_save_host_json(RstermVaultHandle* handle, byte* json_ptr, nuint json_len);
+
+        /// <summary>
+        ///  Deletes a saved host and cascades its host-scoped port forwards.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live. host_id_ptr must address host_id_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_delete_host", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_vault_delete_host(RstermVaultHandle* handle, byte* host_id_ptr, nuint host_id_len);
+
+        /// <summary>
+        ///  Duplicates a saved host with a unique alias (without copying credentials).
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live. host_id_ptr must address host_id_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_duplicate_host", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_vault_duplicate_host(RstermVaultHandle* handle, byte* host_id_ptr, nuint host_id_len);
+
+        /// <summary>
+        ///  Imports hosts from `~/.ssh/config` (when path_len == 0) or an explicit OpenSSH config file.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live. When path_len &gt; 0, path_ptr must be readable.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_import_ssh_config_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_vault_import_ssh_config_json(RstermVaultHandle* handle, byte* path_ptr, nuint path_len);
+
+        /// <summary>
+        ///  Lists all folders along with their configured inheritable defaults.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_list_folder_defaults_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_vault_list_folder_defaults_json(RstermVaultHandle* handle);
+
+        /// <summary>
+        ///  Persists inheritable defaults for a vault folder.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live. json_ptr must address json_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_save_folder_defaults_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_vault_save_folder_defaults_json(RstermVaultHandle* handle, long folder_id, byte* json_ptr, nuint json_len);
+
+        /// <summary>
+        ///  Resolves folder inheritance hints and valid/cyclic ProxyJump candidates for a host editor.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live. json_ptr must address json_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_resolve_effective_host_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_vault_resolve_effective_host_json(RstermVaultHandle* handle, byte* json_ptr, nuint json_len);
+
+        /// <summary>
+        ///  Lists non-secret identity metadata and trusted `known_hosts` fingerprints.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_list_keychain_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_vault_list_keychain_json(RstermVaultHandle* handle);
+
+        /// <summary>
+        ///  Saves or updates a trusted `known_hosts` entry.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live. json_ptr must address json_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_save_known_host_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_vault_save_known_host_json(RstermVaultHandle* handle, byte* json_ptr, nuint json_len);
+
+        /// <summary>
+        ///  Removes a trusted `known_hosts` fingerprint entry.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_delete_known_host", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_vault_delete_known_host(RstermVaultHandle* handle, long known_host_id);
+
+        /// <summary>
+        ///  Retires and removes a saved host's password or key passphrase from the OS keychain.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live. host_id_ptr must address host_id_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_clear_host_secret", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_vault_clear_host_secret(RstermVaultHandle* handle, byte* host_id_ptr, nuint host_id_len);
+
+        /// <summary>
+        ///  Creates or updates a saved snippet.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live. json_ptr must address json_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_save_snippet_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_vault_save_snippet_json(RstermVaultHandle* handle, byte* json_ptr, nuint json_len);
+
+        /// <summary>
+        ///  Deletes a saved snippet.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_delete_snippet", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_vault_delete_snippet(RstermVaultHandle* handle, long snippet_id);
+
+        /// <summary>
+        ///  Parses `{{var}}` and `{{var:default}}` placeholders from a snippet command template.
+        ///
+        ///  # Safety
+        ///  When template_len &gt; 0, template_ptr must address template_len readable UTF-8 bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_snippet_parse_variables_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_snippet_parse_variables_json(byte* template_ptr, nuint template_len);
+
+        /// <summary>
+        ///  Renders a parameterized snippet template with supplied variable values.
+        ///
+        ///  # Safety
+        ///  json_ptr must address json_len readable UTF-8 bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_snippet_render_template_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_snippet_render_template_json(byte* json_ptr, nuint json_len);
+
+        /// <summary>
+        ///  Lists saved Local (-L), Remote (-R), and SOCKS5 (-D) port-forwarding rules.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_list_forwards_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_vault_list_forwards_json(RstermVaultHandle* handle);
+
+        /// <summary>
+        ///  Creates or updates a saved port-forwarding rule.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live. json_ptr must address json_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_save_forward_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_vault_save_forward_json(RstermVaultHandle* handle, byte* json_ptr, nuint json_len);
+
+        /// <summary>
+        ///  Deletes a saved port-forwarding rule.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_delete_forward", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_vault_delete_forward(RstermVaultHandle* handle, long forward_id);
+
+        /// <summary>
+        ///  Returns the normalized `AppSettings` alongside all available built-in and custom themes.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_get_settings_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_vault_get_settings_json(RstermVaultHandle* handle);
+
+        /// <summary>
+        ///  Persists normalized `AppSettings` to the encrypted vault.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live. json_ptr must address json_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_save_settings_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_vault_save_settings_json(RstermVaultHandle* handle, byte* json_ptr, nuint json_len);
+
+        /// <summary>
+        ///  Exports secret-free `AppSettings` as a versioned JSON backup string.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_export_settings_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_vault_export_settings_json(RstermVaultHandle* handle);
+
+        /// <summary>
+        ///  Validates and imports a secret-free versioned `AppSettings` JSON backup into the vault.
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live. json_ptr must address json_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_import_settings_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_vault_import_settings_json(RstermVaultHandle* handle, byte* json_ptr, nuint json_len);
+
+        /// <summary>
+        ///  Opens an SFTP handle sharing an existing terminal session's SSH transport.
+        ///
+        ///  # Safety
+        ///  The session handle must remain live during this call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sftp_open_from_session", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermSftpHandle* rsterm_sftp_open_from_session(RstermSessionHandle* session_handle);
+
+        /// <summary>
+        ///  Opens a standalone SFTP connection for a saved host ID.
+        ///
+        ///  # Safety
+        ///  The vault handle must remain live. host_id_ptr must address host_id_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sftp_open_host", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermSftpHandle* rsterm_sftp_open_host(RstermVaultHandle* vault_handle, byte* host_id_ptr, nuint host_id_len);
+
+        /// <summary>
+        ///  Opens a standalone SFTP connection for an ad-hoc `user@host[:port]` destination.
+        ///
+        ///  # Safety
+        ///  The vault handle must remain live. dest_ptr must address dest_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sftp_open_adhoc", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermSftpHandle* rsterm_sftp_open_adhoc(RstermVaultHandle* vault_handle, byte* dest_ptr, nuint dest_len);
+
+        /// <summary>
+        ///  Answers a pending TOFU host-key prompt on a standalone SFTP handle.
+        ///
+        ///  # Safety
+        ///  The handle must remain live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sftp_respond_host_key", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_sftp_respond_host_key(RstermSftpHandle* handle, [MarshalAs(UnmanagedType.U1)] bool trust);
+
+        /// <summary>
+        ///  Answers a pending password or passphrase prompt on a standalone SFTP handle.
+        ///
+        ///  # Safety
+        ///  The handle must remain live. Input must address len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sftp_respond_credential", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_sftp_respond_credential(RstermSftpHandle* handle, byte* ptr, nuint len, [MarshalAs(UnmanagedType.U1)] bool submit);
+
+        /// <summary>
+        ///  Lists a remote directory (or remote home directory when path_len == 0).
+        ///
+        ///  # Safety
+        ///  The handle must remain live. When path_len &gt; 0, path_ptr must address path_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sftp_list_dir_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_sftp_list_dir_json(RstermSftpHandle* handle, byte* path_ptr, nuint path_len);
+
+        /// <summary>
+        ///  Creates a remote directory.
+        ///
+        ///  # Safety
+        ///  The handle must remain live. path_ptr must address path_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sftp_mkdir", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_sftp_mkdir(RstermSftpHandle* handle, byte* path_ptr, nuint path_len);
+
+        /// <summary>
+        ///  Renames a remote file or directory.
+        ///
+        ///  # Safety
+        ///  The handle must remain live. Both buffers must be readable for their specified lengths.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sftp_rename", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_sftp_rename(RstermSftpHandle* handle, byte* old_ptr, nuint old_len, byte* new_ptr, nuint new_len);
+
+        /// <summary>
+        ///  Deletes a remote file or directory (recursively when recursive == true).
+        ///
+        ///  # Safety
+        ///  The handle must remain live. path_ptr must address path_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sftp_delete", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_sftp_delete(RstermSftpHandle* handle, byte* path_ptr, nuint path_len, [MarshalAs(UnmanagedType.U1)] bool recursive);
+
+        /// <summary>
+        ///  Queues chunked uploads for one or more local file or directory paths into `remote_dir`.
+        ///
+        ///  # Safety
+        ///  The handle must remain live. Both buffers must be readable UTF-8 for their specified lengths.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sftp_upload_paths_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_sftp_upload_paths_json(RstermSftpHandle* handle, byte* local_paths_json_ptr, nuint local_paths_json_len, byte* remote_dir_ptr, nuint remote_dir_len);
+
+        /// <summary>
+        ///  Queues a chunked download from `remote_path` to `local_dest_path`. Returns transfer ID or 0 on error.
+        ///
+        ///  # Safety
+        ///  The handle must remain live. Both buffers must be readable UTF-8 for their specified lengths.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sftp_download", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern ulong rsterm_sftp_download(RstermSftpHandle* handle, byte* remote_path_ptr, nuint remote_path_len, byte* local_dest_ptr, nuint local_dest_len);
+
+        /// <summary>
+        ///  Cancels a running upload or download transfer.
+        ///
+        ///  # Safety
+        ///  The handle must remain live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sftp_cancel_transfer", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_sftp_cancel_transfer(RstermSftpHandle* handle, ulong transfer_id);
+
+        /// <summary>
+        ///  Downloads a remote file (&lt;= 5 MiB) into an isolated scratch directory, opens it in the configured
+        ///  or OS default editor, and watches its parent directory with 250 ms debounce + SHA-256 change detection.
+        ///
+        ///  # Safety
+        ///  The handle must remain live. Non-empty buffers must be readable UTF-8 for their specified lengths.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sftp_edit_locally", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_sftp_edit_locally(RstermSftpHandle* handle, byte* remote_path_ptr, nuint remote_path_len, byte* editor_cmd_ptr, nuint editor_cmd_len);
+
+        /// <summary>
+        ///  Retries uploading a failed Edit-on-Save file from its retained local scratch copy.
+        ///
+        ///  # Safety
+        ///  The handle must remain live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sftp_retry_edit", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_sftp_retry_edit(RstermSftpHandle* handle, ulong edit_id);
+
+        /// <summary>
+        ///  Stops watching an Edit-on-Save entry (deleting cleanly synced scratch files and retaining failed copies).
+        ///
+        ///  # Safety
+        ///  The handle must remain live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sftp_stop_edit", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_sftp_stop_edit(RstermSftpHandle* handle, ulong edit_id);
+
+        /// <summary>
+        ///  Drains transfer progress, directory invalidation, standalone connection, and Edit-on-Save events.
+        ///
+        ///  # Safety
+        ///  The handle must remain live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sftp_poll_events_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_sftp_poll_events_json(RstermSftpHandle* handle);
+
+        /// <summary>
+        ///  Closes an SFTP handle, cancelling active transfers and cleaning up synced edit scratch files.
+        ///
+        ///  # Safety
+        ///  Close each non-null handle once after all concurrent calls have returned.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sftp_close", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern void rsterm_sftp_close(RstermSftpHandle* handle);
+
+        /// <summary>
+        ///  Starts a Local (-L), Remote (-R), or SOCKS5 (-D) port forward on an active SSH session.
+        ///
+        ///  # Safety
+        ///  The session handle must remain live. rule_json_ptr must address rule_json_len readable bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_session_start_forward_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_session_start_forward_json(RstermSessionHandle* session_handle, byte* rule_json_ptr, nuint rule_json_len);
+
+        /// <summary>
+        ///  Stops a running port forward on an SSH session.
+        ///
+        ///  # Safety
+        ///  The session handle must remain live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_session_stop_forward", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_session_stop_forward(RstermSessionHandle* session_handle, ulong forward_id);
+
+        /// <summary>
+        ///  Lists all active and recently failed port forwards on an SSH session.
+        ///
+        ///  # Safety
+        ///  The session handle must remain live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_session_list_active_forwards_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_session_list_active_forwards_json(RstermSessionHandle* session_handle);
+
 
     }
 
@@ -387,6 +792,15 @@ namespace Rsterm.Core.Interop
         public float width;
         public float height;
         public float alpha;
+    }
+
+    /// <summary>
+    ///  Opaque SFTP handle sharing an active SSH session or owning a standalone SSH connection.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal unsafe partial struct RstermSftpHandle
+    {
+        public byte _opaque;
     }
 
 

@@ -1,0 +1,46 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Rsterm.App.Controls"
+             x:Class="Rsterm.App.Views.SnippetPromptModal">
+  <Grid>
+    <Border Background="{DynamicResource backgrounds/backdrop.Brush}" PointerPressed="BackdropPressed" />
+    <Border Classes="modal-shell" Width="520" MaxHeight="560" VerticalAlignment="Center" HorizontalAlignment="Center">
+      <Grid RowDefinitions="Auto,*,Auto">
+        <Border Padding="20,16" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="2">
+              <TextBlock x:Name="SnippetTitle" Text="Run Snippet" FontSize="17" FontWeight="Bold" />
+              <TextBlock Text="Fill template parameters before sending to the terminal." Classes="caption" />
+            </StackPanel>
+            <c:IconButton Grid.Column="1" Click="CloseClicked" AutomationProperties.Name="Close snippet prompt">
+              <c:SvgIcon Icon="CloseGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+            </c:IconButton>
+          </Grid>
+        </Border>
+
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="20,16" Spacing="14">
+            <StackPanel x:Name="FieldsPanel" Spacing="10" />
+            <StackPanel Spacing="4">
+              <TextBlock Text="Resolved Command Preview" Classes="field-label" />
+              <Border Padding="12,10" CornerRadius="{StaticResource Radius/input}"
+                      Background="{DynamicResource terminal/background.Brush}"
+                      BorderBrush="{DynamicResource borders/default.Brush}" BorderThickness="1">
+                <TextBlock x:Name="PreviewText" Classes="mono" TextWrapping="Wrap"
+                           Foreground="{DynamicResource terminal/output_text.Brush}" />
+              </Border>
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+
+        <Border Grid.Row="2" Padding="20,14" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,1,0,0">
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <c:ActionButton Content="Cancel" Click="CloseClicked" />
+            <c:ActionButton Content="Paste" Click="PasteClicked" />
+            <c:ActionButton Content="Run Command" Classes="primary" Click="RunClicked" />
+          </StackPanel>
+        </Border>
+      </Grid>
+    </Border>
+  </Grid>
+</UserControl>

@@ -1,0 +1,185 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Rsterm.App.Controls"
+             x:Class="Rsterm.App.Views.HostEditorDrawer">
+  <Grid ColumnDefinitions="*,420">
+    <Border Background="{DynamicResource backgrounds/backdrop.Brush}" PointerPressed="BackdropPressed" />
+    <Border Grid.Column="1" Classes="drawer-shell">
+      <Grid RowDefinitions="Auto,*,Auto">
+        <!-- Sticky Header -->
+        <Border Padding="20,16" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="2">
+              <TextBlock x:Name="DrawerTitle" Text="New Host" FontSize="18" FontWeight="Bold" />
+              <TextBlock x:Name="DrawerSubtitle" Text="Configure SSH destination, authentication, and overrides."
+                         Classes="caption" />
+            </StackPanel>
+            <c:IconButton Grid.Column="1" Click="CloseClicked" ToolTip.Tip="Close drawer"
+                          AutomationProperties.Name="Close host editor">
+              <c:SvgIcon Icon="CloseGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+            </c:IconButton>
+          </Grid>
+        </Border>
+
+        <!-- Scrollable Form Body -->
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="20,16,20,20" Spacing="16">
+            <!-- General -->
+            <StackPanel Spacing="10">
+              <TextBlock Text="General" Classes="section" />
+              <StackPanel Spacing="4">
+                <TextBlock Text="Label" Classes="field-label" />
+                <TextBox x:Name="AliasBox" Classes="field" PlaceholderText="e.g. Prod Web 01"
+                         AutomationProperties.Name="Host label" />
+              </StackPanel>
+              <Grid ColumnDefinitions="*,96" ColumnSpacing="10">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Address" Classes="field-label" />
+                  <TextBox x:Name="AddressBox" Classes="field mono" PlaceholderText="host.example.com or 10.0.0.12"
+                           AutomationProperties.Name="Host address" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="4">
+                  <TextBlock Text="Port" Classes="field-label" />
+                  <TextBox x:Name="PortBox" Classes="field mono" Text="22" AutomationProperties.Name="Host port" />
+                </StackPanel>
+              </Grid>
+              <TextBlock x:Name="PortHint" Classes="inherit-hint" IsVisible="False" />
+              <StackPanel Spacing="4">
+                <TextBlock Text="Username" Classes="field-label" />
+                <TextBox x:Name="UserBox" Classes="field mono" PlaceholderText="ops"
+                         AutomationProperties.Name="Host username" />
+                <TextBlock x:Name="UserHint" Classes="inherit-hint" IsVisible="False" />
+              </StackPanel>
+            </StackPanel>
+
+            <!-- Authentication -->
+            <StackPanel Spacing="10">
+              <TextBlock Text="Authentication" Classes="section" />
+              <Border Padding="3" CornerRadius="{StaticResource Radius/input}"
+                      Background="{DynamicResource backgrounds/search_input_bg.Brush}">
+                <Grid ColumnDefinitions="*,*,*" ColumnSpacing="3">
+                  <c:ActionButton x:Name="AuthPasswordBtn" Content="Password" Classes="segmented" Click="SelectPasswordAuth" />
+                  <c:ActionButton x:Name="AuthKeyBtn" Grid.Column="1" Content="Private Key" Classes="segmented" Click="SelectKeyAuth" />
+                  <c:ActionButton x:Name="AuthAgentBtn" Grid.Column="2" Content="SSH Agent" Classes="segmented selected" Click="SelectAgentAuth" />
+                </Grid>
+              </Border>
+              <TextBlock x:Name="AuthHint" Classes="inherit-hint" IsVisible="False" />
+
+              <StackPanel x:Name="KeySection" Spacing="8" IsVisible="False">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Identity File" Classes="field-label" />
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBox x:Name="KeyPathBox" Classes="field mono" PlaceholderText="~/.ssh/id_ed25519"
+                             AutomationProperties.Name="Private key path" />
+                    <c:ActionButton Grid.Column="1" Content="Browse…" Click="BrowseKeyFile" />
+                  </Grid>
+                </StackPanel>
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Key Passphrase (optional)" Classes="field-label" />
+                  <TextBox x:Name="PassphraseBox" Classes="field" PasswordChar="●"
+                           PlaceholderText="Stored securely in OS keychain"
+                           AutomationProperties.Name="Key passphrase" />
+                </StackPanel>
+              </StackPanel>
+
+              <StackPanel x:Name="PasswordSection" Spacing="6" IsVisible="False">
+                <TextBlock Text="Password" Classes="field-label" />
+                <TextBox x:Name="PasswordBox" Classes="field" PasswordChar="●"
+                         PlaceholderText="Stored securely in OS keychain"
+                         AutomationProperties.Name="Host password" />
+              </StackPanel>
+
+              <TextBlock x:Name="AgentNote" Classes="caption" TextWrapping="Wrap"
+                         Text="Uses the operating system SSH agent (OpenSSH Agent pipe or SSH_AUTH_SOCK)." />
+
+              <StackPanel x:Name="SavedSecretBar" Orientation="Horizontal" Spacing="8" IsVisible="False">
+                <TextBlock Text="A credential is saved in the OS keychain." Classes="caption" VerticalAlignment="Center" />
+                <c:ActionButton Content="Clear secret" Classes="quiet" Click="ClearSavedSecret" />
+              </StackPanel>
+            </StackPanel>
+
+            <!-- Jump Host & Agent Forwarding -->
+            <StackPanel Spacing="10">
+              <TextBlock Text="Jump Host &amp; Agent" Classes="section" />
+              <StackPanel Spacing="6">
+                <TextBlock Text="Jump Host (ProxyJump)" Classes="field-label" />
+                <TextBox x:Name="JumpFilterBox" Classes="field" PlaceholderText="Filter jump hosts…"
+                         TextChanged="JumpFilterChanged" AutomationProperties.Name="Filter jump hosts" />
+                <ComboBox x:Name="JumpHostCombo" Classes="field" SelectionChanged="JumpSelectionChanged"
+                          AutomationProperties.Name="Jump host" />
+                <TextBlock x:Name="JumpHint" Classes="inherit-hint" IsVisible="False" />
+                <TextBlock x:Name="JumpCycleWarning" Classes="caption error" IsVisible="False" TextWrapping="Wrap" />
+              </StackPanel>
+              <StackPanel Spacing="4">
+                <CheckBox x:Name="ForwardAgentCheck" Content="Forward local SSH agent (-A)" />
+                <TextBlock Classes="caption" TextWrapping="Wrap"
+                           Text="Security note: only enable on trusted hosts; root on the remote host can access forwarded agent identities while connected." />
+                <TextBlock x:Name="ForwardHint" Classes="inherit-hint" IsVisible="False" />
+              </StackPanel>
+            </StackPanel>
+
+            <!-- Organization & Startup -->
+            <StackPanel Spacing="10">
+              <TextBlock Text="Organization &amp; Startup" Classes="section" />
+              <StackPanel Spacing="4">
+                <TextBlock Text="Folder (slash-separated for nested)" Classes="field-label" />
+                <TextBox x:Name="FolderBox" Classes="field" PlaceholderText="e.g. Prod / EU"
+                         TextChanged="FolderTextChanged" AutomationProperties.Name="Host folder" />
+              </StackPanel>
+              <StackPanel Spacing="4">
+                <TextBlock Text="Tags (comma-separated)" Classes="field-label" />
+                <TextBox x:Name="TagsBox" Classes="field" PlaceholderText="prod, infra, web"
+                         AutomationProperties.Name="Host tags" />
+              </StackPanel>
+              <StackPanel Spacing="4">
+                <TextBlock Text="Startup Command" Classes="field-label" />
+                <TextBox x:Name="StartupBox" Classes="field mono" PlaceholderText="tmux new-session -A -s main"
+                         AutomationProperties.Name="Startup command" />
+                <TextBlock x:Name="StartupHint" Classes="inherit-hint" IsVisible="False" />
+              </StackPanel>
+            </StackPanel>
+
+            <!-- Appearance Overrides -->
+            <StackPanel Spacing="10">
+              <TextBlock Text="Appearance Overrides" Classes="section" />
+              <StackPanel Spacing="4">
+                <TextBlock Text="Terminal Theme" Classes="field-label" />
+                <ComboBox x:Name="ThemeCombo" Classes="field" AutomationProperties.Name="Host terminal theme" />
+                <TextBlock x:Name="ThemeHint" Classes="inherit-hint" IsVisible="False" />
+              </StackPanel>
+              <Grid ColumnDefinitions="*,96" ColumnSpacing="10">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Font Family Override" Classes="field-label" />
+                  <TextBox x:Name="FontFamilyBox" Classes="field" PlaceholderText="Inherit global"
+                           AutomationProperties.Name="Host font family" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="4">
+                  <TextBlock Text="Font Size" Classes="field-label" />
+                  <TextBox x:Name="FontSizeBox" Classes="field mono" PlaceholderText="Auto"
+                           AutomationProperties.Name="Host font size" />
+                </StackPanel>
+              </Grid>
+              <TextBlock x:Name="FontHint" Classes="inherit-hint" IsVisible="False" />
+              <StackPanel Spacing="4">
+                <TextBlock Text="Environment Accent Badge" Classes="field-label" />
+                <ComboBox x:Name="AccentCombo" Classes="field" AutomationProperties.Name="Host accent badge" />
+              </StackPanel>
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- Sticky Footer -->
+        <Border Grid.Row="2" Padding="20,14" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,1,0,0">
+          <StackPanel Spacing="10">
+            <TextBlock x:Name="ValidationError" Classes="caption error" IsVisible="False" TextWrapping="Wrap" />
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
+              <c:ActionButton x:Name="DeleteBtn" Content="Delete" Classes="danger" IsVisible="False" Click="DeleteClicked" />
+              <c:ActionButton Grid.Column="2" Content="Cancel" Click="CloseClicked" />
+              <c:ActionButton x:Name="SaveBtn" Grid.Column="3" Content="Save Host" Classes="primary" Click="SaveClicked" />
+            </Grid>
+          </StackPanel>
+        </Border>
+      </Grid>
+    </Border>
+  </Grid>
+</UserControl>

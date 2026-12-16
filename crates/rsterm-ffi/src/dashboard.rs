@@ -36,7 +36,11 @@ struct HostDisplay {
     folder_path: Vec<String>,
     tags: Vec<String>,
     auth_badge: &'static str,
+    auth_method: &'static str,
     jump_host_label: Option<String>,
+    ssh_command: String,
+    forward_agent: bool,
+    accent_color: Option<u32>,
     pinned: bool,
     pinned_at_ms: Option<i64>,
     last_connected_at_ms: Option<i64>,
@@ -98,6 +102,14 @@ pub(super) fn list(state: &mut VaultState) -> FfiResult<RstermBytes> {
                     Some(user) => format!("{user}@{address}:{}", host.port),
                     None => format!("{address}:{}", host.port),
                 };
+                let ssh_command = host.ssh_command(cfg!(windows));
+                let forward_agent = effective.forward_agent || host.forward_agent;
+                let accent_color = host.overrides.accent_color;
+                let auth_method = match host.auth {
+                    AuthMethod::Agent => "agent",
+                    AuthMethod::Key => "key",
+                    AuthMethod::Password => "password",
+                };
                 HostDisplay {
                     id: entry.id.to_string(),
                     alias: host.alias,
@@ -116,7 +128,11 @@ pub(super) fn list(state: &mut VaultState) -> FfiResult<RstermBytes> {
                         AuthMethod::Key => "SSH key",
                         AuthMethod::Password => "Password",
                     },
+                    auth_method,
                     jump_host_label,
+                    ssh_command,
+                    forward_agent,
+                    accent_color,
                     pinned: record.pinned,
                     pinned_at_ms: pin_times.get(&entry.id).copied(),
                     last_connected_at_ms: record.last_connected_at_ms,

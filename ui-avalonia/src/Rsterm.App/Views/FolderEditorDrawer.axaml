@@ -1,0 +1,93 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Rsterm.App.Controls"
+             x:Class="Rsterm.App.Views.FolderEditorDrawer">
+  <Grid ColumnDefinitions="*,420">
+    <Border Background="{DynamicResource backgrounds/backdrop.Brush}" PointerPressed="BackdropPressed" />
+    <Border Grid.Column="1" Classes="drawer-shell">
+      <Grid RowDefinitions="Auto,*,Auto">
+        <Border Padding="20,16" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="2">
+              <TextBlock Text="Folder Settings" FontSize="18" FontWeight="Bold" />
+              <TextBlock x:Name="FolderPathLabel" Classes="caption" />
+            </StackPanel>
+            <c:IconButton Grid.Column="1" Click="CloseClicked" ToolTip.Tip="Close folder settings"
+                          AutomationProperties.Name="Close folder settings">
+              <c:SvgIcon Icon="CloseGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+            </c:IconButton>
+          </Grid>
+        </Border>
+
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="20,16,20,20" Spacing="14">
+            <TextBlock Classes="caption" TextWrapping="Wrap"
+                       Text="Hosts inside this folder inherit any default set below unless overridden on the host." />
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Default Username" Classes="field-label" />
+              <TextBox x:Name="DefaultUserBox" Classes="field mono" PlaceholderText="Inherit / none"
+                       AutomationProperties.Name="Folder default username" />
+            </StackPanel>
+
+            <Grid ColumnDefinitions="*,110" ColumnSpacing="10">
+              <StackPanel Spacing="4">
+                <TextBlock Text="Default Auth" Classes="field-label" />
+                <ComboBox x:Name="DefaultAuthCombo" Classes="field" AutomationProperties.Name="Folder default auth" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Spacing="4">
+                <TextBlock Text="Default Port" Classes="field-label" />
+                <TextBox x:Name="DefaultPortBox" Classes="field mono" PlaceholderText="22"
+                         AutomationProperties.Name="Folder default port" />
+              </StackPanel>
+            </Grid>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Default Jump Host (ProxyJump)" Classes="field-label" />
+              <ComboBox x:Name="DefaultJumpCombo" Classes="field" AutomationProperties.Name="Folder default jump host" />
+            </StackPanel>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Default Agent Forwarding (-A)" Classes="field-label" />
+              <ComboBox x:Name="DefaultForwardCombo" Classes="field" AutomationProperties.Name="Folder default agent forwarding" />
+            </StackPanel>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Default Startup Command" Classes="field-label" />
+              <TextBox x:Name="DefaultStartupBox" Classes="field mono" PlaceholderText="tmux new-session -A -s ops"
+                       AutomationProperties.Name="Folder default startup command" />
+            </StackPanel>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Default Terminal Theme" Classes="field-label" />
+              <ComboBox x:Name="DefaultThemeCombo" Classes="field" AutomationProperties.Name="Folder default theme" />
+            </StackPanel>
+
+            <Grid ColumnDefinitions="*,96" ColumnSpacing="10">
+              <StackPanel Spacing="4">
+                <TextBlock Text="Default Font Family" Classes="field-label" />
+                <TextBox x:Name="DefaultFontFamilyBox" Classes="field" PlaceholderText="Inherit global"
+                         AutomationProperties.Name="Folder default font family" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Spacing="4">
+                <TextBlock Text="Font Size" Classes="field-label" />
+                <TextBox x:Name="DefaultFontSizeBox" Classes="field mono" PlaceholderText="Auto"
+                         AutomationProperties.Name="Folder default font size" />
+              </StackPanel>
+            </Grid>
+          </StackPanel>
+        </ScrollViewer>
+
+        <Border Grid.Row="2" Padding="20,14" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,1,0,0">
+          <StackPanel Spacing="10">
+            <TextBlock x:Name="ErrorText" Classes="caption error" IsVisible="False" TextWrapping="Wrap" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+              <c:ActionButton Content="Cancel" Click="CloseClicked" />
+              <c:ActionButton Content="Save Defaults" Classes="primary" Click="SaveClicked" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
+      </Grid>
+    </Border>
+  </Grid>
+</UserControl>

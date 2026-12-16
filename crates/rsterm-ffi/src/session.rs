@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     ptr, slice,
     sync::{Arc, Mutex, OnceLock},
 };
@@ -13,9 +14,10 @@ use rsterm::{
     },
     ssh::{
         runtime::{
-            ConnectionRequest, ConnectionState, SessionControl, SessionEvent, SessionEvents,
-            SshClient, SshRuntime,
+            ConnectionRequest, ConnectionState, SessionAccess, SessionControl, SessionEvent,
+            SessionEvents, SshClient, SshRuntime,
         },
+        sftp::SftpAccess,
         terminal::{
             CellPosition, KeyStroke, MouseButtonKind, MouseEventKind, MouseModifiers, SearchQuery,
             SelectionMode, TermMode, TerminalCommand, TerminalFrame, TerminalMouseEvent,
@@ -31,7 +33,9 @@ use zeroize::Zeroizing;
 use crate::{
     FfiResult, RstermBytes, RstermVaultHandle,
     grid::{self, RstermCell, RstermGridHeader},
-    guard, utf8, with_vault,
+    guard,
+    tunnels::{ActiveForwardDto, ActiveTunnel},
+    utf8, with_vault,
 };
 
 static RUNTIME: OnceLock<Result<SshRuntime, std::io::Error>> = OnceLock::new();
@@ -42,7 +46,7 @@ pub struct RstermSessionHandle {
     _opaque: u8,
 }
 
-struct Session {
+pub(crate) struct Session {
     client: SshClient,
     host: Host,
     saved_id: Option<RecordId>,
@@ -56,9 +60,38 @@ struct Session {
     generation: u64,
     palette: TerminalPalette,
     options: TerminalOptions,
+    tunnels: HashMap<u64, ActiveTunnel>,
+    next_tunnel_id: u64,
 }
 
 impl Session {
+    pub(crate) fn sftp_access(&self) -> SftpAccess {
+        self.control.sftp()
+    }
+
+    pub(crate) fn access(&self) -> SessionAccess {
+        self.control.access()
+    }
+
+    pub(crate) fn next_tunnel_id(&mut self) -> u64 {
+        let id = self.next_tunnel_id;
+        self.next_tunnel_id += 1;
+        id
+    }
+
+    pub(crate) fn insert_tunnel(&mut self, tunnel: ActiveTunnel) {
+        self.tunnels.insert(tunnel.id, tunnel);
+    }
+
+    pub(crate) fn remove_tunnel(&mut self, id: u64) -> bool {
+        self.tunnels.remove(&id).is_some()
+    }
+
+    pub(crate) fn list_tunnels(&self) -> Vec<ActiveForwardDto> {
+        let mut items: Vec<_> = self.tunnels.values().map(ActiveTunnel::to_dto).collect();
+        items.sort_by_key(|item| item.id);
+        items
+    }
     fn start(
         client: &SshClient,
         host: &Host,
@@ -147,7 +180,7 @@ enum Event {
     },
 }
 
-unsafe fn with_session<T>(
+pub(crate) unsafe fn with_session<T>(
     handle: *mut RstermSessionHandle,
     operation: impl FnOnce(&mut Session) -> FfiResult<T>,
 ) -> FfiResult<T> {
@@ -155,6 +188,53 @@ unsafe fn with_session<T>(
         unsafe { handle.cast::<Mutex<Session>>().as_ref() }.ok_or("The session handle is null.")?;
     let mut session = mutex.lock().map_err(|_| "The session is unavailable.")?;
     operation(&mut session)
+}
+
+pub(crate) unsafe fn start_standalone_for_saved(
+    vault: *mut RstermVaultHandle,
+    id: RecordId,
+) -> FfiResult<(SessionControl, SessionEvents)> {
+    unsafe { start_standalone(vault, Destination::Saved(id)) }
+}
+
+pub(crate) unsafe fn start_standalone_for_adhoc(
+    vault: *mut RstermVaultHandle,
+    host: Host,
+) -> FfiResult<(SessionControl, SessionEvents)> {
+    unsafe { start_standalone(vault, Destination::Adhoc(Box::new(host))) }
+}
+
+unsafe fn start_standalone(
+    vault: *mut RstermVaultHandle,
+    destination: Destination,
+) -> FfiResult<(SessionControl, SessionEvents)> {
+    unsafe {
+        with_vault(vault, |state| {
+            let settings = state.vault.app_settings()?;
+            let (host, saved_id) = match destination {
+                Destination::Saved(id) => {
+                    let entry = state
+                        .vault
+                        .snapshot()?
+                        .effective_host(id)
+                        .ok_or("The saved host no longer exists.")?;
+                    (entry.host, Some(id))
+                }
+                Destination::Adhoc(host) => (*host, None),
+            };
+            let runtime = RUNTIME
+                .get_or_init(|| SshRuntime::new(None))
+                .as_ref()
+                .map_err(|error| error.to_string())?;
+            let options = TerminalOptions::from(&settings);
+            let client = runtime.client_with_settings(
+                state.path.clone(),
+                settings.keepalive_seconds,
+                options,
+            );
+            Ok(Session::start(&client, &host, saved_id, size(80, 24)))
+        })
+    }
 }
 
 fn size(cols: u16, rows: u16) -> TerminalSize {
@@ -220,6 +300,8 @@ unsafe fn open(
                 generation: 0,
                 palette,
                 options,
+                tunnels: HashMap::new(),
+                next_tunnel_id: 1,
             })))
             .cast())
         })
@@ -695,6 +777,7 @@ pub unsafe extern "C" fn rsterm_session_reconnect(handle: *mut RstermSessionHand
             session.trace = HandshakeTrace::default();
             session.host_key = None;
             session.credential = None;
+            session.tunnels.clear();
             Ok(true)
         })
     })

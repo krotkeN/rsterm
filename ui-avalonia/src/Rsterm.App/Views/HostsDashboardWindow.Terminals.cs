@@ -98,6 +98,11 @@ public sealed partial class HostsDashboardWindow
                 return;
             terminalFontSize ??= result.Font;
             var pane = new TerminalPaneView(this, target, session, terminalFontSize.Value);
+            if (cachedSettings is { } bundle)
+            {
+                pane.SetLineHeight(bundle.Settings.TerminalLineHeight);
+                pane.ApplyThemeOverride(ResolveTerminalThemeOverride(bundle));
+            }
             session = null;
             if (split is not null)
             {
@@ -107,8 +112,11 @@ public sealed partial class HostsDashboardWindow
             else
             {
                 var workspace = new TerminalWorkspace(pane, model.SavedHosts, result.Snippets);
+                if (cachedSettings is { } activeBundle)
+                    workspace.ApplySftpSettings(activeBundle.Settings);
                 workspace.Changed += UpdateTab;
                 workspace.SplitRequested += SplitTerminal;
+                workspace.SnippetRunRequested += (_, snippet) => TriggerSnippet(snippet, workspace);
                 workspace.CloseRequested += CloseTerminal;
                 workspace.Zoom += PersistZoom;
                 terminals.Add(CreateTab(workspace));
@@ -182,6 +190,7 @@ public sealed partial class HostsDashboardWindow
         TerminalHost.Content = workspace;
         TerminalHost.IsVisible = true;
         HostsTab.Classes.Remove("selected");
+        SftpTab.Classes.Remove("selected");
         foreach (var tab in terminals)
             UpdateTab(tab.Workspace);
         terminals.Find(tab => tab.Workspace == workspace)?.Surface.BringIntoView();
@@ -194,7 +203,8 @@ public sealed partial class HostsDashboardWindow
         TerminalHost.Content = null;
         TerminalHost.IsVisible = false;
         DashboardLayout.IsVisible = true;
-        HostsTab.Classes.Set("selected", true);
+        HostsTab.Classes.Set("selected", activeSection != VaultSection.Sftp);
+        SftpTab.Classes.Set("selected", activeSection == VaultSection.Sftp);
         foreach (var tab in terminals)
             UpdateTab(tab.Workspace);
         HostsTab.Focus();

@@ -1,0 +1,31 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Rsterm.App.Controls"
+             x:Class="Rsterm.App.Views.SftpTransferStrip">
+  <StackPanel x:Name="StripRoot" IsVisible="False">
+    <!-- Active Edit-on-Save Strip -->
+    <Border x:Name="EditsContainer" IsVisible="False" Padding="14,8"
+            Background="{DynamicResource backgrounds/surface.Brush}"
+            BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,1,0,0">
+      <StackPanel Spacing="6">
+        <TextBlock Text="Active Local Edits (Auto-Upload on Save)" Classes="micro"
+                   Foreground="{DynamicResource text/secondary_readable.Brush}" />
+        <StackPanel x:Name="EditsList" Spacing="6" />
+      </StackPanel>
+    </Border>
+
+    <!-- Bottom TransferBar -->
+    <Border x:Name="TransfersContainer" IsVisible="False" Padding="14,8"
+            Background="{DynamicResource backgrounds/sidebar.Brush}"
+            BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,1,0,0">
+      <StackPanel Spacing="6">
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+          <TextBlock x:Name="AggregateSummary" Classes="caption" VerticalAlignment="Center" />
+          <c:ActionButton x:Name="ClearCompletedBtn" Grid.Column="2" Content="Clear finished" Classes="quiet"
+                          Height="22" FontSize="11" Click="ClearFinishedClicked" IsVisible="False" />
+        </Grid>
+        <StackPanel x:Name="TransfersList" Spacing="6" />
+      </StackPanel>
+    </Border>
+  </StackPanel>
+</UserControl>
