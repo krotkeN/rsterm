@@ -1,12 +1,33 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <AssemblyName>rsterm-desktop</AssemblyName>
+    <AssemblyName>rsterm</AssemblyName>
+    <Product>rsterm</Product>
+    <Description>Native cross-platform SSH &amp; SFTP desktop client</Description>
+    <Version>0.1.0</Version>
+    <Authors>rsterm</Authors>
+    <ApplicationIcon>../../../assets/icon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
   </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <OptimizationPreference>Size</OptimizationPreference>
+    <IlcOptimizationPreference>Size</IlcOptimizationPreference>
+    <StripSymbols>true</StripSymbols>
+    <DebuggerSupport>false</DebuggerSupport>
+    <EventSourceSupport>false</EventSourceSupport>
+    <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <StackTraceSupport>true</StackTraceSupport>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="../Rsterm.App/Rsterm.App.csproj" />
     <PackageReference Include="Avalonia.Desktop" />
     <PackageReference Include="Avalonia.Skia" />
   </ItemGroup>
+
   <Import Project="RustNative.targets" />
 </Project>

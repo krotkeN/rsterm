@@ -10,20 +10,89 @@
     <RustTarget Condition="$(RustRuntimeIdentifier.StartsWith('linux-')) and '$(RustArchitecture)' != ''">$(RustArchitecture)-unknown-linux-gnu</RustTarget>
     <RustTarget Condition="$(RustRuntimeIdentifier.StartsWith('linux-musl-')) and '$(RustArchitecture)' != ''">$(RustArchitecture)-unknown-linux-musl</RustTarget>
     <RustTarget Condition="$(RustRuntimeIdentifier.StartsWith('osx-')) and '$(RustArchitecture)' != ''">$(RustArchitecture)-apple-darwin</RustTarget>
-    <RustLibrary Condition="$(RustRuntimeIdentifier.StartsWith('win-'))">rsterm_ffi.dll</RustLibrary>
-    <RustLibrary Condition="$(RustRuntimeIdentifier.StartsWith('linux-'))">librsterm_ffi.so</RustLibrary>
-    <RustLibrary Condition="$(RustRuntimeIdentifier.StartsWith('osx-'))">librsterm_ffi.dylib</RustLibrary>
-    <RustProfile Condition="'$(Configuration)' == 'Release'">release</RustProfile>
+
+    <RustSharedLibrary Condition="$(RustRuntimeIdentifier.StartsWith('win-'))">rsterm_ffi.dll</RustSharedLibrary>
+    <RustSharedLibrary Condition="$(RustRuntimeIdentifier.StartsWith('linux-'))">librsterm_ffi.so</RustSharedLibrary>
+    <RustSharedLibrary Condition="$(RustRuntimeIdentifier.StartsWith('osx-'))">librsterm_ffi.dylib</RustSharedLibrary>
+
+    <RustStaticLibrary Condition="$(RustRuntimeIdentifier.StartsWith('win-'))">rsterm_ffi.lib</RustStaticLibrary>
+    <RustStaticLibrary Condition="$(RustRuntimeIdentifier.StartsWith('linux-')) or $(RustRuntimeIdentifier.StartsWith('osx-'))">librsterm_ffi.a</RustStaticLibrary>
+
+    <!-- Static FFI linking is enabled by default for Release NativeAOT desktop publish and can be overridden via -p:RstermStaticFfi=false -->
+    <RstermStaticFfi Condition="'$(RstermStaticFfi)' == '' and '$(PublishAot)' == 'true' and '$(Configuration)' == 'Release' and '$(IsTestProject)' != 'true'">true</RstermStaticFfi>
+    <RstermStaticFfi Condition="'$(RstermStaticFfi)' == ''">false</RstermStaticFfi>
+
+    <!-- Use the size-optimized dist profile (opt-level=z, fat LTO, panic=unwind) for static NativeAOT publish -->
+    <RustProfile Condition="'$(RustProfile)' == '' and '$(Configuration)' == 'Release' and '$(RstermStaticFfi)' == 'true' and '$(_IsPublishing)' == 'true'">dist</RustProfile>
+    <RustProfile Condition="'$(RustProfile)' == '' and '$(Configuration)' == 'Release'">release</RustProfile>
     <RustProfile Condition="'$(RustProfile)' == ''">debug</RustProfile>
+
+    <RustProfileArgument Condition="'$(RustProfile)' == 'dist'">--profile dist</RustProfileArgument>
     <RustProfileArgument Condition="'$(RustProfile)' == 'release'">--release</RustProfileArgument>
+
+    <RustSharedLibraryPath>$(RustTargetDirectory)/$(RustTarget)/$(RustProfile)/$(RustSharedLibrary)</RustSharedLibraryPath>
+    <RustStaticLibraryPath>$(RustTargetDirectory)/$(RustTarget)/$(RustProfile)/$(RustStaticLibrary)</RustStaticLibraryPath>
+    <RustSharedCopyToPublish Condition="'$(RstermStaticFfi)' == 'true'">Never</RustSharedCopyToPublish>
+    <RustSharedCopyToPublish Condition="'$(RstermStaticFfi)' != 'true'">PreserveNewest</RustSharedCopyToPublish>
+
+    <!-- Match .NET NativeAOT's static CRT (/MT / LIBCMT) on Windows when linking staticlib so link.exe emits zero LNK4098 CRT conflicts -->
+    <RustBuildEnv Condition="'$(RstermStaticFfi)' == 'true' and '$(_IsPublishing)' == 'true' and $(RustRuntimeIdentifier.StartsWith('win-'))">RUSTFLAGS=-C target-feature=+crt-static</RustBuildEnv>
   </PropertyGroup>
+
+  <!-- Always copy cdylib to build output for JIT `dotnet run` / `dotnet test`, but omit from publish when static linking is active -->
   <ItemGroup Condition="'$(RustTarget)' != '' and '$(DesignTimeBuild)' != 'true'">
-    <None Include="$(RustTargetDirectory)/$(RustTarget)/$(RustProfile)/$(RustLibrary)"
-          Link="$(RustLibrary)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(RustSharedLibraryPath)"
+          Link="$(RustSharedLibrary)"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="$(RustSharedCopyToPublish)" />
   </ItemGroup>
-  <Target Name="BuildRustFfi" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+
+  <!-- Direct P/Invoke static linking of rsterm_ffi into the NativeAOT binary -->
+  <ItemGroup Condition="'$(RstermStaticFfi)' == 'true' and '$(PublishAot)' == 'true' and '$(RustTarget)' != '' and '$(DesignTimeBuild)' != 'true'">
+    <DirectPInvoke Include="rsterm_ffi" />
+    <NativeLibrary Include="$(RustStaticLibraryPath)" />
+  </ItemGroup>
+
+  <!-- Minimal OS system libraries required by statically linked Rust std, aws-lc-sys, rusqlite, keyring, notify, and reqwest -->
+  <ItemGroup Condition="'$(RstermStaticFfi)' == 'true' and '$(PublishAot)' == 'true' and $(RustRuntimeIdentifier.StartsWith('win-')) and '$(DesignTimeBuild)' != 'true'">
+    <LinkerArg Include="ws2_32.lib" />
+    <LinkerArg Include="bcrypt.lib" />
+    <LinkerArg Include="userenv.lib" />
+    <LinkerArg Include="ntdll.lib" />
+    <LinkerArg Include="crypt32.lib" />
+    <LinkerArg Include="advapi32.lib" />
+    <LinkerArg Include="secur32.lib" />
+    <LinkerArg Include="ncrypt.lib" />
+    <LinkerArg Include="iphlpapi.lib" />
+    <LinkerArg Include="dbghelp.lib" />
+    <LinkerArg Include="synchronization.lib" />
+    <LinkerArg Include="kernel32.lib" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(RstermStaticFfi)' == 'true' and '$(PublishAot)' == 'true' and $(RustRuntimeIdentifier.StartsWith('linux-')) and '$(DesignTimeBuild)' != 'true'">
+    <LinkerArg Include="-ldl" />
+    <LinkerArg Include="-lpthread" />
+    <LinkerArg Include="-lm" />
+    <LinkerArg Include="-lrt" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(RstermStaticFfi)' == 'true' and '$(PublishAot)' == 'true' and $(RustRuntimeIdentifier.StartsWith('osx-')) and '$(DesignTimeBuild)' != 'true'">
+    <LinkerArg Include="-framework" />
+    <LinkerArg Include="Security" />
+    <LinkerArg Include="-framework" />
+    <LinkerArg Include="CoreFoundation" />
+    <LinkerArg Include="-framework" />
+    <LinkerArg Include="CoreServices" />
+    <LinkerArg Include="-framework" />
+    <LinkerArg Include="SystemConfiguration" />
+    <LinkerArg Include="-liconv" />
+    <LinkerArg Include="-lresolv" />
+  </ItemGroup>
+
+  <Target Name="BuildRustFfi" BeforeTargets="PrepareForBuild;AssignTargetPaths;LinkNative" Condition="'$(DesignTimeBuild)' != 'true'">
     <Error Condition="'$(RustTarget)' == ''" Text="Unsupported Rust runtime identifier $(RustRuntimeIdentifier)." />
     <Exec WorkingDirectory="$(RustWorkspace)"
+          EnvironmentVariables="$(RustBuildEnv)"
           Command="cargo build --locked -p rsterm-ffi --target $(RustTarget) --target-dir &quot;$(RustTargetDirectory)&quot; $(RustProfileArgument)" />
   </Target>
 </Project>
