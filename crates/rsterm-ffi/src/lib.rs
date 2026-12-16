@@ -4,6 +4,7 @@ mod dashboard;
 mod grid;
 mod session;
 mod sftp;
+mod sync;
 mod tunnels;
 mod vault_crud;
 

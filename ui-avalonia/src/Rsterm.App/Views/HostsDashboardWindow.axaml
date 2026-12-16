@@ -35,6 +35,21 @@
         <Border Grid.Column="1" Background="{DynamicResource backgrounds/titlebar.Brush}"
                 PointerPressed="DragWindow" DoubleTapped="ToggleWindowSize" />
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+          <c:ActionButton x:Name="SyncStatusPill" Classes="quiet sync-pill" IsVisible="False"
+                          Click="SyncStatusPillClicked" Margin="0,0,6,0"
+                          AutomationProperties.Name="Vault Sync Status">
+            <c:ActionButton.ContextMenu>
+              <c:HostContextMenu>
+                <MenuItem Header="Sync Now" Click="SyncNowMenuClicked" />
+                <MenuItem Header="Sync Settings…" Click="OpenSyncSettingsMenuClicked" />
+              </c:HostContextMenu>
+            </c:ActionButton.ContextMenu>
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+              <Border x:Name="SyncStatusDot" Width="7" Height="7" CornerRadius="4"
+                      Background="{DynamicResource accents/success.Brush}" VerticalAlignment="Center" />
+              <TextBlock x:Name="SyncStatusPillText" Text="Synced" Classes="micro" VerticalAlignment="Center" />
+            </StackPanel>
+          </c:ActionButton>
           <c:ActionButton x:Name="ThemeButton" Classes="quiet" Click="ToggleTheme"
                           ToolTip.Tip="Switch theme preview" AutomationProperties.Name="Switch theme preview" />
           <c:IconButton Classes="window-control" Click="MinimizeWindow" ToolTip.Tip="Minimize"
@@ -102,7 +117,7 @@
               </StackPanel>
             </c:NavRailItem>
             <Border Height="1" Background="{DynamicResource borders/strong.Brush}" />
-            <TextBlock Text="Local vault" Classes="caption" Margin="8,5" />
+            <TextBlock x:Name="VaultFooterLabel" Text="Local vault" Classes="caption" Margin="8,5" />
           </StackPanel>
         </Grid>
       </Border>

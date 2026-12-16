@@ -504,7 +504,8 @@ namespace Rsterm.Core.Interop
         internal static extern RstermBytes rsterm_vault_get_settings_json(RstermVaultHandle* handle);
 
         /// <summary>
-        ///  Persists normalized `AppSettings` to the encrypted vault.
+        ///  Persists normalized `AppSettings` to the encrypted vault while preserving sync transport
+        ///  configuration managed exclusively by the `rsterm_sync_*` endpoints.
         ///
         ///  # Safety
         ///  Any non-null handle must remain live. json_ptr must address json_len readable bytes.
@@ -721,6 +722,112 @@ namespace Rsterm.Core.Interop
         /// </summary>
         [DllImport(__DllName, EntryPoint = "rsterm_session_list_active_forwards_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern RstermBytes rsterm_session_list_active_forwards_json(RstermSessionHandle* session_handle);
+
+        /// <summary>
+        ///  Returns non-secret vault sync status (never returns the 24-word key or WebDAV password).
+        ///
+        ///  # Safety
+        ///  Any non-null handle must remain live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sync_get_status_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_sync_get_status_json(RstermVaultHandle* handle);
+
+        /// <summary>
+        ///  Generates a fresh 256-bit 24-word English BIP-39 Sync Key without persisting it.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sync_generate_key_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_sync_generate_key_json();
+
+        /// <summary>
+        ///  Validates a WebDAV folder URL and credentials without persisting any changes.
+        ///
+        ///  When `useSavedCredentials` is `true`, tests the active sync chain's stored WebDAV URL and
+        ///  keychain password via `handle` without ever exposing the password to the caller.
+        ///
+        ///  # Safety
+        ///  When `json_len &gt; 0`, `json_ptr` must address `json_len` readable UTF-8 bytes.
+        ///  When `useSavedCredentials` is `true`, `handle` must be live.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sync_test_connection_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_sync_test_connection_json(RstermVaultHandle* handle, byte* json_ptr, nuint json_len);
+
+        /// <summary>
+        ///  Initializes a new zero-knowledge sync chain, stores secrets in the OS keychain, and pushes the
+        ///  initial encrypted vault blob.
+        ///
+        ///  # Safety
+        ///  `handle` must be live; `json_ptr` must address `json_len` readable UTF-8 bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sync_setup_chain_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_sync_setup_chain_json(RstermVaultHandle* handle, byte* json_ptr, nuint json_len);
+
+        /// <summary>
+        ///  Generates a fresh 1-paste PIN-protected `rsterm-sync-v1:...` pairing code and 6-digit PIN from
+        ///  the active sync chain.
+        ///
+        ///  # Safety
+        ///  `handle` must be live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sync_create_pairing_code_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_sync_create_pairing_code_json(RstermVaultHandle* handle);
+
+        /// <summary>
+        ///  Decrypts a 1-paste pairing code with its 6-digit PIN, configures WebDAV + keychain credentials,
+        ///  and performs the initial pull-merge-push sync.
+        ///
+        ///  # Safety
+        ///  `handle` must be live; `json_ptr` must address `json_len` readable UTF-8 bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sync_join_pairing_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_sync_join_pairing_json(RstermVaultHandle* handle, byte* json_ptr, nuint json_len);
+
+        /// <summary>
+        ///  Joins an existing sync chain manually using WebDAV URL, credentials, and the 24-word BIP-39
+        ///  recovery phrase, then performs an initial pull-merge-push sync.
+        ///
+        ///  # Safety
+        ///  `handle` must be live; `json_ptr` must address `json_len` readable UTF-8 bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sync_join_manual_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_sync_join_manual_json(RstermVaultHandle* handle, byte* json_ptr, nuint json_len);
+
+        /// <summary>
+        ///  Executes an immediate pull -&gt; decrypt -&gt; merge -&gt; re-encrypt -&gt; push cycle for the active chain.
+        ///
+        ///  # Safety
+        ///  `handle` must be live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sync_now_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_sync_now_json(RstermVaultHandle* handle);
+
+        /// <summary>
+        ///  Explicitly reads the active 24-word BIP-39 Sync Key from the OS credential store.
+        ///
+        ///  # Safety
+        ///  `handle` must be live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sync_reveal_key_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_sync_reveal_key_json(RstermVaultHandle* handle);
+
+        /// <summary>
+        ///  Updates non-secret sync options (`includeSettings`, `includeSecrets`, `autoSync`).
+        ///
+        ///  # Safety
+        ///  `handle` must be live; `json_ptr` must address `json_len` readable UTF-8 bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sync_update_options_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_sync_update_options_json(RstermVaultHandle* handle, byte* json_ptr, nuint json_len);
+
+        /// <summary>
+        ///  Leaves the active sync chain while preserving all local vault records intact.
+        ///  Disables sync, clears remote sync metadata, and deletes sync secrets from the OS keychain.
+        ///
+        ///  # Safety
+        ///  `handle` must be live throughout the call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_sync_leave_chain", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_sync_leave_chain(RstermVaultHandle* handle);
 
 
     }

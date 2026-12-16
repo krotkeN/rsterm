@@ -78,6 +78,7 @@ public sealed partial class SettingsModal : UserControl
 
     public event Action? Closed;
     public event Action<SettingsBundleDto, bool>? SettingsSaved; // bool = useSystemTheme
+    public event Action<SyncStatusDto, bool>? SyncStateChanged; // bool = vaultDataMayHaveChanged
 
     public SettingsModal()
     {
@@ -94,17 +95,18 @@ public sealed partial class SettingsModal : UserControl
             if (args.Key == Key.Escape)
             {
                 args.Handled = true;
-                Closed?.Invoke();
+                CloseModal();
             }
         };
     }
 
-    internal void Open(SettingsBundleDto current, bool useSystemTheme)
+    internal void Open(SettingsBundleDto current, bool useSystemTheme, string initialCategory = "General")
     {
         bundle = current;
         var s = bundle.Settings;
         StatusText.IsVisible = false;
         BackupStatus.IsVisible = false;
+        ClearSensitiveSyncFields();
 
         DefaultPortBox.Text = s.DefaultSshPort.ToString();
         ConfirmCloseTabCheck.IsChecked = s.ConfirmCloseActiveTab;
@@ -140,7 +142,7 @@ public sealed partial class SettingsModal : UserControl
         SftpHiddenCheck.IsChecked = s.SftpShowHidden;
         Osc7FollowCheck.IsChecked = s.Osc7FollowSftp;
 
-        ShowCategory("General");
+        ShowCategory(initialCategory);
     }
 
     private static void SelectOption(ComboBox combo, Option[] options, string value)
@@ -174,12 +176,16 @@ public sealed partial class SettingsModal : UserControl
 
     private void ShowCategory(string category)
     {
+        if (category != "Sync")
+            HideSensitiveSyncSecrets();
+
         CategoryHeading.Text = category;
         CatGeneral.Classes.Set("selected", category == "General");
         CatWorkspace.Classes.Set("selected", category == "Workspace");
         CatAppearance.Classes.Set("selected", category == "Appearance");
         CatTerminal.Classes.Set("selected", category == "Terminal");
         CatSshSftp.Classes.Set("selected", category == "SSH & SFTP");
+        CatSync.Classes.Set("selected", category == "Sync");
         CatShortcuts.Classes.Set("selected", category == "Shortcuts");
 
         PanelGeneral.IsVisible = category == "General";
@@ -187,7 +193,15 @@ public sealed partial class SettingsModal : UserControl
         PanelAppearance.IsVisible = category == "Appearance";
         PanelTerminal.IsVisible = category == "Terminal";
         PanelSshSftp.IsVisible = category == "SSH & SFTP";
+        PanelSync.IsVisible = category == "Sync";
         PanelShortcuts.IsVisible = category == "Shortcuts";
+
+        var isSync = category == "Sync";
+        SaveSettingsButton.IsVisible = !isSync;
+        CancelButton.Content = isSync ? "Close" : "Cancel";
+
+        if (isSync)
+            _ = RefreshSyncStatusViewAsync();
     }
 
     private void SelectGeneral(object? sender, RoutedEventArgs e) => ShowCategory("General");
@@ -195,6 +209,7 @@ public sealed partial class SettingsModal : UserControl
     private void SelectAppearance(object? sender, RoutedEventArgs e) => ShowCategory("Appearance");
     private void SelectTerminal(object? sender, RoutedEventArgs e) => ShowCategory("Terminal");
     private void SelectSshSftp(object? sender, RoutedEventArgs e) => ShowCategory("SSH & SFTP");
+    private void SelectSync(object? sender, RoutedEventArgs e) => ShowCategory("Sync");
     private void SelectShortcuts(object? sender, RoutedEventArgs e) => ShowCategory("Shortcuts");
 
     private void SetThemeMode(string mode)
@@ -367,6 +382,12 @@ public sealed partial class SettingsModal : UserControl
         StatusText.IsVisible = true;
     }
 
-    private void CloseClicked(object? sender, RoutedEventArgs e) => Closed?.Invoke();
-    private void BackdropPressed(object? sender, PointerPressedEventArgs e) => Closed?.Invoke();
+    private void CloseModal()
+    {
+        ClearSensitiveSyncFields();
+        Closed?.Invoke();
+    }
+
+    private void CloseClicked(object? sender, RoutedEventArgs e) => CloseModal();
+    private void BackdropPressed(object? sender, PointerPressedEventArgs e) => CloseModal();
 }

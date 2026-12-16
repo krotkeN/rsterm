@@ -226,6 +226,162 @@ public sealed unsafe class VaultClient : IDisposable
         return true;
     });
 
+    public SyncStatusDto GetSyncStatus() => ReadJson(
+        raw => NativeMethods.rsterm_sync_get_status_json(raw),
+        SyncJsonContext.Default.SyncStatusDto);
+
+    public static SyncKeyPhraseDto GenerateSyncKey() => DeserializeBytes(
+        NativeMethods.rsterm_sync_generate_key_json(),
+        SyncJsonContext.Default.SyncKeyPhraseDto);
+
+    public SyncTestConnectionResultDto TestSyncConnection(SyncTestConnectionRequest request) => WithHandle(raw =>
+    {
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(request, SyncJsonContext.Default.SyncTestConnectionRequest);
+        try
+        {
+            fixed (byte* pointer = utf8)
+                return DeserializeBytes(
+                    NativeMethods.rsterm_sync_test_connection_json((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length),
+                    SyncJsonContext.Default.SyncTestConnectionResultDto);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(utf8);
+        }
+    });
+
+    public SyncOperationResultDto SetupSyncChain(SyncConfigureManualRequest request) => WithHandle(raw =>
+    {
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(request, SyncJsonContext.Default.SyncConfigureManualRequest);
+        try
+        {
+            fixed (byte* pointer = utf8)
+                return DeserializeBytes(
+                    NativeMethods.rsterm_sync_setup_chain_json((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length),
+                    SyncJsonContext.Default.SyncOperationResultDto);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(utf8);
+        }
+    });
+
+    public SyncPairingCodeDto CreateSyncPairingCode() => ReadJson(
+        raw => NativeMethods.rsterm_sync_create_pairing_code_json(raw),
+        SyncJsonContext.Default.SyncPairingCodeDto);
+
+    public SyncOperationResultDto JoinSyncPairing(SyncJoinPairingRequest request) => WithHandle(raw =>
+    {
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(request, SyncJsonContext.Default.SyncJoinPairingRequest);
+        try
+        {
+            fixed (byte* pointer = utf8)
+                return DeserializeBytes(
+                    NativeMethods.rsterm_sync_join_pairing_json((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length),
+                    SyncJsonContext.Default.SyncOperationResultDto);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(utf8);
+        }
+    });
+
+    public SyncOperationResultDto JoinSyncManual(SyncConfigureManualRequest request) => WithHandle(raw =>
+    {
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(request, SyncJsonContext.Default.SyncConfigureManualRequest);
+        try
+        {
+            fixed (byte* pointer = utf8)
+                return DeserializeBytes(
+                    NativeMethods.rsterm_sync_join_manual_json((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length),
+                    SyncJsonContext.Default.SyncOperationResultDto);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(utf8);
+        }
+    });
+
+    public SyncOperationResultDto SyncNow() => ReadJson(
+        raw => NativeMethods.rsterm_sync_now_json(raw),
+        SyncJsonContext.Default.SyncOperationResultDto);
+
+    public SyncKeyPhraseDto RevealSyncKey() => ReadJson(
+        raw => NativeMethods.rsterm_sync_reveal_key_json(raw),
+        SyncJsonContext.Default.SyncKeyPhraseDto);
+
+    public SyncStatusDto UpdateSyncOptions(SyncOptionsDto options) => WithHandle(raw =>
+    {
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(options, SyncJsonContext.Default.SyncOptionsDto);
+        fixed (byte* pointer = utf8)
+            return DeserializeBytes(
+                NativeMethods.rsterm_sync_update_options_json((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length),
+                SyncJsonContext.Default.SyncStatusDto);
+    });
+
+    public void LeaveSyncChain() => WithHandle(raw =>
+        NativeMethods.rsterm_sync_leave_chain((RstermVaultHandle*)raw) ? true : throw ReadError());
+
+    public static Task<SyncStatusDto> GetSyncStatusAsync(string? path = null) => Task.Run(() =>
+    {
+        using var vault = Open(path);
+        return vault.GetSyncStatus();
+    });
+
+    public static Task<SyncTestConnectionResultDto> TestSyncConnectionAsync(SyncTestConnectionRequest request, string? path = null) => Task.Run(() =>
+    {
+        using var vault = Open(path);
+        return vault.TestSyncConnection(request);
+    });
+
+    public static Task<SyncOperationResultDto> SetupSyncChainAsync(SyncConfigureManualRequest request, string? path = null) => Task.Run(() =>
+    {
+        using var vault = Open(path);
+        return vault.SetupSyncChain(request);
+    });
+
+    public static Task<SyncPairingCodeDto> CreateSyncPairingCodeAsync(string? path = null) => Task.Run(() =>
+    {
+        using var vault = Open(path);
+        return vault.CreateSyncPairingCode();
+    });
+
+    public static Task<SyncOperationResultDto> JoinSyncPairingAsync(SyncJoinPairingRequest request, string? path = null) => Task.Run(() =>
+    {
+        using var vault = Open(path);
+        return vault.JoinSyncPairing(request);
+    });
+
+    public static Task<SyncOperationResultDto> JoinSyncManualAsync(SyncConfigureManualRequest request, string? path = null) => Task.Run(() =>
+    {
+        using var vault = Open(path);
+        return vault.JoinSyncManual(request);
+    });
+
+    public static Task<SyncOperationResultDto> SyncNowAsync(string? path = null) => Task.Run(() =>
+    {
+        using var vault = Open(path);
+        return vault.SyncNow();
+    });
+
+    public static Task<SyncKeyPhraseDto> RevealSyncKeyAsync(string? path = null) => Task.Run(() =>
+    {
+        using var vault = Open(path);
+        return vault.RevealSyncKey();
+    });
+
+    public static Task<SyncStatusDto> UpdateSyncOptionsAsync(SyncOptionsDto options, string? path = null) => Task.Run(() =>
+    {
+        using var vault = Open(path);
+        return vault.UpdateSyncOptions(options);
+    });
+
+    public static Task LeaveSyncChainAsync(string? path = null) => Task.Run(() =>
+    {
+        using var vault = Open(path);
+        vault.LeaveSyncChain();
+    });
+
     public VaultTheme GetTheme() => WithHandle(raw =>
         NativeMethods.rsterm_vault_get_theme_mode((RstermVaultHandle*)raw) switch
         {

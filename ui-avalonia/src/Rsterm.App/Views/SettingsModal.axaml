@@ -18,6 +18,7 @@
               <c:NavRailItem x:Name="CatAppearance" Content="Appearance" Click="SelectAppearance" />
               <c:NavRailItem x:Name="CatTerminal" Content="Terminal" Click="SelectTerminal" />
               <c:NavRailItem x:Name="CatSshSftp" Content="SSH &amp; SFTP" Click="SelectSshSftp" />
+              <c:NavRailItem x:Name="CatSync" Content="Sync" Click="SelectSync" AutomationProperties.Name="Sync Settings Category" />
               <c:NavRailItem x:Name="CatShortcuts" Content="Shortcuts" Click="SelectShortcuts" />
             </StackPanel>
             <TextBlock Grid.Row="2" Text="Stored in encrypted vault" Classes="caption" Margin="8,4" />
@@ -160,6 +161,323 @@
                 <CheckBox x:Name="Osc7FollowCheck" Content="Sync SFTP directory with terminal OSC 7 working directory" />
               </StackPanel>
 
+              <!-- Sync -->
+              <StackPanel x:Name="PanelSync" Spacing="14" IsVisible="False">
+                <!-- Feedback Banner -->
+                <Border x:Name="SyncFeedbackBanner" Classes="sync-banner-success" IsVisible="False">
+                  <TextBlock x:Name="SyncFeedbackText" Classes="caption" TextWrapping="Wrap"
+                             Foreground="{DynamicResource text/primary.Brush}" />
+                </Border>
+                <Border x:Name="SyncErrorBanner" Classes="sync-banner-error" IsVisible="False">
+                  <TextBlock x:Name="SyncErrorText" Classes="caption error" TextWrapping="Wrap" />
+                </Border>
+
+                <!-- State 1: Opted-Out (Default Local-Only) -->
+                <Border x:Name="SyncOptOutCard" Classes="sync-card">
+                  <StackPanel Spacing="12">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <Border Classes="sync-badge" Background="{DynamicResource backgrounds/surface_elevated.Brush}"
+                              BorderBrush="{DynamicResource borders/default.Brush}">
+                        <TextBlock Text="Sync Off" Classes="micro" Foreground="{DynamicResource text/secondary_readable.Brush}" />
+                      </Border>
+                      <TextBlock Text="Local-Only Encrypted Vault" Classes="section" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <TextBlock Classes="caption" TextWrapping="Wrap"
+                               Text="Vault sync is completely opt-in and currently disabled. No background network calls are made. When enabled, your hosts, folders, snippets, and port forwards are encrypted locally with XChaCha20-Poly1305 using a 24-word Sync Key before uploading to your own WebDAV server (Nextcloud, OpenCloud, or standard WebDAV). Private keys and known_hosts are never synced." />
+                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                      <c:ActionButton x:Name="SyncStartSetupBtn" Content="Set Up Sync Chain" Classes="primary"
+                                      Click="SyncStartSetupClicked" AutomationProperties.Name="Set Up Sync Chain" />
+                      <c:ActionButton x:Name="SyncStartJoinBtn" Content="Join Sync Chain"
+                                      Click="SyncStartJoinClicked" AutomationProperties.Name="Join Sync Chain" />
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+
+                <!-- State 2a: Set Up Sync Chain -->
+                <StackPanel x:Name="SyncSetupPanel" Spacing="12" IsVisible="False">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="Set Up New Sync Chain" Classes="section" VerticalAlignment="Center" />
+                    <c:ActionButton Grid.Column="1" Content="Back" Classes="quiet" Click="SyncBackToOptOutClicked" />
+                  </Grid>
+                  <Border Classes="sync-card">
+                    <StackPanel Spacing="10">
+                      <StackPanel Spacing="4">
+                        <TextBlock Text="WebDAV Folder URL" Classes="field-label" />
+                        <TextBox x:Name="SyncSetupUrlBox" Classes="field mono"
+                                 PlaceholderText="https://cloud.example.com/remote.php/dav/files/you/rsterm"
+                                 TextChanged="SyncSetupUrlChanged"
+                                 AutomationProperties.Name="Setup WebDAV URL" />
+                      </StackPanel>
+                      <Border x:Name="SyncSetupLanWarning" Classes="sync-banner-warning" IsVisible="False">
+                        <TextBlock x:Name="SyncSetupLanWarningText" Classes="caption" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource text/primary.Brush}"
+                                   Text="Plain HTTP detected on localhost or private LAN. Vault blobs remain end-to-end encrypted, but WebDAV credentials travel without TLS—prefer https:// outside trusted networks." />
+                      </Border>
+                      <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                        <StackPanel Spacing="4">
+                          <TextBlock Text="Username" Classes="field-label" />
+                          <TextBox x:Name="SyncSetupUsernameBox" Classes="field" PlaceholderText="alice"
+                                   AutomationProperties.Name="Setup WebDAV Username" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Spacing="4">
+                          <TextBlock Text="App Password" Classes="field-label" />
+                          <TextBox x:Name="SyncSetupPasswordBox" Classes="field" PasswordChar="•"
+                                   PlaceholderText="WebDAV app password"
+                                   AutomationProperties.Name="Setup WebDAV App Password" />
+                        </StackPanel>
+                      </Grid>
+                      <StackPanel Orientation="Horizontal" Spacing="8">
+                        <c:ActionButton x:Name="SyncSetupTestBtn" Content="Test Connection"
+                                        Click="SyncSetupTestClicked" AutomationProperties.Name="Setup Test Connection" />
+                        <TextBlock x:Name="SyncSetupTestStatus" Classes="caption" VerticalAlignment="Center"
+                                   IsVisible="False" TextWrapping="Wrap" />
+                      </StackPanel>
+                    </StackPanel>
+                  </Border>
+
+                  <Border Classes="sync-card">
+                    <StackPanel Spacing="10">
+                      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                        <StackPanel>
+                          <TextBlock Text="Your 24-Word Sync Key" Classes="section" />
+                          <TextBlock Classes="caption" Text="Store this recovery phrase safely offline. Anyone with it can decrypt your synced vault." TextWrapping="Wrap" />
+                        </StackPanel>
+                        <c:ActionButton Grid.Column="1" Content="Regenerate" Click="SyncRegenerateKeyClicked"
+                                        VerticalAlignment="Top" AutomationProperties.Name="Regenerate Sync Key" />
+                        <c:ActionButton Grid.Column="2" Content="Copy Recovery Phrase" Click="SyncCopySetupPhraseClicked"
+                                        VerticalAlignment="Top" AutomationProperties.Name="Copy Recovery Phrase" />
+                      </Grid>
+                      <UniformGrid x:Name="SyncSetupWordGrid" Columns="4" Rows="6" />
+                      <CheckBox x:Name="SyncSetupSavedCheck"
+                                Content="I have saved my 24-word recovery key in a safe place"
+                                IsCheckedChanged="SyncSetupSavedCheckChanged"
+                                AutomationProperties.Name="Confirm Saved Recovery Key" />
+                      <StackPanel Orientation="Horizontal" Spacing="8">
+                        <c:ActionButton x:Name="SyncSetupEnableBtn" Content="Enable Sync" Classes="primary"
+                                        IsEnabled="False" Click="SyncEnableClicked"
+                                        AutomationProperties.Name="Enable Sync" />
+                      </StackPanel>
+                    </StackPanel>
+                  </Border>
+                </StackPanel>
+
+                <!-- State 2b: Join Sync Chain -->
+                <StackPanel x:Name="SyncJoinPanel" Spacing="12" IsVisible="False">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="Join Existing Sync Chain" Classes="section" VerticalAlignment="Center" />
+                    <c:ActionButton Grid.Column="1" Content="Back" Classes="quiet" Click="SyncBackToOptOutClicked" />
+                  </Grid>
+                  <Border Padding="3" CornerRadius="{StaticResource Radius/input}"
+                          Background="{DynamicResource backgrounds/search_input_bg.Brush}"
+                          Width="420" HorizontalAlignment="Left">
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="3">
+                      <c:ActionButton x:Name="SyncJoinModePairingBtn" Content="Pairing Code" Classes="segmented selected"
+                                      Click="SyncJoinSelectPairing" AutomationProperties.Name="Join via Pairing Code" />
+                      <c:ActionButton x:Name="SyncJoinModeManualBtn" Grid.Column="1" Content="Manual 24-Word Recovery" Classes="segmented"
+                                      Click="SyncJoinSelectManual" AutomationProperties.Name="Join via Manual Recovery" />
+                    </Grid>
+                  </Border>
+
+                  <!-- Join Sub-Mode: 1-Paste Pairing Code -->
+                  <Border x:Name="SyncJoinPairingSubPanel" Classes="sync-card">
+                    <StackPanel Spacing="10">
+                      <TextBlock Classes="caption" TextWrapping="Wrap"
+                                 Text="Paste the one-time pairing code generated on your other device and enter its 6-digit PIN to configure WebDAV and pull your vault automatically." />
+                      <StackPanel Spacing="4">
+                        <TextBlock Text="Pairing Code (rsterm-sync-v1:…)" Classes="field-label" />
+                        <TextBox x:Name="SyncJoinCodeBox" Classes="field mono" AcceptsReturn="False" TextWrapping="Wrap"
+                                 MinHeight="64" VerticalContentAlignment="Top"
+                                 PlaceholderText="rsterm-sync-v1:..."
+                                 AutomationProperties.Name="Join Pairing Code" />
+                      </StackPanel>
+                      <StackPanel Spacing="4">
+                        <TextBlock Text="6-Digit PIN" Classes="field-label" />
+                        <TextBox x:Name="SyncJoinPinBox" Classes="field mono" Width="150" HorizontalAlignment="Left"
+                                 MaxLength="6" PlaceholderText="000000"
+                                 AutomationProperties.Name="Join Pairing PIN" />
+                      </StackPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="8">
+                        <c:ActionButton x:Name="SyncJoinPairingSubmitBtn" Content="Join &amp; Sync Now" Classes="primary"
+                                        Click="SyncJoinPairingSubmitClicked" AutomationProperties.Name="Join With Pairing Code" />
+                      </StackPanel>
+                    </StackPanel>
+                  </Border>
+
+                  <!-- Join Sub-Mode: Manual 24-Word Recovery -->
+                  <Border x:Name="SyncJoinManualSubPanel" Classes="sync-card" IsVisible="False">
+                    <StackPanel Spacing="10">
+                      <StackPanel Spacing="4">
+                        <TextBlock Text="WebDAV Folder URL" Classes="field-label" />
+                        <TextBox x:Name="SyncJoinUrlBox" Classes="field mono"
+                                 PlaceholderText="https://cloud.example.com/remote.php/dav/files/you/rsterm"
+                                 TextChanged="SyncJoinUrlChanged"
+                                 AutomationProperties.Name="Join WebDAV URL" />
+                      </StackPanel>
+                      <Border x:Name="SyncJoinLanWarning" Classes="sync-banner-warning" IsVisible="False">
+                        <TextBlock x:Name="SyncJoinLanWarningText" Classes="caption" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource text/primary.Brush}"
+                                   Text="Plain HTTP detected on localhost or private LAN. Vault blobs remain end-to-end encrypted, but WebDAV credentials travel without TLS." />
+                      </Border>
+                      <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                        <StackPanel Spacing="4">
+                          <TextBlock Text="Username" Classes="field-label" />
+                          <TextBox x:Name="SyncJoinUsernameBox" Classes="field" PlaceholderText="alice"
+                                   AutomationProperties.Name="Join WebDAV Username" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Spacing="4">
+                          <TextBlock Text="App Password" Classes="field-label" />
+                          <TextBox x:Name="SyncJoinPasswordBox" Classes="field" PasswordChar="•"
+                                   PlaceholderText="WebDAV app password"
+                                   AutomationProperties.Name="Join WebDAV App Password" />
+                        </StackPanel>
+                      </Grid>
+                      <StackPanel Orientation="Horizontal" Spacing="8">
+                        <c:ActionButton x:Name="SyncJoinTestBtn" Content="Test Connection"
+                                        Click="SyncJoinTestClicked" AutomationProperties.Name="Join Test Connection" />
+                        <TextBlock x:Name="SyncJoinTestStatus" Classes="caption" VerticalAlignment="Center"
+                                   IsVisible="False" TextWrapping="Wrap" />
+                      </StackPanel>
+                      <StackPanel Spacing="4">
+                        <TextBlock Text="24-Word Recovery Phrase" Classes="field-label" />
+                        <TextBox x:Name="SyncJoinPhraseBox" Classes="field mono" AcceptsReturn="False" TextWrapping="Wrap"
+                                 MinHeight="68" VerticalContentAlignment="Top"
+                                 PlaceholderText="word1 word2 word3 ... word24"
+                                 AutomationProperties.Name="Join 24-Word Recovery Phrase" />
+                      </StackPanel>
+                      <StackPanel Orientation="Horizontal" Spacing="8">
+                        <c:ActionButton x:Name="SyncJoinManualSubmitBtn" Content="Join &amp; Sync Now" Classes="primary"
+                                        Click="SyncJoinManualSubmitClicked" AutomationProperties.Name="Join Manually" />
+                      </StackPanel>
+                    </StackPanel>
+                  </Border>
+                </StackPanel>
+
+                <!-- State 3: Active Sync Chain -->
+                <StackPanel x:Name="SyncActivePanel" Spacing="12" IsVisible="False">
+                  <Border Classes="sync-card">
+                    <StackPanel Spacing="10">
+                      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                        <Border x:Name="SyncActiveBadge" Classes="sync-badge" VerticalAlignment="Center">
+                          <TextBlock x:Name="SyncActiveBadgeText" Text="Synced" Classes="micro"
+                                     Foreground="{DynamicResource text/primary.Brush}" />
+                        </Border>
+                        <TextBlock x:Name="SyncActiveLastSyncedText" Grid.Column="1" Text="Last synced: Just now"
+                                   Classes="caption" VerticalAlignment="Center" />
+                        <c:ActionButton x:Name="SyncNowBtn" Grid.Column="2" Content="Sync Now" Classes="primary"
+                                        Click="SyncNowClicked" AutomationProperties.Name="Sync Now" />
+                      </Grid>
+                      <TextBlock x:Name="SyncActiveEndpointText" Classes="mono" TextWrapping="Wrap" />
+                      <Border x:Name="SyncActiveLanWarning" Classes="sync-banner-warning" IsVisible="False">
+                        <TextBlock Classes="caption" TextWrapping="Wrap" Foreground="{DynamicResource text/primary.Brush}"
+                                   Text="Using plain HTTP on localhost/LAN. Vault payload is end-to-end encrypted, but WebDAV credentials are not TLS-protected." />
+                      </Border>
+                      <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="8">
+                        <c:ActionButton x:Name="SyncActiveTestBtn" Content="Test Connection"
+                                        Click="SyncActiveTestClicked" AutomationProperties.Name="Active Test Connection" />
+                        <c:ActionButton x:Name="SyncLinkDeviceBtn" Content="Link Another Device"
+                                        Click="SyncLinkDeviceClicked" AutomationProperties.Name="Link Another Device" />
+                        <c:ActionButton x:Name="SyncRevealKeyBtn" Content="Reveal 24-Word Key"
+                                        Click="SyncRevealKeyClicked" AutomationProperties.Name="Reveal 24-Word Key" />
+                      </WrapPanel>
+                    </StackPanel>
+                  </Border>
+
+                  <!-- Inline Card: Link Another Device (Pairing Code + Large 6-Digit PIN) -->
+                  <Border x:Name="SyncPairingCard" Classes="sync-card" IsVisible="False">
+                    <StackPanel Spacing="10">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="Link Another Device" Classes="section" VerticalAlignment="Center" />
+                        <c:ActionButton Grid.Column="1" Content="Close" Classes="quiet" Click="SyncClosePairingCardClicked" />
+                      </Grid>
+                      <TextBlock Classes="caption" TextWrapping="Wrap"
+                                 Text="Paste this encrypted pairing code on your second device and enter the 6-digit PIN below. For best security, send the code and PIN through separate channels." />
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <StackPanel Spacing="4">
+                          <TextBlock Text="Encrypted Pairing Code" Classes="field-label" />
+                          <TextBox x:Name="SyncPairingCodeOutput" Classes="field mono" IsReadOnly="True"
+                                   TextWrapping="Wrap" MinHeight="64" VerticalContentAlignment="Top"
+                                   AutomationProperties.Name="Generated Pairing Code" />
+                        </StackPanel>
+                        <Border Grid.Column="1" Classes="sync-word-cell" Padding="14,10" VerticalAlignment="Bottom">
+                          <StackPanel Spacing="2" HorizontalAlignment="Center">
+                            <TextBlock Text="ONE-TIME PIN" Classes="micro" HorizontalAlignment="Center"
+                                       Foreground="{DynamicResource text/secondary_readable.Brush}" />
+                            <TextBlock x:Name="SyncPairingPinOutput" Text="000 000"
+                                       FontFamily="{StaticResource Font.JetBrainsMono}" FontSize="22" FontWeight="Bold"
+                                       HorizontalAlignment="Center" AutomationProperties.Name="Generated Pairing PIN" />
+                          </StackPanel>
+                        </Border>
+                      </Grid>
+                      <StackPanel Orientation="Horizontal" Spacing="8">
+                        <c:ActionButton Content="Copy Pairing Code" Click="SyncCopyPairingCodeClicked"
+                                        AutomationProperties.Name="Copy Pairing Code" />
+                        <c:ActionButton Content="Copy PIN" Click="SyncCopyPairingPinClicked"
+                                        AutomationProperties.Name="Copy Pairing PIN" />
+                        <c:ActionButton Content="Generate New Code" Click="SyncLinkDeviceClicked" />
+                      </StackPanel>
+                    </StackPanel>
+                  </Border>
+
+                  <!-- Inline Card: Reveal 24-Word Key -->
+                  <Border x:Name="SyncRevealCard" Classes="sync-card" IsVisible="False">
+                    <StackPanel Spacing="10">
+                      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                        <TextBlock Text="24-Word Sync Key" Classes="section" VerticalAlignment="Center" />
+                        <c:ActionButton Grid.Column="1" Content="Copy Recovery Phrase" Click="SyncCopyRevealedPhraseClicked" />
+                        <c:ActionButton Grid.Column="2" Content="Hide" Click="SyncHideRevealedKeyClicked" />
+                      </Grid>
+                      <UniformGrid x:Name="SyncRevealWordGrid" Columns="4" Rows="6" />
+                    </StackPanel>
+                  </Border>
+
+                  <!-- Sync Options -->
+                  <Border Classes="sync-card">
+                    <StackPanel Spacing="10">
+                      <TextBlock Text="Sync Preferences" Classes="section" />
+                      <CheckBox x:Name="SyncOptSettingsCheck" Content="Sync App Settings (themes, fonts, layout preferences)"
+                                IsCheckedChanged="SyncOptionCheckChanged"
+                                AutomationProperties.Name="Sync App Settings" />
+                      <StackPanel Spacing="2">
+                        <CheckBox x:Name="SyncOptSecretsCheck" Content="Include Saved Passwords (opt-in)"
+                                  IsCheckedChanged="SyncOptionCheckChanged"
+                                  AutomationProperties.Name="Include Saved Passwords" />
+                        <TextBlock Classes="caption" Margin="28,0,0,0" TextWrapping="Wrap"
+                                   Text="Disabled by default. Private key files and known_hosts are never synced." />
+                      </StackPanel>
+                      <CheckBox x:Name="SyncOptAutoCheck" Content="Auto-Sync on Launch &amp; Changes"
+                                IsCheckedChanged="SyncOptionCheckChanged"
+                                AutomationProperties.Name="Auto-Sync on Launch and Changes" />
+                    </StackPanel>
+                  </Border>
+
+                  <!-- Leave Sync Chain -->
+                  <Border Classes="sync-card">
+                    <StackPanel Spacing="10">
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                        <StackPanel Spacing="2">
+                          <TextBlock Text="Leave Sync Chain" Classes="section" />
+                          <TextBlock Classes="caption" TextWrapping="Wrap"
+                                     Text="Disables sync on this device and removes sync credentials from the OS keychain. All local hosts, folders, snippets, and port forwards remain intact." />
+                        </StackPanel>
+                        <c:ActionButton x:Name="SyncLeaveBtn" Grid.Column="1" Content="Leave Sync Chain" Classes="danger"
+                                        VerticalAlignment="Center" Click="SyncLeavePromptClicked"
+                                        AutomationProperties.Name="Leave Sync Chain" />
+                      </Grid>
+                      <Border x:Name="SyncLeaveConfirmBar" Classes="sync-banner-error" IsVisible="False">
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                          <TextBlock Text="Keep all local vault data and disconnect this device from sync?"
+                                     Classes="caption" VerticalAlignment="Center" TextWrapping="Wrap"
+                                     Foreground="{DynamicResource text/primary.Brush}" />
+                          <c:ActionButton Grid.Column="1" Content="Cancel" Click="SyncLeaveCancelClicked" />
+                          <c:ActionButton x:Name="SyncLeaveConfirmBtn" Grid.Column="2" Content="Confirm Leave" Classes="danger"
+                                          Click="SyncLeaveConfirmClicked" AutomationProperties.Name="Confirm Leave Sync Chain" />
+                        </Grid>
+                      </Border>
+                    </StackPanel>
+                  </Border>
+                </StackPanel>
+              </StackPanel>
+
               <!-- Shortcuts -->
               <StackPanel x:Name="PanelShortcuts" Spacing="8" IsVisible="False">
                 <TextBlock Classes="caption" Text="Primary keyboard shortcuts active across the workspace." />
@@ -171,8 +489,8 @@
           <Border Grid.Row="2" Padding="22,14" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,1,0,0">
             <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
               <TextBlock x:Name="StatusText" Classes="caption error" VerticalAlignment="Center" IsVisible="False" TextWrapping="Wrap" />
-              <c:ActionButton Grid.Column="1" Content="Cancel" Click="CloseClicked" />
-              <c:ActionButton Grid.Column="2" Content="Save Settings" Classes="primary" Click="SaveClicked" />
+              <c:ActionButton x:Name="CancelButton" Grid.Column="1" Content="Cancel" Click="CloseClicked" />
+              <c:ActionButton x:Name="SaveSettingsButton" Grid.Column="2" Content="Save Settings" Classes="primary" Click="SaveClicked" />
             </Grid>
           </Border>
         </Grid>

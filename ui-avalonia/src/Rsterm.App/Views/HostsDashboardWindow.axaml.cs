@@ -23,6 +23,7 @@ public sealed partial class HostsDashboardWindow : Window
         Opened += async (_, _) => await LoadVaultAsync();
         Closed += (_, _) =>
         {
+            DisposeSync();
             CloseAllTerminals();
             SftpSectionPanel.Dispose();
             model.PropertyChanged -= ModelChanged;
@@ -30,6 +31,7 @@ public sealed partial class HostsDashboardWindow : Window
         };
         InitializeTerminals();
         InitializePassA3a();
+        InitializeSync();
         KeyBindings.Add(new KeyBinding
         {
             Gesture = new KeyGesture(Key.K, OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control),
@@ -50,6 +52,7 @@ public sealed partial class HostsDashboardWindow : Window
         HostsTab.IsVisible = bundle.Settings.HostNavigationMode != "sidebar_only";
         SftpSectionPanel.UpdateHosts(model.SavedHosts);
         SftpSectionPanel.ApplySettings(bundle.Settings);
+        await LoadInitialSyncStatusAsync();
     }
 
     private void ModelChanged(object? sender, PropertyChangedEventArgs args)

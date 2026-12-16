@@ -23,6 +23,7 @@ public sealed partial class HostsDashboardViewModel : ObservableObject, IDisposa
     private bool disposed;
 
     internal IReadOnlyList<HostEntry> SavedHosts => snapshot.Hosts;
+    public event Action? VaultMutated;
 
     [ObservableProperty] public partial string SearchText { get; set; }
     [ObservableProperty] public partial FolderFilter SelectedFolder { get; set; }
@@ -102,13 +103,13 @@ public sealed partial class HostsDashboardViewModel : ObservableObject, IDisposa
 
     [RelayCommand]
     private Task SeedAsync() => CanSeed && vault is { } current
-        ? WriteAndReloadAsync(current, static client => client.SeedDemoHosts())
+        ? WriteAndReloadAsync(current, static client => client.SeedDemoHosts(), mutated: true)
         : Task.CompletedTask;
 
     [RelayCommand]
     private void FilterFolder(FolderFilter folder) => SelectedFolder = folder;
 
-    private async Task WriteAndReloadAsync(VaultClient current, Action<VaultClient> action)
+    private async Task WriteAndReloadAsync(VaultClient current, Action<VaultClient> action, bool mutated = false)
     {
         if (disposed || IsBusy)
             return;
@@ -123,7 +124,11 @@ public sealed partial class HostsDashboardViewModel : ObservableObject, IDisposa
                 return current.ListHosts();
             });
             if (!disposed)
+            {
                 SetSnapshot(data);
+                if (mutated)
+                    VaultMutated?.Invoke();
+            }
         }
         catch (Exception exception) when (IsVaultError(exception))
         {
@@ -190,7 +195,7 @@ public sealed partial class HostsDashboardViewModel : ObservableObject, IDisposa
         {
             var root = FolderAncestors(host.FolderId, parents).LastOrDefault();
             return new HostCardModel(host, accents.GetValueOrDefault(root), new AsyncRelayCommand(() =>
-                vault is { } current ? WriteAndReloadAsync(current, client => client.SetPinned(host.Id, !host.Pinned)) : Task.CompletedTask));
+                vault is { } current ? WriteAndReloadAsync(current, client => client.SetPinned(host.Id, !host.Pinned), mutated: true) : Task.CompletedTask));
         }).ToArray();
         Hosts = cards;
         PinnedHosts = cards.Where(card => card.Host.Pinned).ToArray();

@@ -535,6 +535,287 @@ public sealed class CoreTests
         throw new DirectoryNotFoundException("Could not locate repository root.");
     }
 
+    [Fact]
+    public async Task TwoDeviceSyncViaPairingCodeAndTombstoneDeletionOverLoopbackWebDav()
+    {
+        using var server = new LoopbackWebDavServer("alice", "app-pass-a4a");
+        using var vaultFileA = new TemporaryVault();
+        using var vaultFileB = new TemporaryVault();
+        using var vaultA = VaultClient.Open(vaultFileA.Path);
+        using var vaultB = VaultClient.Open(vaultFileB.Path);
+
+        try
+        {
+            // 1. Default opt-out state: sync disabled, zero HTTP requests made.
+            var statusA0 = vaultA.GetSyncStatus();
+            var statusB0 = vaultB.GetSyncStatus();
+            Assert.False(statusA0.Enabled);
+            Assert.False(statusB0.Enabled);
+            Assert.Equal("disabled", statusA0.State);
+            Assert.Equal(0, server.RequestCount);
+
+            // 2. Device A adds two hosts + a snippet and sets up the sync chain.
+            var keepId = vaultA.SaveHost(new SaveHostRequest(
+                Id: null,
+                Alias: "prod-api",
+                Address: "10.0.10.5",
+                User: "deploy",
+                Port: 22,
+                Auth: "agent",
+                IdentityFiles: [],
+                ProxyJump: [],
+                JumpHostId: null,
+                ForwardAgent: true,
+                FolderPath: ["Prod"],
+                Tags: ["api"],
+                StartupCommand: "uptime",
+                Overrides: new HostOverridesDto()));
+            var deleteId = vaultA.SaveHost(new SaveHostRequest(
+                Id: null,
+                Alias: "ephemeral-node",
+                Address: "10.0.10.99",
+                User: "ops",
+                Port: 22,
+                Auth: "agent",
+                IdentityFiles: [],
+                ProxyJump: [],
+                JumpHostId: null,
+                ForwardAgent: false,
+                FolderPath: ["Staging"],
+                Tags: ["temp"],
+                StartupCommand: null,
+                Overrides: new HostOverridesDto()));
+            vaultA.SaveSnippet(new SaveSnippetRequest(null, "Check disk", "df -h", ["ops"], "Disk space"));
+
+            var key = VaultClient.GenerateSyncKey();
+            Assert.Equal(24, key.Words.Length);
+
+            var testRes = vaultA.TestSyncConnection(new SyncTestConnectionRequest(server.BaseUrl, "alice", "app-pass-a4a"));
+            Assert.True(testRes.LanHttpWarning);
+
+            var setupRes = vaultA.SetupSyncChain(new SyncConfigureManualRequest(
+                server.BaseUrl, "alice", "app-pass-a4a", key.Phrase,
+                IncludeSettings: true, IncludeSecrets: false, AutoSync: true));
+            Assert.True(setupRes.Status.Enabled);
+            Assert.Equal(2, setupRes.HostsCount);
+            Assert.Equal(1, setupRes.SnippetsCount);
+            Assert.Equal(key.Phrase, vaultA.RevealSyncKey().Phrase);
+
+            // 3. Device A generates a PIN-protected 1-paste pairing code; Device B joins via pairing code.
+            var pairing = vaultA.CreateSyncPairingCode();
+            Assert.StartsWith("rsterm-sync-v1:", pairing.PairingCode);
+            Assert.Equal(6, pairing.Pin.Length);
+
+            var joinRes = vaultB.JoinSyncPairing(new SyncJoinPairingRequest(pairing.PairingCode, pairing.Pin));
+            Assert.True(joinRes.Status.Enabled);
+            Assert.Equal(2, joinRes.HostsCount);
+            Assert.Equal(1, joinRes.SnippetsCount);
+
+            var bHosts = vaultB.ListHosts().Hosts;
+            Assert.Equal(2, bHosts.Length);
+            Assert.Contains(bHosts, h => h.Alias == "prod-api");
+            Assert.Contains(bHosts, h => h.Alias == "ephemeral-node");
+            Assert.Contains(vaultB.ListSnippets(), s => s.Name == "Check disk");
+
+            // 4. Device A deletes ephemeral-node -> sync -> Device B sync -> tombstone removes it on Device B.
+            vaultA.DeleteHost(deleteId);
+            var syncA = vaultA.SyncNow();
+            Assert.Equal(1, syncA.HostsCount);
+
+            var syncB = vaultB.SyncNow();
+            Assert.Equal(1, syncB.HostsCount);
+            var bHostsAfterDelete = vaultB.ListHosts().Hosts;
+            Assert.Single(bHostsAfterDelete);
+            Assert.Equal("prod-api", bHostsAfterDelete[0].Alias);
+            Assert.NotNull(keepId);
+
+            // 5. Device B leaves sync chain: keeps local hosts intact and clears only Device B's sync credentials.
+            vaultB.LeaveSyncChain();
+            Assert.False(vaultB.GetSyncStatus().Enabled);
+            Assert.Single(vaultB.ListHosts().Hosts);
+
+            // Device A remains unaffected and can still reveal its key and sync!
+            Assert.True(vaultA.GetSyncStatus().Enabled);
+            Assert.Equal(key.Phrase, vaultA.RevealSyncKey().Phrase);
+            Assert.Equal(1, vaultA.SyncNow().HostsCount);
+        }
+        finally
+        {
+            try { vaultA.LeaveSyncChain(); } catch { }
+            try { vaultB.LeaveSyncChain(); } catch { }
+        }
+        await Task.CompletedTask;
+    }
+
+    private sealed class LoopbackWebDavServer : IDisposable
+    {
+        private readonly TcpListener listener;
+        private readonly CancellationTokenSource cts = new();
+        private readonly Task loopTask;
+        private readonly string expectedAuth;
+        private readonly object gate = new();
+        private readonly Dictionary<string, (byte[] Body, string Etag)> blobs = new(StringComparer.Ordinal);
+        private int etagSeq;
+        private int requestCount;
+
+        public string BaseUrl { get; }
+        public int RequestCount => Volatile.Read(ref requestCount);
+
+        public LoopbackWebDavServer(string username, string password)
+        {
+            expectedAuth = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}"));
+            listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            BaseUrl = $"http://127.0.0.1:{port}/remote.php/dav/files/{username}/rsterm";
+            loopTask = Task.Run(AcceptLoopAsync);
+        }
+
+        private async Task AcceptLoopAsync()
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                TcpClient client;
+                try { client = await listener.AcceptTcpClientAsync(cts.Token); }
+                catch { break; }
+                _ = Task.Run(() => HandleClientAsync(client));
+            }
+        }
+
+        private async Task HandleClientAsync(TcpClient client)
+        {
+            using (client)
+            {
+                using var stream = client.GetStream();
+                var buffer = new List<byte>(4096);
+                var tmp = new byte[4096];
+                var headerEnd = -1;
+                while (headerEnd < 0)
+                {
+                    var n = await stream.ReadAsync(tmp, cts.Token);
+                    if (n == 0)
+                        return;
+                    for (var i = 0; i < n; i++)
+                        buffer.Add(tmp[i]);
+                    for (var i = 0; i <= buffer.Count - 4; i++)
+                    {
+                        if (buffer[i] == '\r' && buffer[i + 1] == '\n' && buffer[i + 2] == '\r' && buffer[i + 3] == '\n')
+                        {
+                            headerEnd = i + 4;
+                            break;
+                        }
+                    }
+                }
+
+                Interlocked.Increment(ref requestCount);
+                var headerText = Encoding.ASCII.GetString(buffer.ToArray(), 0, headerEnd);
+                var lines = headerText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+                var reqParts = lines[0].Split(' ');
+                var method = reqParts[0];
+                var path = reqParts[1];
+                var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                for (var i = 1; i < lines.Length; i++)
+                {
+                    var sep = lines[i].IndexOf(':');
+                    if (sep > 0)
+                        headers[lines[i][..sep].Trim()] = lines[i][(sep + 1)..].Trim();
+                }
+
+                var contentLen = headers.TryGetValue("Content-Length", out var cl) && int.TryParse(cl, out var parsed) ? parsed : 0;
+                while (buffer.Count < headerEnd + contentLen)
+                {
+                    var n = await stream.ReadAsync(tmp, cts.Token);
+                    if (n == 0)
+                        break;
+                    for (var i = 0; i < n; i++)
+                        buffer.Add(tmp[i]);
+                }
+                var body = buffer.Skip(headerEnd).Take(contentLen).ToArray();
+
+                string status;
+                var respHeaders = new List<(string K, string V)>();
+                byte[] respBody = [];
+
+                if (!headers.TryGetValue("Authorization", out var auth) || auth != expectedAuth)
+                {
+                    status = "HTTP/1.1 401 Unauthorized";
+                }
+                else if (method == "PROPFIND")
+                {
+                    status = "HTTP/1.1 207 Multi-Status";
+                    respHeaders.Add(("Content-Type", "application/xml"));
+                    respBody = Encoding.UTF8.GetBytes("<d:multistatus xmlns:d=\"DAV:\"/>");
+                }
+                else if (method == "GET")
+                {
+                    lock (gate)
+                    {
+                        if (blobs.TryGetValue(path, out var entry))
+                        {
+                            status = "HTTP/1.1 200 OK";
+                            respHeaders.Add(("ETag", entry.Etag));
+                            respBody = entry.Body;
+                        }
+                        else
+                        {
+                            status = "HTTP/1.1 404 Not Found";
+                        }
+                    }
+                }
+                else if (method == "PUT")
+                {
+                    lock (gate)
+                    {
+                        var hasExisting = blobs.TryGetValue(path, out var existing);
+                        headers.TryGetValue("If-Match", out var ifMatch);
+                        headers.TryGetValue("If-None-Match", out var ifNoneMatch);
+                        var ok = true;
+                        if (ifMatch is not null)
+                            ok = hasExisting && existing.Etag == ifMatch;
+                        else if (ifNoneMatch == "*")
+                            ok = !hasExisting;
+
+                        if (!ok)
+                        {
+                            status = "HTTP/1.1 412 Precondition Failed";
+                        }
+                        else
+                        {
+                            var newEtag = $"\"v{++etagSeq}\"";
+                            blobs[path] = (body, newEtag);
+                            status = hasExisting ? "HTTP/1.1 204 No Content" : "HTTP/1.1 201 Created";
+                            respHeaders.Add(("ETag", newEtag));
+                        }
+                    }
+                }
+                else
+                {
+                    status = "HTTP/1.1 405 Method Not Allowed";
+                }
+
+                var sb = new StringBuilder();
+                sb.Append(status).Append("\r\n");
+                sb.Append("Content-Length: ").Append(respBody.Length).Append("\r\n");
+                sb.Append("Connection: close\r\n");
+                foreach (var (k, v) in respHeaders)
+                    sb.Append(k).Append(": ").Append(v).Append("\r\n");
+                sb.Append("\r\n");
+                var headBytes = Encoding.ASCII.GetBytes(sb.ToString());
+                await stream.WriteAsync(headBytes, cts.Token);
+                if (respBody.Length > 0)
+                    await stream.WriteAsync(respBody, cts.Token);
+            }
+        }
+
+        public void Dispose()
+        {
+            cts.Cancel();
+            listener.Stop();
+            try { loopTask.Wait(TimeSpan.FromSeconds(1)); } catch { }
+            cts.Dispose();
+        }
+    }
+
     private sealed class TemporaryVault : IDisposable
     {
         public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rsterm-a2-test-{Guid.NewGuid():N}.sqlite3");

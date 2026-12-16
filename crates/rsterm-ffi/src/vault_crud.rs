@@ -1311,7 +1311,8 @@ pub unsafe extern "C" fn rsterm_vault_get_settings_json(
     })
 }
 
-/// Persists normalized `AppSettings` to the encrypted vault.
+/// Persists normalized `AppSettings` to the encrypted vault while preserving sync transport
+/// configuration managed exclusively by the `rsterm_sync_*` endpoints.
 ///
 /// # Safety
 /// Any non-null handle must remain live. json_ptr must address json_len readable bytes.
@@ -1323,9 +1324,11 @@ pub unsafe extern "C" fn rsterm_vault_save_settings_json(
 ) -> bool {
     guard(false, || {
         let raw = unsafe { utf8(json_ptr, json_len) }?;
-        let settings: AppSettings = serde_json::from_str(&raw)?;
+        let mut settings: AppSettings = serde_json::from_str(&raw)?;
         unsafe {
             with_vault(handle, |state| {
+                let current = state.vault.app_settings()?;
+                preserve_sync_fields(&mut settings, &current);
                 state.vault.save_app_settings(&settings)?;
                 Ok(true)
             })
@@ -1362,12 +1365,23 @@ pub unsafe extern "C" fn rsterm_vault_import_settings_json(
 ) -> bool {
     guard(false, || {
         let raw = unsafe { utf8(json_ptr, json_len) }?;
-        let imported = import_settings_json(&raw)?;
+        let mut imported = import_settings_json(&raw)?;
         unsafe {
             with_vault(handle, |state| {
+                let current = state.vault.app_settings()?;
+                preserve_sync_fields(&mut imported, &current);
                 state.vault.save_app_settings(&imported)?;
                 Ok(true)
             })
         }
     })
+}
+
+fn preserve_sync_fields(target: &mut AppSettings, current: &AppSettings) {
+    target.sync_enabled = current.sync_enabled;
+    target.webdav_url = current.webdav_url.clone();
+    target.webdav_username = current.webdav_username.clone();
+    target.sync_include_settings = current.sync_include_settings;
+    target.sync_include_secrets = current.sync_include_secrets;
+    target.sync_auto = current.sync_auto;
 }

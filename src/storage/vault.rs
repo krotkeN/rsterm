@@ -359,15 +359,31 @@ impl Vault {
         Ok(())
     }
 
+    fn sync_key_secret_name(&self) -> Result<String> {
+        Ok(format!("{SYNC_KEY_SECRET}:{}", self.device_id()?))
+    }
+
+    fn sync_webdav_password_secret_name(&self) -> Result<String> {
+        Ok(format!(
+            "{SYNC_WEBDAV_PASSWORD_SECRET}:{}",
+            self.device_id()?
+        ))
+    }
+
     pub fn save_sync_credentials(&self, entropy: &[u8; 32], webdav_password: &str) -> Result<()> {
-        self.secrets.set(SYNC_KEY_SECRET, entropy)?;
-        self.secrets
-            .set(SYNC_WEBDAV_PASSWORD_SECRET, webdav_password.as_bytes())?;
+        let key_name = self.sync_key_secret_name()?;
+        let pass_name = self.sync_webdav_password_secret_name()?;
+        self.secrets.set(&key_name, entropy)?;
+        if let Err(err) = self.secrets.set(&pass_name, webdav_password.as_bytes()) {
+            let _ = self.secrets.remove(&key_name);
+            return Err(err.into());
+        }
         Ok(())
     }
 
     pub fn load_sync_entropy(&self) -> Result<Option<Zeroizing<[u8; 32]>>> {
-        let Some(secret) = self.secrets.get(SYNC_KEY_SECRET)? else {
+        let key_name = self.sync_key_secret_name()?;
+        let Some(secret) = self.secrets.get(&key_name)? else {
             return Ok(None);
         };
         let bytes: [u8; 32] = secret
@@ -378,7 +394,8 @@ impl Vault {
     }
 
     pub fn load_sync_webdav_password(&self) -> Result<Option<Zeroizing<String>>> {
-        let Some(secret) = self.secrets.get(SYNC_WEBDAV_PASSWORD_SECRET)? else {
+        let pass_name = self.sync_webdav_password_secret_name()?;
+        let Some(secret) = self.secrets.get(&pass_name)? else {
             return Ok(None);
         };
         let password = String::from_utf8(secret.to_vec()).map_err(|_| VaultError::Encoding)?;
@@ -386,8 +403,10 @@ impl Vault {
     }
 
     pub fn clear_sync_credentials(&self) -> Result<()> {
-        self.secrets.remove(SYNC_KEY_SECRET)?;
-        self.secrets.remove(SYNC_WEBDAV_PASSWORD_SECRET)?;
+        let key_name = self.sync_key_secret_name()?;
+        let pass_name = self.sync_webdav_password_secret_name()?;
+        self.secrets.remove(&key_name)?;
+        self.secrets.remove(&pass_name)?;
         Ok(())
     }
 

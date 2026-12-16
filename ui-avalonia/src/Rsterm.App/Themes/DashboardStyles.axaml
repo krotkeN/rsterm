@@ -313,4 +313,66 @@
     <Setter Property="Foreground" Value="{DynamicResource text/secondary_readable.Brush}" />
     <Setter Property="FontStyle" Value="Italic" />
   </Style>
+  <Style Selector="Border.sync-card">
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface.Brush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource borders/default.Brush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource Radius/section_card}" />
+    <Setter Property="Padding" Value="16" />
+  </Style>
+  <Style Selector="Border.sync-banner-warning">
+    <Setter Property="Background" Value="{DynamicResource accents/warning_subtle.Brush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource accents/warning.Brush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource Radius/button}" />
+    <Setter Property="Padding" Value="12,8" />
+  </Style>
+  <Style Selector="Border.sync-banner-error">
+    <Setter Property="Background" Value="{DynamicResource accents/danger_subtle.Brush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource accents/danger.Brush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource Radius/button}" />
+    <Setter Property="Padding" Value="12,8" />
+  </Style>
+  <Style Selector="Border.sync-banner-success">
+    <Setter Property="Background" Value="{DynamicResource accents/success_subtle.Brush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource accents/success.Brush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource Radius/button}" />
+    <Setter Property="Padding" Value="12,8" />
+  </Style>
+  <Style Selector="Border.sync-word-cell">
+    <Setter Property="Background" Value="{DynamicResource backgrounds/input_bg.Brush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource borders/subtle.Brush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource Radius/button_sm}" />
+    <Setter Property="Padding" Value="8,5" />
+  </Style>
+  <Style Selector="Border.sync-badge">
+    <Setter Property="Background" Value="{DynamicResource accents/success_subtle.Brush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource accents/success.Brush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{StaticResource Radius/pill}" />
+    <Setter Property="Padding" Value="8,2" />
+  </Style>
+  <Style Selector="Border.sync-badge.syncing">
+    <Setter Property="Background" Value="{DynamicResource accents/primary_subtle.Brush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource accents/primary.Brush}" />
+  </Style>
+  <Style Selector="Border.sync-badge.error">
+    <Setter Property="Background" Value="{DynamicResource accents/danger_subtle.Brush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource accents/danger.Brush}" />
+  </Style>
+  <Style Selector="Button.action.sync-pill">
+    <Setter Property="Height" Value="24" />
+    <Setter Property="Padding" Value="9,0" />
+    <Setter Property="CornerRadius" Value="{StaticResource Radius/pill}" />
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface_elevated.Brush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource borders/subtle.Brush}" />
+    <Setter Property="BorderThickness" Value="1" />
+  </Style>
+  <Style Selector="Button.action.sync-pill:pointerover">
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface_hover_solid.Brush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource borders/default.Brush}" />
+  </Style>
 </Styles>

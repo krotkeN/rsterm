@@ -29,12 +29,14 @@ public sealed partial class HostsDashboardWindow
             HostEditorOverlay.IsVisible = false;
             StatusFeedback.Text = "Saved host to encrypted vault.";
             await ReloadDashboardAndSubViewsAsync();
+            NotifyVaultMutatedForAutoSync();
         };
         HostEditorOverlay.Deleted += async _ =>
         {
             HostEditorOverlay.IsVisible = false;
             StatusFeedback.Text = "Deleted host.";
             await ReloadDashboardAndSubViewsAsync();
+            NotifyVaultMutatedForAutoSync();
         };
 
         FolderEditorOverlay.Cancelled += () => FolderEditorOverlay.IsVisible = false;
@@ -43,6 +45,7 @@ public sealed partial class HostsDashboardWindow
             FolderEditorOverlay.IsVisible = false;
             StatusFeedback.Text = "Saved folder defaults.";
             await ReloadDashboardAndSubViewsAsync();
+            NotifyVaultMutatedForAutoSync();
         };
 
         PaletteOverlay.Closed += CloseCommandPalette;
@@ -64,12 +67,17 @@ public sealed partial class HostsDashboardWindow
 
         KeychainSectionPanel.EditHostRequested += OpenEditHostById;
         SnippetsSectionPanel.RunRequested += snippet => TriggerSnippet(snippet, activeTerminal ?? lastTerminal);
-        SnippetsSectionPanel.SnippetsChanged += SyncSnippetsToTerminals;
+        SnippetsSectionPanel.SnippetsChanged += () =>
+        {
+            SyncSnippetsToTerminals();
+            NotifyVaultMutatedForAutoSync();
+        };
         ForwardsSectionPanel.ResolveLiveTunnel = FindLiveTunnelForRule;
         ForwardsSectionPanel.ToggleLiveRequested += ToggleLiveTunnelForRule;
+        ForwardsSectionPanel.ForwardsChanged += NotifyVaultMutatedForAutoSync;
 
         var shortcut = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
-        AddShortcut(Key.OemComma, shortcut, OpenSettings);
+        AddShortcut(Key.OemComma, shortcut, () => OpenSettings());
         AddShortcut(Key.Left, KeyModifiers.Alt, NavigateVaultBack);
         AddShortcut(Key.Right, KeyModifiers.Alt, NavigateVaultForward);
     }
@@ -220,6 +228,7 @@ public sealed partial class HostsDashboardWindow
                     });
                     StatusFeedback.Text = $"Duplicated {args.Host.Alias}.";
                     await ReloadDashboardAndSubViewsAsync();
+                    NotifyVaultMutatedForAutoSync();
                 }
                 catch (VaultException error)
                 {
@@ -236,6 +245,7 @@ public sealed partial class HostsDashboardWindow
                     });
                     StatusFeedback.Text = $"Deleted {args.Host.Alias}.";
                     await ReloadDashboardAndSubViewsAsync();
+                    NotifyVaultMutatedForAutoSync();
                 }
                 catch (VaultException error)
                 {
@@ -291,6 +301,8 @@ public sealed partial class HostsDashboardWindow
             });
             StatusFeedback.Text = $"Imported {report.Added} hosts ({report.Skipped} skipped).";
             await ReloadDashboardAndSubViewsAsync();
+            if (report.Added > 0)
+                NotifyVaultMutatedForAutoSync();
         }
         catch (VaultException error)
         {
@@ -395,10 +407,10 @@ public sealed partial class HostsDashboardWindow
 
     private void OpenSettingsClick(object? sender, RoutedEventArgs e) => OpenSettings();
 
-    private void OpenSettings()
+    private void OpenSettings(string initialCategory = "General")
     {
         var bundle = LoadSettingsBundle();
-        SettingsOverlay.Open(bundle, useSystemTheme);
+        SettingsOverlay.Open(bundle, useSystemTheme, initialCategory);
         SettingsOverlay.IsVisible = true;
     }
 
@@ -433,6 +445,7 @@ public sealed partial class HostsDashboardWindow
             tab.Workspace.ApplySftpSettings(s);
         }
         StatusFeedback.Text = "Saved settings.";
+        NotifyVaultMutatedForAutoSync();
     }
 
     private ActiveForwardDto? FindLiveTunnelForRule(ForwardRuleDto rule)

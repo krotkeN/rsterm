@@ -25,6 +25,7 @@ public sealed partial class PortForwardsView : UserControl
 
     internal Func<ForwardRuleDto, ActiveForwardDto?>? ResolveLiveTunnel { get; set; }
     internal event Action<ForwardRuleDto>? ToggleLiveRequested;
+    internal event Action? ForwardsChanged;
 
     public PortForwardsView()
     {
@@ -248,6 +249,7 @@ public sealed partial class PortForwardsView : UserControl
                 destPort));
             EditorOverlay.IsVisible = false;
             Reload(hosts);
+            ForwardsChanged?.Invoke();
         }
         catch (VaultException error)
         {
@@ -263,6 +265,7 @@ public sealed partial class PortForwardsView : UserControl
             using var vault = VaultClient.Open();
             vault.DeleteForward(id);
             Reload(hosts);
+            ForwardsChanged?.Invoke();
         }
         catch (VaultException error)
         {

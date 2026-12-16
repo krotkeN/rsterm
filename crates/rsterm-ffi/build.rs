@@ -8,6 +8,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "src/vault_crud.rs",
         "src/sftp.rs",
         "src/tunnels.rs",
+        "src/sync.rs",
     ] {
         println!("cargo:rerun-if-changed={path}");
     }
@@ -21,6 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .input_extern_file(manifest.join("src/vault_crud.rs"))
         .input_extern_file(manifest.join("src/sftp.rs"))
         .input_extern_file(manifest.join("src/tunnels.rs"))
+        .input_extern_file(manifest.join("src/sync.rs"))
         .csharp_dll_name("rsterm_ffi")
         .csharp_namespace("Rsterm.Core.Interop")
         .generate_csharp_file(&generated)?;

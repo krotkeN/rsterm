@@ -406,3 +406,323 @@ fn sftp_and_tunnel_ffi_guards_and_edit_temp_retention() {
     );
     let _ = std::fs::remove_dir_all(&unique);
 }
+
+#[test]
+fn sync_ffi_opt_out_pairing_tombstone_settings_preservation_and_leave_chain() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use crate::sync::*;
+    use crate::vault_crud::*;
+
+    // Minimal loopback mock WebDAV server on a dedicated background thread.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let request_count = Arc::new(AtomicUsize::new(0));
+    let blobs = Arc::new(Mutex::new(HashMap::<String, (Vec<u8>, String)>::new()));
+    let etag_seq = Arc::new(AtomicUsize::new(0));
+
+    let stop_srv = stop.clone();
+    let count_srv = request_count.clone();
+    let blobs_srv = blobs.clone();
+    let etag_srv = etag_seq.clone();
+    let server_thread = std::thread::spawn(move || {
+        while !stop_srv.load(Ordering::Relaxed) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            };
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let header_end = loop {
+                match stream.read(&mut tmp) {
+                    Ok(0) | Err(_) => break None,
+                    Ok(n) => {
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break Some(pos + 4);
+                        }
+                    }
+                }
+            };
+            let Some(header_end) = header_end else {
+                continue;
+            };
+            count_srv.fetch_add(1, Ordering::Relaxed);
+            let header_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
+            let mut lines = header_str.lines();
+            let req_line = lines.next().unwrap_or("");
+            let mut parts = req_line.split_whitespace();
+            let method = parts.next().unwrap_or("").to_owned();
+            let path = parts.next().unwrap_or("").to_owned();
+            let mut headers = HashMap::<String, String>::new();
+            for line in lines {
+                if let Some((k, v)) = line.split_once(':') {
+                    headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+                }
+            }
+            let content_len: usize = headers
+                .get("content-length")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            while buf.len() < header_end + content_len {
+                match stream.read(&mut tmp) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                }
+            }
+            let body = buf[header_end..buf.len().min(header_end + content_len)].to_vec();
+
+            let (status, resp_headers, resp_body) = if method == "PROPFIND" {
+                (
+                    "HTTP/1.1 207 Multi-Status",
+                    vec![("Content-Type", "application/xml".to_owned())],
+                    b"<d:multistatus xmlns:d=\"DAV:\"/>".to_vec(),
+                )
+            } else if method == "GET" {
+                let guard = blobs_srv.lock().unwrap();
+                if let Some((data, etag)) = guard.get(&path).cloned() {
+                    ("HTTP/1.1 200 OK", vec![("ETag", etag)], data)
+                } else {
+                    ("HTTP/1.1 404 Not Found", Vec::new(), Vec::new())
+                }
+            } else if method == "PUT" {
+                let mut guard = blobs_srv.lock().unwrap();
+                let existing = guard.get(&path).map(|(_, e)| e.clone());
+                let if_match = headers.get("if-match").cloned();
+                let if_none_match = headers.get("if-none-match").cloned();
+                let ok = match (&if_match, &if_none_match, &existing) {
+                    (Some(exp), _, Some(act)) => exp == act,
+                    (Some(_), _, None) => false,
+                    (None, Some(s), Some(_)) if s == "*" => false,
+                    (None, Some(s), None) if s == "*" => true,
+                    _ => true,
+                };
+                if !ok {
+                    ("HTTP/1.1 412 Precondition Failed", Vec::new(), Vec::new())
+                } else {
+                    let n = etag_srv.fetch_add(1, Ordering::Relaxed) + 1;
+                    let etag = format!("\"v{n}\"");
+                    guard.insert(path, (body, etag.clone()));
+                    ("HTTP/1.1 201 Created", vec![("ETag", etag)], Vec::new())
+                }
+            } else {
+                ("HTTP/1.1 405 Method Not Allowed", Vec::new(), Vec::new())
+            };
+
+            let mut resp = format!(
+                "{status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                resp_body.len()
+            );
+            for (k, v) in resp_headers {
+                resp.push_str(&format!("{k}: {v}\r\n"));
+            }
+            resp.push_str("\r\n");
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.write_all(&resp_body);
+        }
+    });
+
+    let dav_url = format!("http://{addr}/remote.php/dav/files/alice/rsterm");
+
+    let vault_a = Vault::in_memory(Arc::new(TestSecrets::default())).unwrap();
+    let handle_a: *mut RstermVaultHandle = Box::into_raw(Box::new(Mutex::new(VaultState {
+        vault: vault_a,
+        allow_demo_seed: false,
+        path: None,
+    })))
+    .cast();
+    let vault_b = Vault::in_memory(Arc::new(TestSecrets::default())).unwrap();
+    let handle_b: *mut RstermVaultHandle = Box::into_raw(Box::new(Mutex::new(VaultState {
+        vault: vault_b,
+        allow_demo_seed: false,
+        path: None,
+    })))
+    .cast();
+
+    unsafe {
+        // 1. Default opted-out state makes zero network calls and rejects reveal key.
+        let status_a0: Value =
+            serde_json::from_str(&take(rsterm_sync_get_status_json(handle_a))).unwrap();
+        assert_eq!(status_a0["enabled"], false);
+        assert_eq!(status_a0["state"], "disabled");
+        assert!(rsterm_sync_reveal_key_json(handle_a).ptr.is_null());
+        assert_eq!(request_count.load(Ordering::Relaxed), 0);
+
+        // 2. Device A creates two hosts and generates a 24-word Sync Key.
+        let h1_req = serde_json::json!({
+            "alias": "prod-web",
+            "address": "10.0.0.10",
+            "user": "deploy",
+            "port": 22,
+            "auth": "agent",
+            "folderPath": ["Prod"],
+            "tags": ["web"]
+        })
+        .to_string();
+        let h1_id = serde_json::from_str::<Value>(&take(rsterm_vault_save_host_json(
+            handle_a,
+            h1_req.as_ptr(),
+            h1_req.len(),
+        )))
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let h2_req = serde_json::json!({
+            "alias": "temp-box",
+            "address": "10.0.0.20",
+            "user": "ops",
+            "port": 22,
+            "auth": "agent"
+        })
+        .to_string();
+        let h2_id = serde_json::from_str::<Value>(&take(rsterm_vault_save_host_json(
+            handle_a,
+            h2_req.as_ptr(),
+            h2_req.len(),
+        )))
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let gen_key: Value = serde_json::from_str(&take(rsterm_sync_generate_key_json())).unwrap();
+        assert_eq!(gen_key["words"].as_array().unwrap().len(), 24);
+        let phrase = gen_key["phrase"].as_str().unwrap().to_owned();
+
+        // 3. Test connection without persisting.
+        let test_req = serde_json::json!({
+            "webdavUrl": dav_url,
+            "username": "alice",
+            "appPassword": "app-secret-password"
+        })
+        .to_string();
+        let test_res: Value = serde_json::from_str(&take(rsterm_sync_test_connection_json(
+            handle_a,
+            test_req.as_ptr(),
+            test_req.len(),
+        )))
+        .unwrap();
+        assert_eq!(test_res["lanHttpWarning"], true);
+
+        // 4. Device A sets up sync chain.
+        let setup_req = serde_json::json!({
+            "webdavUrl": dav_url,
+            "username": "alice",
+            "appPassword": "app-secret-password",
+            "recoveryPhrase": phrase,
+            "includeSettings": true,
+            "includeSecrets": false,
+            "autoSync": true
+        })
+        .to_string();
+        let setup_res: Value = serde_json::from_str(&take(rsterm_sync_setup_chain_json(
+            handle_a,
+            setup_req.as_ptr(),
+            setup_req.len(),
+        )))
+        .unwrap();
+        assert_eq!(setup_res["status"]["enabled"], true);
+        assert_eq!(setup_res["status"]["lanHttpWarning"], true);
+        assert_eq!(setup_res["hostsCount"], 2);
+        // Normal status must NEVER contain the WebDAV password or recovery phrase.
+        let status_json = take(rsterm_sync_get_status_json(handle_a));
+        assert!(!status_json.contains("app-secret-password"));
+        assert!(!status_json.contains(&phrase));
+
+        // Saving regular AppSettings via rsterm_vault_save_settings_json preserves sync config!
+        let bundle: Value =
+            serde_json::from_str(&take(rsterm_vault_get_settings_json(handle_a))).unwrap();
+        let mut settings_without_sync = bundle["settings"].clone();
+        settings_without_sync
+            .as_object_mut()
+            .unwrap()
+            .remove("sync_enabled");
+        settings_without_sync
+            .as_object_mut()
+            .unwrap()
+            .remove("webdav_url");
+        settings_without_sync["font_size"] = serde_json::json!(15.0);
+        let settings_str = settings_without_sync.to_string();
+        assert!(rsterm_vault_save_settings_json(
+            handle_a,
+            settings_str.as_ptr(),
+            settings_str.len(),
+        ));
+        let status_after_save: Value =
+            serde_json::from_str(&take(rsterm_sync_get_status_json(handle_a))).unwrap();
+        assert_eq!(status_after_save["enabled"], true);
+
+        // Explicit reveal returns the exact 24-word recovery phrase.
+        let revealed: Value =
+            serde_json::from_str(&take(rsterm_sync_reveal_key_json(handle_a))).unwrap();
+        assert_eq!(revealed["phrase"], phrase);
+
+        // 5. Device A creates pairing code; Device B joins via pairing code + PIN.
+        let pairing: Value =
+            serde_json::from_str(&take(rsterm_sync_create_pairing_code_json(handle_a))).unwrap();
+        let code = pairing["pairingCode"].as_str().unwrap();
+        let pin = pairing["pin"].as_str().unwrap();
+        assert!(code.starts_with("rsterm-sync-v1:"));
+        assert_eq!(pin.len(), 6);
+
+        let join_req = serde_json::json!({
+            "pairingCode": code,
+            "pin": pin,
+            "includeSettings": true,
+            "includeSecrets": false,
+            "autoSync": true
+        })
+        .to_string();
+        let join_res: Value = serde_json::from_str(&take(rsterm_sync_join_pairing_json(
+            handle_b,
+            join_req.as_ptr(),
+            join_req.len(),
+        )))
+        .unwrap();
+        assert_eq!(join_res["status"]["enabled"], true);
+        assert_eq!(join_res["hostsCount"], 2);
+        let b_hosts: Value =
+            serde_json::from_str(&take(rsterm_vault_list_hosts_json(handle_b))).unwrap();
+        assert_eq!(b_hosts["hosts"].as_array().unwrap().len(), 2);
+
+        // 6. Device A deletes temp-box -> sync -> Device B sync -> tombstone removes temp-box!
+        assert!(rsterm_vault_delete_host(
+            handle_a,
+            h2_id.as_ptr(),
+            h2_id.len()
+        ));
+        let sync_a: Value = serde_json::from_str(&take(rsterm_sync_now_json(handle_a))).unwrap();
+        assert_eq!(sync_a["hostsCount"], 1);
+        let sync_b: Value = serde_json::from_str(&take(rsterm_sync_now_json(handle_b))).unwrap();
+        assert_eq!(sync_b["hostsCount"], 1);
+        let b_hosts2: Value =
+            serde_json::from_str(&take(rsterm_vault_list_hosts_json(handle_b))).unwrap();
+        assert_eq!(b_hosts2["hosts"].as_array().unwrap().len(), 1);
+        assert_eq!(b_hosts2["hosts"][0]["alias"], "prod-web");
+        let _ = h1_id;
+
+        // 7. Device B leaves sync chain -> local host stays intact, sync disabled.
+        assert!(rsterm_sync_leave_chain(handle_b));
+        let status_b_left: Value =
+            serde_json::from_str(&take(rsterm_sync_get_status_json(handle_b))).unwrap();
+        assert_eq!(status_b_left["enabled"], false);
+        let b_hosts_after_leave: Value =
+            serde_json::from_str(&take(rsterm_vault_list_hosts_json(handle_b))).unwrap();
+        assert_eq!(b_hosts_after_leave["hosts"].as_array().unwrap().len(), 1);
+
+        rsterm_vault_close(handle_a);
+        rsterm_vault_close(handle_b);
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = server_thread.join();
+}
