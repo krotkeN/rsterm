@@ -364,7 +364,7 @@ public sealed class CoreTests
     public async Task LoopbackSftpUploadDownloadEditOnSaveAndLivePortForwardWorkOverFfi()
     {
         var repoRoot = FindRepoRoot();
-        var script = System.IO.Path.Combine(repoRoot, "target", "pass-a3b", "loopback_sftp.py");
+        var script = System.IO.Path.Combine(repoRoot, "ui-avalonia", "tests", "Rsterm.Core.Tests", "Fixtures", "loopback_sftp.py");
         Assert.True(File.Exists(script), $"Missing loopback SFTP fixture at {script}");
 
         var runDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rsterm-a3b-test-{Guid.NewGuid():N}");
@@ -377,7 +377,7 @@ public sealed class CoreTests
         {
             fixture = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
-                FileName = "python",
+                FileName = OperatingSystem.IsWindows() ? "python" : "python3",
                 ArgumentList = { script, runDir },
                 UseShellExecute = false,
                 CreateNoWindow = true,
@@ -698,7 +698,7 @@ public sealed class CoreTests
         }
 
         // Wait for the default OS shell to emit its initial prompt before typing.
-        var promptDeadline = DateTime.UtcNow.AddSeconds(10);
+        var promptDeadline = DateTime.UtcNow.AddSeconds(OperatingSystem.IsWindows() ? 8 : 2);
         var lastGrid = "";
         while (DateTime.UtcNow < promptDeadline)
         {
@@ -819,7 +819,7 @@ public sealed class CoreTests
     public async Task LoopbackSshCopyIdDeploysKeyIdempotentlyAndSwitchesHostAuthOverFfi()
     {
         var repoRoot = FindRepoRoot();
-        var script = System.IO.Path.Combine(repoRoot, "target", "pass-a5", "loopback_copy_id.py");
+        var script = System.IO.Path.Combine(repoRoot, "ui-avalonia", "tests", "Rsterm.Core.Tests", "Fixtures", "loopback_copy_id.py");
         Assert.True(File.Exists(script), $"Missing loopback ssh-copy-id fixture at {script}");
 
         var runDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rsterm-a5-copyid-{Guid.NewGuid():N}");
@@ -832,7 +832,7 @@ public sealed class CoreTests
         {
             fixture = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
-                FileName = "python",
+                FileName = OperatingSystem.IsWindows() ? "python" : "python3",
                 ArgumentList = { script, runDir },
                 UseShellExecute = false,
                 CreateNoWindow = true,

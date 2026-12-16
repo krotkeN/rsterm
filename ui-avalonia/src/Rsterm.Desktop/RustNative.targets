@@ -74,6 +74,7 @@
     <LinkerArg Include="-lpthread" />
     <LinkerArg Include="-lm" />
     <LinkerArg Include="-lrt" />
+    <LinkerArg Include="-lutil" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(RstermStaticFfi)' == 'true' and '$(PublishAot)' == 'true' and $(RustRuntimeIdentifier.StartsWith('osx-')) and '$(DesignTimeBuild)' != 'true'">

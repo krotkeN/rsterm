@@ -1,5 +1,7 @@
 <Project>
   <PropertyGroup>
+    <RstermCargoToml>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../Cargo.toml'))</RstermCargoToml>
+    <Version Condition="'$(Version)' == ''">$([System.Text.RegularExpressions.Regex]::Match($(RstermCargoToml), '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value)</Version>
     <TargetFramework Condition="'$(NETCoreSdkVersion)' == '' or $([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '11.0'))">net11.0</TargetFramework>
     <TargetFramework Condition="'$(TargetFramework)' == ''">net10.0</TargetFramework>
     <Nullable>enable</Nullable>

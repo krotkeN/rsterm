@@ -3,11 +3,14 @@ members = [".", "crates/rsterm-ffi"]
 default-members = ["."]
 resolver = "3"
 
+[workspace.package]
+version = "0.5.0"
+
 [package]
 name = "rsterm"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
-description = "Native cross-platform SSH & SFTP desktop client built with Rust and GPUI"
+description = "Native cross-platform SSH & SFTP desktop client"
 
 [features]
 default = ["desktop"]

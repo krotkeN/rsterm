@@ -4,7 +4,6 @@
     <AssemblyName>rsterm</AssemblyName>
     <Product>rsterm</Product>
     <Description>Native cross-platform SSH &amp; SFTP desktop client</Description>
-    <Version>0.1.0</Version>
     <Authors>rsterm</Authors>
     <ApplicationIcon>../../../assets/icon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
