@@ -11,7 +11,15 @@ using Rsterm.Core.Interop;
 
 namespace Rsterm.App.Views;
 
-internal sealed record TerminalTarget(string Destination, string Label, string? User = null, string? HostId = null, bool ForwardAgent = false);
+internal sealed record TerminalTarget(
+    string Destination,
+    string Label,
+    string? User = null,
+    string? HostId = null,
+    bool ForwardAgent = false,
+    bool IsLocal = false,
+    string? LocalShell = null,
+    string? LocalCwd = null);
 
 public sealed partial class TerminalPaneView : UserControl, IDisposable
 {
@@ -55,7 +63,9 @@ public sealed partial class TerminalPaneView : UserControl, IDisposable
         RemoteClipboardWrites = session.RemoteClipboardWrites;
         Title = target.Label;
         PaneTitle.Text = target.Label;
-        PaneUser.Text = target.User is null ? "SSH" : $"{target.User} · SSH";
+        PaneUser.Text = target.IsLocal
+            ? "Local Shell"
+            : (target.User is null ? "SSH" : $"{target.User} · SSH");
         SetStatus("Connecting", "warning");
         Canvas.SetFontSize(fontSize);
         Canvas.AttachSession(session);
@@ -105,7 +115,7 @@ public sealed partial class TerminalPaneView : UserControl, IDisposable
             case "connected":
                 IsConnected = true;
                 SetStatus("Connected", "success");
-                ToolTip.SetTip(StatusBadge, $"{item.Authentication} · {item.LatencyMs} ms");
+                ToolTip.SetTip(StatusBadge, Target.IsLocal ? (item.Authentication ?? "Local Shell") : $"{item.Authentication} · {item.LatencyMs} ms");
                 break;
             case "disconnected":
                 IsConnected = false;

@@ -291,6 +291,7 @@ pub struct AppSettings {
     pub scrollback_lines: usize,
     pub copy_on_select: bool,
     pub right_click_paste: bool,
+    pub local_shell_override: String,
     // Keyboard
     pub ctrl_d_behavior: CtrlDBehavior,
     // SSH & SFTP
@@ -347,6 +348,7 @@ impl Default for AppSettings {
             scrollback_lines: DEFAULT_SCROLLBACK_LINES,
             copy_on_select: false,
             right_click_paste: true,
+            local_shell_override: String::new(),
             ctrl_d_behavior: CtrlDBehavior::SplitPaneHorizontal,
             keepalive_seconds: DEFAULT_KEEPALIVE_SECONDS,
             default_ssh_port: DEFAULT_SSH_PORT,
@@ -436,6 +438,13 @@ impl AppSettings {
             .filter(|ch| !ch.is_control())
             .take(256)
             .collect();
+        self.local_shell_override = self
+            .local_shell_override
+            .trim()
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(256)
+            .collect();
         self.sidebar_width = self
             .sidebar_width
             .and_then(|size| sanitize_saved_pane_size(size, MIN_PANE_WIDTH));
@@ -473,6 +482,7 @@ impl AppSettings {
     pub fn to_synced_settings(&self) -> Self {
         let mut copy = self.clone().normalized();
         copy.sftp_editor_command.clear();
+        copy.local_shell_override.clear();
         copy.sidebar_width = None;
         copy.sftp_pane_size = None;
         copy.clear_sync_config();
@@ -480,9 +490,10 @@ impl AppSettings {
     }
 
     /// Applies portable synced settings from another device while preserving this device's
-    /// local editor command, custom pane sizes, and sync transport configuration.
+    /// local editor command, local shell override, custom pane sizes, and sync transport configuration.
     pub fn apply_synced_settings(&mut self, remote: &Self) {
         let local_editor = self.sftp_editor_command.clone();
+        let local_shell = self.local_shell_override.clone();
         let local_sidebar_width = self.sidebar_width;
         let local_sftp_pane_size = self.sftp_pane_size;
         let local_sync_enabled = self.sync_enabled;
@@ -494,6 +505,7 @@ impl AppSettings {
 
         *self = remote.clone().normalized();
         self.sftp_editor_command = local_editor;
+        self.local_shell_override = local_shell;
         self.sidebar_width = local_sidebar_width;
         self.sftp_pane_size = local_sftp_pane_size;
         self.sync_enabled = local_sync_enabled;

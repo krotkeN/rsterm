@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    path::PathBuf,
     ptr, slice,
     sync::{Arc, Mutex, OnceLock},
 };
@@ -13,6 +14,7 @@ use rsterm::{
         trace::{HandshakeTrace, sanitize_trace_message},
     },
     ssh::{
+        local_pty::LocalShellRequest,
         runtime::{
             ConnectionRequest, ConnectionState, SessionAccess, SessionControl, SessionEvent,
             SessionEvents, SshClient, SshRuntime,
@@ -40,16 +42,32 @@ use crate::{
 
 static RUNTIME: OnceLock<Result<SshRuntime, std::io::Error>> = OnceLock::new();
 
-/// Opaque SSH session. Close only after all concurrent calls have finished.
+pub(crate) fn shared_runtime() -> FfiResult<&'static SshRuntime> {
+    RUNTIME
+        .get_or_init(|| SshRuntime::new(None))
+        .as_ref()
+        .map_err(|error| error.to_string().into())
+}
+
+/// Opaque SSH or local shell session. Close only after all concurrent calls have finished.
 #[repr(C)]
 pub struct RstermSessionHandle {
     _opaque: u8,
 }
 
+enum SessionKind {
+    Ssh {
+        host: Host,
+        saved_id: Option<RecordId>,
+    },
+    Local {
+        request: LocalShellRequest,
+    },
+}
+
 pub(crate) struct Session {
     client: SshClient,
-    host: Host,
-    saved_id: Option<RecordId>,
+    kind: SessionKind,
     size: TerminalSize,
     control: SessionControl,
     events: SessionEvents,
@@ -65,6 +83,10 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    pub(crate) fn is_local(&self) -> bool {
+        matches!(self.kind, SessionKind::Local { .. })
+    }
+
     pub(crate) fn sftp_access(&self) -> SftpAccess {
         self.control.sftp()
     }
@@ -92,6 +114,17 @@ impl Session {
         items.sort_by_key(|item| item.id);
         items
     }
+    fn start_kind(
+        client: &SshClient,
+        kind: &SessionKind,
+        size: TerminalSize,
+    ) -> (SessionControl, SessionEvents) {
+        match kind {
+            SessionKind::Ssh { host, saved_id } => Self::start(client, host, *saved_id, size),
+            SessionKind::Local { request } => client.start_local(request.clone(), size),
+        }
+    }
+
     fn start(
         client: &SshClient,
         host: &Host,
@@ -156,7 +189,7 @@ enum Event {
         latency_ms: u64,
     },
     Disconnected {
-        reason: &'static str,
+        reason: String,
     },
     Error {
         message: String,
@@ -272,10 +305,7 @@ unsafe fn open(
                 }
                 Destination::Adhoc(host) => (*host, None),
             };
-            let runtime = RUNTIME
-                .get_or_init(|| SshRuntime::new(None))
-                .as_ref()
-                .map_err(|error| error.to_string())?;
+            let runtime = shared_runtime()?;
             let options = TerminalOptions::from(&settings);
             let client = runtime.client_with_settings(
                 state.path.clone(),
@@ -285,11 +315,11 @@ unsafe fn open(
             let palette = settings
                 .resolved_terminal_theme(host.overrides.terminal_theme.as_deref())
                 .terminal;
-            let (control, events) = Session::start(&client, &host, saved_id, size);
+            let kind = SessionKind::Ssh { host, saved_id };
+            let (control, events) = Session::start_kind(&client, &kind, size);
             Ok(Box::into_raw(Box::new(Mutex::new(Session {
                 client,
-                host,
-                saved_id,
+                kind,
                 size,
                 control,
                 events,
@@ -306,6 +336,81 @@ unsafe fn open(
             .cast())
         })
     }
+}
+
+/// Opens a local interactive shell via `portable-pty` feeding into the identical
+/// `alacritty_terminal` grid, resize, search, scrollback, and OSC pipeline as SSH.
+///
+/// When `shell_len == 0`, honors `AppSettings.local_shell_override` or auto-detects the OS shell.
+/// When `cwd_len == 0`, starts in the user's home directory.
+///
+/// # Safety
+/// The vault must be live. Nonempty buffers must address readable UTF-8 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rsterm_session_open_local(
+    vault: *mut RstermVaultHandle,
+    shell_ptr: *const u8,
+    shell_len: usize,
+    cwd_ptr: *const u8,
+    cwd_len: usize,
+    cols: u16,
+    rows: u16,
+) -> *mut RstermSessionHandle {
+    guard(ptr::null_mut(), || {
+        let explicit_shell = if shell_len == 0 {
+            None
+        } else {
+            let s = unsafe { utf8(shell_ptr, shell_len) }?;
+            let trimmed = s.trim().to_owned();
+            (!trimmed.is_empty()).then_some(trimmed)
+        };
+        let cwd = if cwd_len == 0 {
+            None
+        } else {
+            let dir = unsafe { utf8(cwd_ptr, cwd_len) }?;
+            let trimmed = dir.trim();
+            (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+        };
+        let initial_size = size(cols, rows);
+        unsafe {
+            with_vault(vault, |state| {
+                let settings = state.vault.app_settings()?;
+                let shell = explicit_shell.or_else(|| {
+                    let configured = settings.local_shell_override.trim();
+                    (!configured.is_empty()).then(|| configured.to_owned())
+                });
+                let runtime = shared_runtime()?;
+                let options = TerminalOptions::from(&settings);
+                let client = runtime.client_with_settings(
+                    state.path.clone(),
+                    settings.keepalive_seconds,
+                    options,
+                );
+                let palette = settings.resolved_terminal_theme(None).terminal;
+                let kind = SessionKind::Local {
+                    request: LocalShellRequest { shell, cwd },
+                };
+                let (control, events) = Session::start_kind(&client, &kind, initial_size);
+                Ok(Box::into_raw(Box::new(Mutex::new(Session {
+                    client,
+                    kind,
+                    size: initial_size,
+                    control,
+                    events,
+                    host_key: None,
+                    credential: None,
+                    trace: HandshakeTrace::default(),
+                    frame: None,
+                    generation: 0,
+                    palette,
+                    options,
+                    tunnels: HashMap::new(),
+                    next_tunnel_id: 1,
+                })))
+                .cast())
+            })
+        }
+    })
 }
 
 /// # Safety
@@ -765,12 +870,8 @@ pub unsafe extern "C" fn rsterm_session_link_at(
 pub unsafe extern "C" fn rsterm_session_reconnect(handle: *mut RstermSessionHandle) -> bool {
     guard(false, || unsafe {
         with_session(handle, |session| {
-            let (control, events) = Session::start(
-                &session.client,
-                &session.host,
-                session.saved_id,
-                session.size,
-            );
+            let (control, events) =
+                Session::start_kind(&session.client, &session.kind, session.size);
             session.control = control;
             session.events = events;
             session.frame = None;
@@ -869,10 +970,15 @@ pub unsafe extern "C" fn rsterm_session_poll_events_json(
                         message: sanitize_trace_message(&message),
                         trace: session.trace.format_log(),
                     },
+                    SessionEvent::State(ConnectionState::ExitedWithCode(code)) => {
+                        Event::Disconnected {
+                            reason: format!("Exited ({code})"),
+                        }
+                    }
                     SessionEvent::State(
                         state @ (ConnectionState::Exited | ConnectionState::Disconnected),
                     ) => Event::Disconnected {
-                        reason: state.label(),
+                        reason: state.label().to_owned(),
                     },
                     SessionEvent::HostKey(challenge) => {
                         session.host_key = Some(challenge.decision);

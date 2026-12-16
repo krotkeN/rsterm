@@ -32,6 +32,7 @@ public sealed partial class HostsDashboardWindow
         Search.Submitted += () => _ = ConnectQuickInputAsync();
         var shortcut = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
         AddShortcut(Key.H, shortcut | KeyModifiers.Shift, ShowHosts);
+        AddShortcut(Key.T, shortcut | KeyModifiers.Shift, () => _ = OpenLocalTerminalAsync());
         AddShortcut(Key.W, shortcut, () => { if (activeTerminal is { } tab) CloseTerminal(tab); });
         AddShortcut(Key.F, shortcut | KeyModifiers.Shift, () => activeTerminal?.FocusSearch());
         AddShortcut(Key.B, shortcut | KeyModifiers.Shift, () => activeTerminal?.ToggleBroadcast());
@@ -50,6 +51,25 @@ public sealed partial class HostsDashboardWindow
 
     private void SelectHosts(object? sender, RoutedEventArgs args) => ShowHosts();
     private async void QuickConnect(object? sender, RoutedEventArgs args) => await ConnectQuickInputAsync();
+    private async void OpenLocalTerminalClick(object? sender, RoutedEventArgs args) => await OpenLocalTerminalAsync();
+
+    private Task OpenLocalTerminalAsync(TerminalWorkspace? split = null, SplitAxis axis = SplitAxis.Vertical)
+    {
+        var shellOverride = cachedSettings?.Settings.LocalShellOverride;
+        var label = string.IsNullOrWhiteSpace(shellOverride)
+            ? "Local Terminal"
+            : Path.GetFileNameWithoutExtension(shellOverride.Trim());
+        if (string.IsNullOrWhiteSpace(label))
+            label = "Local Terminal";
+        return OpenTerminalAsync(
+            new TerminalTarget(
+                "local",
+                label,
+                IsLocal: true,
+                LocalShell: string.IsNullOrWhiteSpace(shellOverride) ? null : shellOverride.Trim()),
+            split,
+            axis);
+    }
 
     private Task ConnectQuickInputAsync()
     {
@@ -88,9 +108,11 @@ public sealed partial class HostsDashboardWindow
                 using var vault = VaultClient.Open();
                 var font = vault.GetTerminalFontSize();
                 var snippets = split is null ? vault.ListSnippets() : [];
-                var session = target.HostId is { } id
-                    ? vault.ConnectSaved(id)
-                    : vault.ConnectAdhoc(target.Destination, target.ForwardAgent);
+                var session = target.IsLocal
+                    ? vault.OpenLocalShell(target.LocalShell, target.LocalCwd)
+                    : target.HostId is { } id
+                        ? vault.ConnectSaved(id)
+                        : vault.ConnectAdhoc(target.Destination, target.ForwardAgent);
                 return (Session: session, Font: font, Snippets: snippets);
             });
             session = result.Session;
@@ -177,6 +199,8 @@ public sealed partial class HostsDashboardWindow
             "Connected" => "accents/success.Brush",
             "Connecting" or "Verify host key" or "Authenticating" => "accents/warning.Brush",
             "Disconnected" => "accents/danger.Brush",
+            "Exited (0)" => "text/secondary.Brush",
+            var s when s.StartsWith("Exited", StringComparison.Ordinal) => "accents/warning.Brush",
             _ => "text/secondary.Brush",
         });
         tab.Surface[!Border.BackgroundProperty] = new DynamicResourceExtension(active

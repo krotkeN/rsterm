@@ -132,6 +132,9 @@ pub unsafe extern "C" fn rsterm_session_start_forward_json(
 
         unsafe {
             with_session(session_handle, |session| {
+                if session.is_local() {
+                    return Err("Port forwarding is only available for SSH sessions.".into());
+                }
                 let Some((control, state)) = session.access().start_tunnel(rule.clone()) else {
                     return Err(
                         "Wait for the SSH session to connect before starting tunnels.".into(),

@@ -15,30 +15,49 @@ namespace Rsterm.App.Views;
 public sealed partial class KeychainView : UserControl
 {
     private KeychainSnapshotDto snapshot = new([], []);
+    private IReadOnlyList<HostEntry> savedHosts = [];
     private long? editingKnownHostId;
 
     public event Action<string>? EditHostRequested;
+    public event Action? VaultMutated;
 
     public KeychainView()
     {
         InitializeComponent();
         KeyDown += (_, args) =>
         {
-            if (args.Key == Key.Escape && EditorOverlay.IsVisible)
+            if (args.Key == Key.Escape)
             {
-                EditorOverlay.IsVisible = false;
-                args.Handled = true;
+                if (DeployOverlay.IsVisible)
+                {
+                    CloseDeployDrawer();
+                    args.Handled = true;
+                }
+                else if (KeygenOverlay.IsVisible)
+                {
+                    CloseKeygenDrawer();
+                    args.Handled = true;
+                }
+                else if (EditorOverlay.IsVisible)
+                {
+                    EditorOverlay.IsVisible = false;
+                    args.Handled = true;
+                }
             }
         };
     }
 
-    internal void Reload()
+    internal void Reload(IReadOnlyList<HostEntry>? hosts = null)
     {
+        if (hosts is not null)
+            savedHosts = hosts;
         ErrorBanner.IsVisible = false;
         try
         {
             using var vault = VaultClient.Open();
             snapshot = vault.ListKeychain();
+            if (hosts is null)
+                savedHosts = vault.ListHosts().Hosts;
             RenderLists();
         }
         catch (VaultException error)
@@ -46,6 +65,20 @@ public sealed partial class KeychainView : UserControl
             ErrorBanner.Text = error.Message;
             ErrorBanner.IsVisible = true;
         }
+    }
+
+    private void ShowFeedback(string message)
+    {
+        ErrorBanner.IsVisible = false;
+        FeedbackText.Text = message;
+        FeedbackBanner.IsVisible = true;
+    }
+
+    private void ShowError(string message)
+    {
+        FeedbackBanner.IsVisible = false;
+        ErrorBanner.Text = message;
+        ErrorBanner.IsVisible = true;
     }
 
     private void FilterChanged(object? sender, TextChangedEventArgs e) => RenderLists();
@@ -117,12 +150,24 @@ public sealed partial class KeychainView : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock
             {
-                Text = item.Source == "local_key" ? "Local ~/.ssh key" : (item.HasSecret ? $"{item.Auth} · secret saved" : item.Auth),
+                Text = item.Source == "local_key" ? "Local SSH key" : (item.HasSecret ? $"{item.Auth} · secret saved" : item.Auth),
                 Classes = { "micro" },
             },
         };
         badge[!Border.BackgroundProperty] = new DynamicResourceExtension("accents/primary_subtle.Brush");
         actions.Children.Add(badge);
+
+        var keyPath = ResolveKeyPath(item);
+        if (keyPath is not null)
+        {
+            var copyPubBtn = new ActionButton { Content = "Copy Public Key" };
+            copyPubBtn.Click += async (_, _) => await CopyPublicKeyForPathAsync(keyPath, item.Label);
+            actions.Children.Add(copyPubBtn);
+
+            var deployBtn = new ActionButton { Content = "Deploy to Host…" };
+            deployBtn.Click += (_, _) => OpenDeployDrawer(keyPath, item.Label);
+            actions.Children.Add(deployBtn);
+        }
 
         if (item.HostId is { } hostId)
         {
@@ -143,8 +188,7 @@ public sealed partial class KeychainView : UserControl
                     }
                     catch (VaultException error)
                     {
-                        ErrorBanner.Text = error.Message;
-                        ErrorBanner.IsVisible = true;
+                        ShowError(error.Message);
                     }
                 };
                 actions.Children.Add(clearBtn);
@@ -156,7 +200,40 @@ public sealed partial class KeychainView : UserControl
         grid.Children.Add(icon);
         grid.Children.Add(info);
         grid.Children.Add(actions);
-        return new Border { Classes = { "list-row" }, Child = grid };
+
+        var row = new Border { Classes = { "list-row" }, Child = grid };
+        if (keyPath is not null)
+        {
+            var menu = new HostContextMenu();
+            var copyPubItem = new MenuItem { Header = "Copy Public Key" };
+            copyPubItem.Click += async (_, _) => await CopyPublicKeyForPathAsync(keyPath, item.Label);
+            var deployItem = new MenuItem { Header = "Deploy to Host (ssh-copy-id)…" };
+            deployItem.Click += (_, _) => OpenDeployDrawer(keyPath, item.Label);
+            var copyPathItem = new MenuItem { Header = "Copy Key Path" };
+            copyPathItem.Click += async (_, _) =>
+            {
+                if (TopLevel.GetTopLevel(this)?.Clipboard is { } cb)
+                {
+                    await cb.SetTextAsync(keyPath);
+                    ShowFeedback($"Copied path for {item.Label}.");
+                }
+            };
+            menu.Items.Add(copyPubItem);
+            menu.Items.Add(deployItem);
+            menu.Items.Add(new Separator());
+            menu.Items.Add(copyPathItem);
+            row.ContextMenu = menu;
+        }
+        return row;
+    }
+
+    private static string? ResolveKeyPath(KeychainIdentityDto item)
+    {
+        if (item.IdentityFiles.Length > 0 && !string.IsNullOrWhiteSpace(item.IdentityFiles[0]))
+            return item.IdentityFiles[0];
+        if (item.Source == "local_key" && !string.IsNullOrWhiteSpace(item.Detail))
+            return item.Detail;
+        return null;
     }
 
     private Border BuildKnownHostRow(KnownHostDto entry)

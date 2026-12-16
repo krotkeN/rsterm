@@ -564,6 +564,72 @@ impl Connection {
         })
         .await?
     }
+
+    pub async fn exec_with_stdin(
+        &self,
+        command: &str,
+        stdin: &[u8],
+    ) -> Result<(u32, String, String), SshError> {
+        deadline("Remote command", &self.endpoint, async {
+            let mut channel = self.handle.channel_open_session().await?;
+            channel.exec(true, command).await?;
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let mut exit_code: Option<u32> = None;
+            let mut confirmed = false;
+            loop {
+                match channel.wait().await {
+                    Some(ChannelMsg::Success) => {
+                        confirmed = true;
+                        break;
+                    }
+                    Some(ChannelMsg::Failure) => {
+                        return Err(SshError::Message(
+                            "The SSH server rejected the remote command request.",
+                        ));
+                    }
+                    Some(ChannelMsg::Data { data }) => stdout.extend_from_slice(&data),
+                    Some(ChannelMsg::ExtendedData { data, .. }) => stderr.extend_from_slice(&data),
+                    Some(ChannelMsg::ExitStatus { exit_status }) => {
+                        exit_code = Some(exit_status);
+                    }
+                    Some(ChannelMsg::Eof | ChannelMsg::Close) | None => break,
+                    _ => {}
+                }
+            }
+            if confirmed {
+                if !stdin.is_empty() {
+                    channel.data(stdin).await?;
+                }
+                let _ = channel.eof().await;
+                while let Some(msg) = channel.wait().await {
+                    match msg {
+                        ChannelMsg::Data { data } => {
+                            if stdout.len() + data.len() <= 256 * 1024 {
+                                stdout.extend_from_slice(&data);
+                            }
+                        }
+                        ChannelMsg::ExtendedData { data, .. } => {
+                            if stderr.len() + data.len() <= 256 * 1024 {
+                                stderr.extend_from_slice(&data);
+                            }
+                        }
+                        ChannelMsg::ExitStatus { exit_status } => {
+                            exit_code = Some(exit_status);
+                        }
+                        ChannelMsg::Close => break,
+                        _ => {}
+                    }
+                }
+            }
+            Ok((
+                exit_code.unwrap_or(0),
+                String::from_utf8_lossy(&stdout).into_owned(),
+                String::from_utf8_lossy(&stderr).into_owned(),
+            ))
+        })
+        .await?
+    }
 }
 
 async fn request_result_optional(

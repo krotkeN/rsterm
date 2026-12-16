@@ -647,6 +647,274 @@ public sealed class CoreTests
         await Task.CompletedTask;
     }
 
+    [Fact]
+    public async Task LocalShellEchoResizesAndReportsCleanExitOverFfi()
+    {
+        using var temp = new TemporaryVault();
+        using var vault = VaultClient.Open(temp.Path);
+        using var session = vault.OpenLocalShell(cols: 80, rows: 24);
+
+        var connected = false;
+        var connectDeadline = DateTime.UtcNow.AddSeconds(10);
+        while (!connected && DateTime.UtcNow < connectDeadline)
+        {
+            foreach (var ev in session.PollEvents())
+            {
+                if (ev.Kind == "connected")
+                    connected = true;
+                else if (ev.Kind == "error")
+                    Assert.Fail($"Local shell failed to start: {ev.Message}");
+            }
+            if (!connected)
+                await Task.Delay(25);
+        }
+        Assert.True(connected, "Local shell did not report connected state.");
+
+        // SSH-only features must cleanly reject local shell sessions.
+        Assert.Throws<VaultException>(() => session.OpenSftp());
+        Assert.Throws<VaultException>(() => session.StartForward(
+            new StartForwardRequest("Bad", "local", "127.0.0.1", 0, "127.0.0.1", 80)));
+
+        Assert.True(session.Resize(100, 30));
+
+        var cells = new RstermCell[100 * 30];
+        var header = default(RstermGridHeader);
+        ulong generation = 0;
+
+        string ReadGridText()
+        {
+            var status = session.CopyGrid(generation, ref header, cells);
+            if (status <= 0)
+                return "";
+            generation = header.generation;
+            var count = Math.Min(cells.Length, status);
+            var sb = new StringBuilder(count);
+            for (var i = 0; i < count; i++)
+            {
+                if (cells[i].codepoint is > 0 and <= 0x10FFFF)
+                    sb.Append(char.ConvertFromUtf32((int)cells[i].codepoint));
+            }
+            return sb.ToString();
+        }
+
+        // Wait for the default OS shell to emit its initial prompt before typing.
+        var promptDeadline = DateTime.UtcNow.AddSeconds(10);
+        var lastGrid = "";
+        while (DateTime.UtcNow < promptDeadline)
+        {
+            var text = ReadGridText();
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                lastGrid = text;
+                if (text.Contains('>') || text.Contains('$') || text.Contains('#') || text.Contains('%'))
+                    break;
+            }
+            await Task.Delay(50);
+        }
+        await Task.Delay(150);
+
+        Assert.True(session.SendText("echo RSTERM_A5_LOCAL_OK"));
+        Assert.True(session.SendKey("enter", TerminalModifiers.None));
+
+        var sawMarker = false;
+        var echoDeadline = DateTime.UtcNow.AddSeconds(10);
+        while (!sawMarker && DateTime.UtcNow < echoDeadline)
+        {
+            var text = ReadGridText();
+            if (text.Length > 0)
+                lastGrid = text;
+            if (lastGrid.Contains("RSTERM_A5_LOCAL_OK", StringComparison.Ordinal))
+                sawMarker = true;
+            else
+                await Task.Delay(30);
+        }
+        Assert.True(sawMarker, $"Local shell did not echo expected marker into terminal grid. Last grid: {lastGrid.Trim()}");
+
+        Assert.True(session.SendText("exit 0"));
+        Assert.True(session.SendKey("enter", TerminalModifiers.None));
+
+        string? disconnectReason = null;
+        var exitDeadline = DateTime.UtcNow.AddSeconds(10);
+        while (disconnectReason is null && DateTime.UtcNow < exitDeadline)
+        {
+            foreach (var ev in session.PollEvents())
+            {
+                if (ev.Kind == "disconnected")
+                    disconnectReason = ev.Reason ?? "Disconnected";
+            }
+            if (disconnectReason is null)
+                await Task.Delay(30);
+        }
+
+        Assert.NotNull(disconnectReason);
+        Assert.Contains("Exited (0)", disconnectReason);
+    }
+
+    [Fact]
+    public void KeychainGeneratesEd25519KeyEnforcesOverwriteGuardAndReadsPublicKeyOverFfi()
+    {
+        var keyDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rsterm-a5-keygen-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(keyDir);
+        using var temp = new TemporaryVault();
+        try
+        {
+            using var vault = VaultClient.Open(temp.Path);
+            var generated = vault.GenerateEd25519Key(new GenerateEd25519Request(
+                Name: "id_ed25519_a5_test",
+                Comment: "tester@rsterm",
+                Directory: keyDir,
+                Passphrase: null,
+                SavePassphraseToKeychain: false,
+                Overwrite: false));
+
+            Assert.True(File.Exists(generated.PrivateKeyPath));
+            Assert.True(File.Exists(generated.PublicKeyPath));
+            Assert.StartsWith("ssh-ed25519 ", generated.PublicKey);
+            Assert.EndsWith("tester@rsterm", generated.PublicKey);
+            Assert.StartsWith("SHA256:", generated.Fingerprint);
+            Assert.False(generated.Encrypted);
+            Assert.False(generated.PassphraseSaved);
+
+            // Overwrite guard refuses silent overwrite when Overwrite == false.
+            Assert.Throws<VaultException>(() => vault.GenerateEd25519Key(new GenerateEd25519Request(
+                Name: "id_ed25519_a5_test",
+                Comment: "second@rsterm",
+                Directory: keyDir,
+                Passphrase: null,
+                SavePassphraseToKeychain: false,
+                Overwrite: false)));
+
+            // Reading the public key via FFI matches generated output.
+            var info = VaultClient.GetPublicKey(generated.PrivateKeyPath);
+            Assert.Equal(generated.PublicKey, info.PublicKey);
+            Assert.Equal(generated.Fingerprint, info.Fingerprint);
+            Assert.Equal("ssh-ed25519", info.Algorithm);
+
+            // Registered key appears in Keychain listing.
+            var keychain = vault.ListKeychain();
+            Assert.Contains(keychain.Identities, i =>
+                i.Label == "id_ed25519_a5_test" &&
+                i.IdentityFiles.Any(p => string.Equals(p, generated.PrivateKeyPath, StringComparison.OrdinalIgnoreCase)));
+
+            // Encrypted key round-trip without saving to OS keychain.
+            var enc = vault.GenerateEd25519Key(new GenerateEd25519Request(
+                Name: "id_ed25519_a5_enc",
+                Comment: "enc@rsterm",
+                Directory: keyDir,
+                Passphrase: "strong-test-passphrase!",
+                SavePassphraseToKeychain: false,
+                Overwrite: false));
+            Assert.True(File.Exists(enc.PrivateKeyPath));
+            Assert.True(enc.Encrypted);
+            Assert.False(enc.PassphraseSaved);
+            Assert.Equal(enc.Fingerprint, VaultClient.GetPublicKey(enc.PrivateKeyPath).Fingerprint);
+        }
+        finally
+        {
+            try { Directory.Delete(keyDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task LoopbackSshCopyIdDeploysKeyIdempotentlyAndSwitchesHostAuthOverFfi()
+    {
+        var repoRoot = FindRepoRoot();
+        var script = System.IO.Path.Combine(repoRoot, "target", "pass-a5", "loopback_copy_id.py");
+        Assert.True(File.Exists(script), $"Missing loopback ssh-copy-id fixture at {script}");
+
+        var runDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rsterm-a5-copyid-{Guid.NewGuid():N}");
+        var keyDir = System.IO.Path.Combine(runDir, "keys");
+        Directory.CreateDirectory(keyDir);
+        using var temp = new TemporaryVault();
+        System.Diagnostics.Process? fixture = null;
+
+        try
+        {
+            fixture = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "python",
+                ArgumentList = { script, runDir },
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+            Assert.NotNull(fixture);
+            var portFile = System.IO.Path.Combine(runDir, "port.txt");
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (!File.Exists(portFile) && DateTime.UtcNow < deadline)
+                await Task.Delay(50);
+            var sshPort = ushort.Parse(File.ReadAllText(portFile).Trim());
+
+            using var vault = VaultClient.Open(temp.Path);
+            var hostId = vault.SaveHost(new SaveHostRequest(
+                Id: null,
+                Alias: "CopyId Target",
+                Address: "127.0.0.1",
+                User: "ops",
+                Port: sshPort,
+                Auth: "password",
+                IdentityFiles: [],
+                ProxyJump: [],
+                JumpHostId: null,
+                ForwardAgent: false,
+                FolderPath: ["Test"],
+                Tags: ["a5"],
+                StartupCommand: null,
+                Overrides: new HostOverridesDto()));
+
+            var key = vault.GenerateEd25519Key(new GenerateEd25519Request(
+                Name: "id_ed25519_deploy",
+                Comment: "deploy@rsterm",
+                Directory: keyDir,
+                Passphrase: null,
+                SavePassphraseToKeychain: false,
+                Overwrite: false));
+
+            // 1. Unknown host key must prompt (never silently auto-trust).
+            var first = vault.DeployKeyToHost(new DeployKeyRequest(
+                HostId: hostId, KeyPath: key.PrivateKeyPath, SwitchHostAuth: true, TrustUnknownHostKey: false, InlineSecret: null));
+            Assert.Equal("hostKeyPrompt", first.Status);
+            Assert.StartsWith("SHA256:", first.Fingerprint);
+
+            // 2. Trusting host key without password prompts for credentials.
+            var second = vault.DeployKeyToHost(new DeployKeyRequest(
+                HostId: hostId, KeyPath: key.PrivateKeyPath, SwitchHostAuth: true, TrustUnknownHostKey: true, InlineSecret: null));
+            Assert.Equal("credentialPrompt", second.Status);
+
+            // 3. Providing password deploys key and switches host auth to key.
+            var third = vault.DeployKeyToHost(new DeployKeyRequest(
+                HostId: hostId, KeyPath: key.PrivateKeyPath, SwitchHostAuth: true, TrustUnknownHostKey: false, InlineSecret: "secret-a5"));
+            Assert.Equal("added", third.Status);
+            Assert.True(third.HostAuthSwitched);
+
+            var authKeysLines = File.ReadAllLines(System.IO.Path.Combine(runDir, "authorized_keys"))
+                .Where(l => !string.IsNullOrWhiteSpace(l))
+                .ToArray();
+            Assert.Single(authKeysLines);
+            Assert.Equal(key.PublicKey, authKeysLines[0]);
+
+            var updatedHost = vault.GetHost(hostId);
+            Assert.Equal("key", updatedHost.Auth);
+            Assert.Contains(key.PrivateKeyPath, updatedHost.IdentityFiles);
+
+            // 4. Second deploy authenticates using the newly deployed key and reports AlreadyPresent with zero duplicates.
+            var fourth = vault.DeployKeyToHost(new DeployKeyRequest(
+                HostId: hostId, KeyPath: key.PrivateKeyPath, SwitchHostAuth: false, TrustUnknownHostKey: false, InlineSecret: null));
+            Assert.Equal("alreadyPresent", fourth.Status);
+            var linesAfter = File.ReadAllLines(System.IO.Path.Combine(runDir, "authorized_keys"))
+                .Where(l => !string.IsNullOrWhiteSpace(l))
+                .ToArray();
+            Assert.Single(linesAfter);
+        }
+        finally
+        {
+            if (fixture is { HasExited: false })
+                fixture.Kill(entireProcessTree: true);
+            try { Directory.Delete(runDir, recursive: true); } catch { }
+        }
+    }
+
     private sealed class LoopbackWebDavServer : IDisposable
     {
         private readonly TcpListener listener;

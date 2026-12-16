@@ -223,7 +223,7 @@ public sealed partial class TerminalWorkspace : UserControl, IDisposable
             pane.SetFrame(ReferenceEquals(tree.Active, pane), tree.Broadcast, tree.Count > 1);
         WorkspaceStatus.Text = $"{tree.Count} {(tree.Count == 1 ? "pane" : "panes")} · Broadcast {(tree.Broadcast ? "on" : "off")}";
         Dimensions.Text = tree.Active.Columns == 0 ? "UTF-8" : $"UTF-8  ·  {tree.Active.Columns} cols";
-        SftpHost.Text = tree.Active.Target.Destination;
+        SftpHost.Text = tree.Active.Target.IsLocal ? "Local Shell" : tree.Active.Target.Destination;
         SyncDockedSftpToActivePane();
         UpdateTunnelsBadge();
         Changed?.Invoke(this);
@@ -242,8 +242,12 @@ public sealed partial class TerminalWorkspace : UserControl, IDisposable
     }
 
     internal void RequestSplit(SplitAxis axis) => SplitRequested?.Invoke(this, tree.Active.Target, axis);
+    internal void RequestSplitLocal(SplitAxis axis) =>
+        SplitRequested?.Invoke(this, new TerminalTarget("local", "Local Terminal", IsLocal: true), axis);
     private void SplitHorizontal(object? sender, RoutedEventArgs args) => RequestSplit(SplitAxis.Horizontal);
     private void SplitVertical(object? sender, RoutedEventArgs args) => RequestSplit(SplitAxis.Vertical);
+    private void SplitLocalHorizontal(object? sender, RoutedEventArgs args) => RequestSplitLocal(SplitAxis.Horizontal);
+    private void SplitLocalVertical(object? sender, RoutedEventArgs args) => RequestSplitLocal(SplitAxis.Vertical);
 
     private static void OpenOptions(object? sender, RoutedEventArgs args)
     {

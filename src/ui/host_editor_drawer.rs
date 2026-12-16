@@ -627,6 +627,7 @@ impl HostEditorDrawer {
             ConnectionState::Connected(_)
                 | ConnectionState::Failed(_)
                 | ConnectionState::Exited
+                | ConnectionState::ExitedWithCode(_)
                 | ConnectionState::Disconnected
         );
         self.status = Some(match state {

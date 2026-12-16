@@ -606,6 +606,9 @@ pub unsafe extern "C" fn rsterm_sftp_open_from_session(
 ) -> *mut RstermSftpHandle {
     guard(ptr::null_mut(), || unsafe {
         with_session(session_handle, |session| {
+            if session.is_local() {
+                return Err("SFTP is only available for SSH sessions.".into());
+            }
             let state = SftpState::new(session.sftp_access(), None);
             Ok(Box::into_raw(Box::new(Mutex::new(state))).cast())
         })

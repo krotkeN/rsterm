@@ -58,12 +58,21 @@ public sealed partial class TerminalWorkspace
         RenderDockedSftpRows();
     }
 
-    internal SessionClient? ActiveConnectedSession => tree.Active.IsConnected ? tree.Active.Session : null;
-    internal string? ActiveHostId => tree.Active.Target.HostId;
+    internal SessionClient? ActiveConnectedSession =>
+        tree.Active.IsConnected && !tree.Active.Target.IsLocal ? tree.Active.Session : null;
+    internal string? ActiveHostId => tree.Active.Target.IsLocal ? null : tree.Active.Target.HostId;
 
     internal void SyncDockedSftpToActivePane()
     {
         var active = tree.Active;
+        if (active.Target.IsLocal)
+        {
+            if (dockedSftpPane is not null)
+                DetachDockedSftp();
+            SftpPath.Text = active.Cwd ?? "Local shell";
+            RenderDockedSftpEmpty("SFTP is available for SSH sessions only.");
+            return;
+        }
         if (!active.IsConnected)
         {
             if (dockedSftpPane is not null)
@@ -337,6 +346,11 @@ public sealed partial class TerminalWorkspace
 
     private void UpdateTunnelsBadge()
     {
+        if (tree.Active.Target.IsLocal)
+        {
+            TunnelsButton.Content = "Tunnels: SSH only";
+            return;
+        }
         if (!tree.Active.IsConnected)
         {
             TunnelsButton.Content = "Tunnels: 0";
@@ -358,6 +372,18 @@ public sealed partial class TerminalWorkspace
         TunnelErrorText.IsVisible = false;
         ActiveTunnelsList.Children.Clear();
         SavedTunnelsList.Children.Clear();
+
+        if (tree.Active.Target.IsLocal)
+        {
+            TunnelsFlyoutSummary.Text = "SSH only";
+            ActiveTunnelsList.Children.Add(new TextBlock
+            {
+                Text = "Port forwarding is available for SSH sessions only.",
+                Classes = { "caption" },
+                TextWrapping = TextWrapping.Wrap,
+            });
+            return;
+        }
 
         if (!tree.Active.IsConnected)
         {
@@ -449,6 +475,12 @@ public sealed partial class TerminalWorkspace
     private void StartQuickTunnel(object? sender, RoutedEventArgs e)
     {
         TunnelErrorText.IsVisible = false;
+        if (tree.Active.Target.IsLocal)
+        {
+            TunnelErrorText.Text = "Port forwarding is available for SSH sessions only.";
+            TunnelErrorText.IsVisible = true;
+            return;
+        }
         if (!ushort.TryParse(QuickBindPortBox.Text?.Trim(), out var bindPort))
         {
             TunnelErrorText.Text = "Enter a valid local bind port (0 for auto).";

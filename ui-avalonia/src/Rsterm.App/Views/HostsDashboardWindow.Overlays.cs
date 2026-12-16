@@ -66,6 +66,11 @@ public sealed partial class HostsDashboardWindow
         SettingsOverlay.SettingsSaved += ApplySettingsLive;
 
         KeychainSectionPanel.EditHostRequested += OpenEditHostById;
+        KeychainSectionPanel.VaultMutated += async () =>
+        {
+            await ReloadDashboardAndSubViewsAsync();
+            NotifyVaultMutatedForAutoSync();
+        };
         SnippetsSectionPanel.RunRequested += snippet => TriggerSnippet(snippet, activeTerminal ?? lastTerminal);
         SnippetsSectionPanel.SnippetsChanged += () =>
         {
@@ -139,7 +144,7 @@ public sealed partial class HostsDashboardWindow
                 SftpSectionPanel.UpdateHosts(model.SavedHosts);
                 break;
             case VaultSection.Keychain:
-                KeychainSectionPanel.Reload();
+                KeychainSectionPanel.Reload(model.SavedHosts);
                 break;
             case VaultSection.Forwards:
                 ForwardsSectionPanel.Reload(model.SavedHosts);
@@ -356,6 +361,9 @@ public sealed partial class HostsDashboardWindow
                     SplitAxis.Vertical);
                 break;
             }
+            case PaletteItemKind.LocalShell:
+                await OpenLocalTerminalAsync(split ? (activeTerminal ?? lastTerminal) : null, SplitAxis.Vertical);
+                break;
             case PaletteItemKind.Host when action.Host is { } host:
                 await OpenTerminalAsync(TargetFor(host), split ? (activeTerminal ?? lastTerminal) : null, SplitAxis.Vertical);
                 break;
@@ -515,7 +523,7 @@ public sealed partial class HostsDashboardWindow
     {
         await model.RefreshCommand.ExecuteAsync(null);
         if (activeSection == VaultSection.Keychain)
-            KeychainSectionPanel.Reload();
+            KeychainSectionPanel.Reload(model.SavedHosts);
         else if (activeSection == VaultSection.Forwards)
             ForwardsSectionPanel.Reload(model.SavedHosts);
         else if (activeSection == VaultSection.Snippets)

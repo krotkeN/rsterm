@@ -24,6 +24,7 @@ use crate::{
 
 use super::{
     client::{self, Connection, SshError, VaultAccess},
+    local_pty::{self, LocalShellRequest},
     session,
     sftp::SftpAccess,
     terminal::{TerminalCommand, TerminalFrame, TerminalOptions, TerminalSize},
@@ -150,6 +151,7 @@ pub enum ConnectionState {
     Authenticating,
     Connected(ConnectionInfo),
     Exited,
+    ExitedWithCode(u32),
     Disconnected,
     Failed(String),
 }
@@ -168,7 +170,7 @@ impl ConnectionState {
             Self::WaitingForHostKey => "Waiting for host key verification",
             Self::Authenticating => "Authenticating…",
             Self::Connected(_) => "Connected",
-            Self::Exited => "Session ended",
+            Self::Exited | Self::ExitedWithCode(_) => "Session ended",
             Self::Disconnected => "Disconnected",
             Self::Failed(_) => "Connection failed",
         }
@@ -425,6 +427,35 @@ impl SshClient {
                 }
                 None => finish(&pane.events, Ok(session::ExitReason::Canceled)).await,
             }
+        });
+        (control, events)
+    }
+
+    /// Spawns a local interactive shell via `portable-pty` feeding into the identical
+    /// `alacritty_terminal` frame, resize, scrollback, search, and OSC pipeline as SSH.
+    pub fn start_local(
+        &self,
+        request: LocalShellRequest,
+        initial_size: TerminalSize,
+    ) -> (SessionControl, SessionEvents) {
+        let (_live, receiver) = watch::channel(None);
+        let access = SessionAccess {
+            runtime: self.handle.clone(),
+            live: receiver,
+            terminal_options: self.terminal_options.clone(),
+        };
+        let options = self.current_terminal_options();
+        let (control, events, pane) = open_pane(access, initial_size, options);
+        self.handle.spawn(async move {
+            let PendingPane {
+                events,
+                frames,
+                commands,
+                sizes,
+                options,
+                canceled,
+            } = pane;
+            local_pty::run(request, &events, frames, commands, sizes, options, canceled).await;
         });
         (control, events)
     }

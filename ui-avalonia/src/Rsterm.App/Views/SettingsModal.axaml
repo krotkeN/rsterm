@@ -135,6 +135,12 @@
                   <ComboBox x:Name="CursorStyleCombo" Classes="field" Width="220" HorizontalAlignment="Left"
                             AutomationProperties.Name="Cursor style" />
                 </StackPanel>
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Default Local Shell (optional override)" Classes="field-label" />
+                  <TextBox x:Name="LocalShellOverrideBox" Classes="field mono"
+                           PlaceholderText="Leave blank for OS default (pwsh / powershell / $SHELL)"
+                           AutomationProperties.Name="Default local shell" />
+                </StackPanel>
                 <CheckBox x:Name="CopyOnSelectCheck" Content="Copy selection to clipboard automatically" />
                 <CheckBox x:Name="RightClickPasteCheck" Content="Paste on right-click inside terminal" />
                 <CheckBox x:Name="Osc52Check" Content="Allow remote OSC 52 clipboard writes (opt-in)" />

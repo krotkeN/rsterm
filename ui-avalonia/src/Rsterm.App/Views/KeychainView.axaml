@@ -5,20 +5,28 @@
   <Grid>
     <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
       <StackPanel Margin="25,22,25,20" Spacing="18">
-        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10">
           <StackPanel Spacing="2">
             <TextBlock Text="Keychain" Classes="title" />
-            <TextBlock Text="SSH identities, stored host credentials, and trusted known_hosts fingerprints."
+            <TextBlock Text="SSH identities, generated ed25519 keys, stored host credentials, and trusted known_hosts fingerprints."
                        Classes="caption" />
           </StackPanel>
-          <c:ActionButton Grid.Column="1" Content="Refresh" Click="RefreshClicked" VerticalAlignment="Center" />
-          <c:ActionButton Grid.Column="2" Content="+ Add Known Host" Classes="primary" Click="OpenAddKnownHost"
-                          VerticalAlignment="Center" />
+          <c:ActionButton Grid.Column="1" Content="Refresh" Click="RefreshClicked" VerticalAlignment="Center"
+                          AutomationProperties.Name="Refresh Keychain" />
+          <c:ActionButton x:Name="GenerateKeyButton" Grid.Column="2" Content="Generate Key" Classes="primary"
+                          Click="OpenGenerateKey" VerticalAlignment="Center"
+                          AutomationProperties.Name="Generate Key" />
+          <c:ActionButton Grid.Column="3" Content="+ Add Known Host" Click="OpenAddKnownHost"
+                          VerticalAlignment="Center" AutomationProperties.Name="Add Known Host" />
         </Grid>
 
         <TextBox x:Name="FilterBox" Classes="field" PlaceholderText="Filter keys, hosts, or SHA-256 fingerprints…"
                  TextChanged="FilterChanged" AutomationProperties.Name="Filter keychain" />
 
+        <Border x:Name="FeedbackBanner" Classes="sync-banner-success" IsVisible="False">
+          <TextBlock x:Name="FeedbackText" Classes="caption" TextWrapping="Wrap"
+                     Foreground="{DynamicResource text/primary.Brush}" />
+        </Border>
         <TextBlock x:Name="ErrorBanner" Classes="caption error" IsVisible="False" TextWrapping="Wrap" />
 
         <StackPanel Spacing="10">
@@ -77,6 +85,208 @@
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
               <c:ActionButton Content="Cancel" Click="CloseEditorClick" />
               <c:ActionButton Content="Save Entry" Classes="primary" Click="SaveKnownHostClick" />
+            </StackPanel>
+          </Border>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <!-- Slide-over Generate ed25519 Key Drawer -->
+    <Grid x:Name="KeygenOverlay" ColumnDefinitions="*,460" IsVisible="False">
+      <Border Background="{DynamicResource backgrounds/backdrop.Brush}" PointerPressed="CloseKeygenBackdrop" />
+      <Border Grid.Column="1" Classes="drawer-shell">
+        <Grid RowDefinitions="Auto,*,Auto">
+          <Border Padding="20,16" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="2">
+                <TextBlock Text="Generate SSH Key (ed25519)" FontSize="18" FontWeight="Bold" />
+                <TextBlock Text="Pure-Rust OpenSSH keypair with restricted local permissions" Classes="caption" />
+              </StackPanel>
+              <c:IconButton Grid.Column="1" Click="CloseKeygenClick" AutomationProperties.Name="Close generate key drawer">
+                <c:SvgIcon Icon="CloseGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+              </c:IconButton>
+            </Grid>
+          </Border>
+
+          <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="20,16" Spacing="12">
+              <StackPanel x:Name="KeygenFormPanel" Spacing="12">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Key File Name" Classes="field-label" />
+                  <TextBox x:Name="KeygenNameBox" Classes="field mono" PlaceholderText="id_ed25519_work"
+                           AutomationProperties.Name="Keygen Name" />
+                </StackPanel>
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Comment" Classes="field-label" />
+                  <TextBox x:Name="KeygenCommentBox" Classes="field" PlaceholderText="user@workstation"
+                           AutomationProperties.Name="Keygen Comment" />
+                </StackPanel>
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Save Directory" Classes="field-label" />
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBox x:Name="KeygenDirBox" Classes="field mono"
+                             AutomationProperties.Name="Keygen Save Directory" />
+                    <c:ActionButton Grid.Column="1" Content="Browse…" Click="BrowseKeygenDirClick"
+                                    AutomationProperties.Name="Browse Save Directory" />
+                  </Grid>
+                </StackPanel>
+                <Border Height="1" Background="{DynamicResource borders/subtle.Brush}" Margin="0,2" />
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Passphrase (optional)" Classes="field-label" />
+                  <TextBox x:Name="KeygenPassphraseBox" Classes="field" PasswordChar="•"
+                           PlaceholderText="Leave blank for unencrypted key"
+                           AutomationProperties.Name="Keygen Passphrase" />
+                </StackPanel>
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Confirm Passphrase" Classes="field-label" />
+                  <TextBox x:Name="KeygenConfirmBox" Classes="field" PasswordChar="•"
+                           PlaceholderText="Re-enter passphrase"
+                           AutomationProperties.Name="Keygen Confirm Passphrase" />
+                </StackPanel>
+                <CheckBox x:Name="KeygenSaveKeychainCheck" IsChecked="True"
+                          Content="Save passphrase to OS keychain"
+                          AutomationProperties.Name="Save passphrase to OS keychain" />
+                <CheckBox x:Name="KeygenOverwriteCheck" IsChecked="False"
+                          Content="Overwrite existing key files if they already exist"
+                          AutomationProperties.Name="Overwrite existing key files" />
+              </StackPanel>
+
+              <!-- Post-Creation Success Card -->
+              <Border x:Name="KeygenResultCard" Classes="sync-card" IsVisible="False">
+                <StackPanel Spacing="10">
+                  <Border Classes="sync-banner-success">
+                    <TextBlock Text="ed25519 SSH key generated and registered in your Keychain."
+                               Classes="caption" TextWrapping="Wrap"
+                               Foreground="{DynamicResource text/primary.Brush}" />
+                  </Border>
+                  <StackPanel Spacing="2">
+                    <TextBlock Text="Private Key Path" Classes="field-label" />
+                    <TextBlock x:Name="KeygenResultPath" Classes="mono" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <StackPanel Spacing="2">
+                    <TextBlock Text="SHA-256 Fingerprint" Classes="field-label" />
+                    <TextBlock x:Name="KeygenResultFingerprint" Classes="mono" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <StackPanel Spacing="4">
+                    <TextBlock Text="OpenSSH Public Key" Classes="field-label" />
+                    <TextBox x:Name="KeygenResultPubKey" Classes="field mono" IsReadOnly="True"
+                             TextWrapping="Wrap" MinHeight="64" VerticalContentAlignment="Top"
+                             AutomationProperties.Name="Generated Public Key" />
+                  </StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <c:ActionButton x:Name="KeygenCopyPubBtn" Content="Copy Public Key" Click="CopyGeneratedPublicKeyClick"
+                                    AutomationProperties.Name="Copy Generated Public Key" />
+                    <c:ActionButton x:Name="KeygenDeployBtn" Content="Deploy to Host…" Classes="primary"
+                                    Click="DeployGeneratedKeyClick"
+                                    AutomationProperties.Name="Deploy Generated Key to Host" />
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+
+              <Border x:Name="KeygenErrorBanner" Classes="sync-banner-error" IsVisible="False">
+                <TextBlock x:Name="KeygenErrorText" Classes="caption error" TextWrapping="Wrap" />
+              </Border>
+            </StackPanel>
+          </ScrollViewer>
+
+          <Border Grid.Row="2" Padding="20,14" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,1,0,0">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+              <c:ActionButton x:Name="KeygenCancelBtn" Content="Cancel" Click="CloseKeygenClick" />
+              <c:ActionButton x:Name="KeygenSubmitBtn" Content="Generate ed25519 Key" Classes="primary"
+                              Click="SubmitGenerateKeyClick" AutomationProperties.Name="Confirm Generate Key" />
+            </StackPanel>
+          </Border>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <!-- Slide-over Deploy Public Key (ssh-copy-id) Drawer -->
+    <Grid x:Name="DeployOverlay" ColumnDefinitions="*,460" IsVisible="False">
+      <Border Background="{DynamicResource backgrounds/backdrop.Brush}" PointerPressed="CloseDeployBackdrop" />
+      <Border Grid.Column="1" Classes="drawer-shell">
+        <Grid RowDefinitions="Auto,*,Auto">
+          <Border Padding="20,16" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="2">
+                <TextBlock Text="Deploy Public Key (ssh-copy-id)" FontSize="18" FontWeight="Bold" />
+                <TextBlock Text="Idempotently append this public key to ~/.ssh/authorized_keys" Classes="caption" />
+              </StackPanel>
+              <c:IconButton Grid.Column="1" Click="CloseDeployClick" AutomationProperties.Name="Close deploy key drawer">
+                <c:SvgIcon Icon="CloseGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+              </c:IconButton>
+            </Grid>
+          </Border>
+
+          <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="20,16" Spacing="12">
+              <Border Classes="sync-card">
+                <StackPanel Spacing="3">
+                  <TextBlock Text="Selected Identity" Classes="field-label" />
+                  <TextBlock x:Name="DeployKeyLabel" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                  <TextBlock x:Name="DeployKeyPath" Classes="mono" TextTrimming="CharacterEllipsis" />
+                  <TextBlock x:Name="DeployKeyFingerprint" Classes="mono" TextWrapping="Wrap" Margin="0,2,0,0" />
+                </StackPanel>
+              </Border>
+
+              <StackPanel Spacing="4">
+                <TextBlock Text="Target Saved Host" Classes="field-label" />
+                <ComboBox x:Name="DeployHostCombo" Classes="field" HorizontalAlignment="Stretch"
+                          AutomationProperties.Name="Deploy Target Host" />
+                <TextBlock x:Name="DeployNoHostsNote" Classes="caption" IsVisible="False" TextWrapping="Wrap"
+                           Text="Add a saved host first before deploying a public key." />
+              </StackPanel>
+
+              <CheckBox x:Name="DeploySwitchAuthCheck" IsChecked="False"
+                        Content="Switch host authentication to this key after deploy"
+                        AutomationProperties.Name="Switch host authentication to this key after deploy" />
+
+              <!-- Inline TOFU Host Key Verification Card -->
+              <Border x:Name="DeployTofuCard" Classes="sync-banner-warning" IsVisible="False">
+                <StackPanel Spacing="8">
+                  <TextBlock Text="Verify SSH Host Key" FontWeight="Bold"
+                             Foreground="{DynamicResource text/primary.Brush}" />
+                  <TextBlock x:Name="DeployTofuEndpoint" Classes="caption" TextWrapping="Wrap"
+                             Foreground="{DynamicResource text/primary.Brush}" />
+                  <TextBlock x:Name="DeployTofuFingerprint" Classes="mono" TextWrapping="Wrap" />
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <c:ActionButton x:Name="DeployTrustBtn" Content="Trust &amp; Deploy" Classes="primary"
+                                    Click="DeployTrustAndRetryClick" AutomationProperties.Name="Trust and Deploy Key" />
+                    <c:ActionButton Content="Reject" Click="DeployRejectTofuClick" />
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+
+              <!-- Inline Credential Prompt Card -->
+              <Border x:Name="DeployCredCard" Classes="sync-card" IsVisible="False">
+                <StackPanel Spacing="8">
+                  <TextBlock x:Name="DeployCredPromptText" Text="SSH Password / Passphrase" FontWeight="SemiBold"
+                             TextWrapping="Wrap" />
+                  <TextBox x:Name="DeployCredBox" Classes="field" PasswordChar="•"
+                           PlaceholderText="Enter password or passphrase"
+                           AutomationProperties.Name="Deploy Credential Secret" />
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <c:ActionButton x:Name="DeployAuthRetryBtn" Content="Authenticate &amp; Deploy" Classes="primary"
+                                    Click="DeployAuthAndRetryClick" AutomationProperties.Name="Authenticate and Deploy Key" />
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+
+              <!-- Status / Error Feedback -->
+              <Border x:Name="DeploySuccessBanner" Classes="sync-banner-success" IsVisible="False">
+                <TextBlock x:Name="DeploySuccessText" Classes="caption" TextWrapping="Wrap"
+                           Foreground="{DynamicResource text/primary.Brush}" />
+              </Border>
+              <Border x:Name="DeployErrorBanner" Classes="sync-banner-error" IsVisible="False">
+                <TextBlock x:Name="DeployErrorText" Classes="caption error" TextWrapping="Wrap" />
+              </Border>
+            </StackPanel>
+          </ScrollViewer>
+
+          <Border Grid.Row="2" Padding="20,14" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,1,0,0">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+              <c:ActionButton Content="Close" Click="CloseDeployClick" />
+              <c:ActionButton x:Name="DeploySubmitBtn" Content="Deploy Public Key" Classes="primary"
+                              Click="SubmitDeployKeyClick" AutomationProperties.Name="Deploy Public Key" />
             </StackPanel>
           </Border>
         </Grid>

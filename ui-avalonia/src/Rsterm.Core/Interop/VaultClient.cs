@@ -417,6 +417,68 @@ public sealed unsafe class VaultClient : IDisposable
     public SessionClient ConnectAdhoc(string destination, bool forwardAgent = false, ushort cols = 100, ushort rows = 32) =>
         Connect(destination, cols, rows, adhoc: true, forwardAgent);
 
+    public SessionClient OpenLocalShell(string? shell = null, string? cwd = null, ushort cols = 100, ushort rows = 32) =>
+        WithHandle(raw =>
+        {
+            var shellBytes = string.IsNullOrWhiteSpace(shell) ? [] : Encoding.UTF8.GetBytes(shell);
+            var cwdBytes = string.IsNullOrWhiteSpace(cwd) ? [] : Encoding.UTF8.GetBytes(cwd);
+            fixed (byte* shellPtr = shellBytes)
+            fixed (byte* cwdPtr = cwdBytes)
+            {
+                var session = NativeMethods.rsterm_session_open_local(
+                    (RstermVaultHandle*)raw,
+                    shellPtr,
+                    (nuint)shellBytes.Length,
+                    cwdPtr,
+                    (nuint)cwdBytes.Length,
+                    cols,
+                    rows);
+                return session is null ? throw ReadError() : new SessionClient((nint)session);
+            }
+        });
+
+    public GeneratedKeyDto GenerateEd25519Key(GenerateEd25519Request request) => WithHandle(raw =>
+    {
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(request, KeychainJsonContext.Default.GenerateEd25519Request);
+        try
+        {
+            fixed (byte* pointer = utf8)
+                return DeserializeBytes(
+                    NativeMethods.rsterm_keychain_generate_ed25519_json((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length),
+                    KeychainJsonContext.Default.GeneratedKeyDto);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(utf8);
+        }
+    });
+
+    public static PublicKeyInfoDto GetPublicKey(string keyPath)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(keyPath);
+        var utf8 = Encoding.UTF8.GetBytes(keyPath);
+        fixed (byte* pointer = utf8)
+            return DeserializeBytes(
+                NativeMethods.rsterm_keychain_get_public_key_json(pointer, (nuint)utf8.Length),
+                KeychainJsonContext.Default.PublicKeyInfoDto);
+    }
+
+    public DeployKeyResultDto DeployKeyToHost(DeployKeyRequest request) => WithHandle(raw =>
+    {
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(request, KeychainJsonContext.Default.DeployKeyRequest);
+        try
+        {
+            fixed (byte* pointer = utf8)
+                return DeserializeBytes(
+                    NativeMethods.rsterm_keychain_deploy_key_json((RstermVaultHandle*)raw, pointer, (nuint)utf8.Length),
+                    KeychainJsonContext.Default.DeployKeyResultDto);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(utf8);
+        }
+    });
+
     public SftpClient OpenSftpHost(string hostId) => WithHandle(raw =>
     {
         ArgumentException.ThrowIfNullOrEmpty(hostId);

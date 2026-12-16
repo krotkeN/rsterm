@@ -28,7 +28,14 @@
           <ScrollViewer x:Name="SessionTabViewport" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
             <StackPanel x:Name="SessionTabs" Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}" />
           </ScrollViewer>
-          <c:IconButton ToolTip.Tip="Quick Connect (Ctrl+K)" AutomationProperties.Name="Quick Connect" Click="OpenCommandPaletteClick">
+          <c:IconButton x:Name="NewTabButton" ToolTip.Tip="New Tab (Quick Connect / Local Terminal)"
+                        AutomationProperties.Name="New Tab" Click="OpenMenu">
+            <c:IconButton.ContextMenu>
+              <c:HostContextMenu>
+                <MenuItem Header="Quick Connect (Ctrl+K)" Click="OpenCommandPaletteClick" />
+                <MenuItem Header="Local Terminal (Ctrl+Shift+T)" Click="OpenLocalTerminalClick" />
+              </c:HostContextMenu>
+            </c:IconButton.ContextMenu>
             <c:SvgIcon Icon="PlusGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
           </c:IconButton>
         </StackPanel>

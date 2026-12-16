@@ -2,6 +2,7 @@
 
 mod dashboard;
 mod grid;
+mod keychain;
 mod session;
 mod sftp;
 mod sync;

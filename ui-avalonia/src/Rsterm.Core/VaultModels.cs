@@ -196,6 +196,7 @@ public sealed class AppSettingsDto
     [JsonPropertyName("scrollback_lines")] public int ScrollbackLines { get; set; } = 10_000;
     [JsonPropertyName("copy_on_select")] public bool CopyOnSelect { get; set; }
     [JsonPropertyName("right_click_paste")] public bool RightClickPaste { get; set; } = true;
+    [JsonPropertyName("local_shell_override")] public string LocalShellOverride { get; set; } = "";
     [JsonPropertyName("ctrl_d_behavior")] public string CtrlDBehavior { get; set; } = "split_pane_horizontal";
     [JsonPropertyName("keepalive_seconds")] public ulong KeepaliveSeconds { get; set; } = 30;
     [JsonPropertyName("default_ssh_port")] public ushort DefaultSshPort { get; set; } = 22;

@@ -113,6 +113,19 @@ namespace Rsterm.Core.Interop
         internal static extern void rsterm_bytes_free(RstermBytes bytes);
 
         /// <summary>
+        ///  Opens a local interactive shell via `portable-pty` feeding into the identical
+        ///  `alacritty_terminal` grid, resize, search, scrollback, and OSC pipeline as SSH.
+        ///
+        ///  When `shell_len == 0`, honors `AppSettings.local_shell_override` or auto-detects the OS shell.
+        ///  When `cwd_len == 0`, starts in the user's home directory.
+        ///
+        ///  # Safety
+        ///  The vault must be live. Nonempty buffers must address readable UTF-8 bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_session_open_local", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermSessionHandle* rsterm_session_open_local(RstermVaultHandle* vault, byte* shell_ptr, nuint shell_len, byte* cwd_ptr, nuint cwd_len, ushort cols, ushort rows);
+
+        /// <summary>
         ///  # Safety
         ///  The handle must remain live throughout the call.
         /// </summary>
@@ -829,6 +842,37 @@ namespace Rsterm.Core.Interop
         [return: MarshalAs(UnmanagedType.U1)]
         internal static extern bool rsterm_sync_leave_chain(RstermVaultHandle* handle);
 
+        /// <summary>
+        ///  Generates an OpenSSH-format `ed25519` keypair (with optional passphrase encryption),
+        ///  saves private (`0600` / restricted ACL) + `.pub` files, registers it in the Vault Keychain,
+        ///  and optionally stores the passphrase in the OS credential store.
+        ///
+        ///  # Safety
+        ///  `handle` must be live; `json_ptr` must address `json_len` readable UTF-8 bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_keychain_generate_ed25519_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_keychain_generate_ed25519_json(RstermVaultHandle* handle, byte* json_ptr, nuint json_len);
+
+        /// <summary>
+        ///  Reads an OpenSSH public key line (`ssh-ed25519 ...`) and SHA-256 fingerprint from either a
+        ///  `.pub` file or its paired OpenSSH private key file.
+        ///
+        ///  # Safety
+        ///  `key_path_ptr` must address `key_path_len` readable UTF-8 bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_keychain_get_public_key_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_keychain_get_public_key_json(byte* key_path_ptr, nuint key_path_len);
+
+        /// <summary>
+        ///  Deploys a public key to a saved host's `~/.ssh/authorized_keys` via `rsterm`'s `russh` engine
+        ///  (1-click `ssh-copy-id`), honoring folder defaults, `ProxyJump`, and TOFU host-key verification.
+        ///
+        ///  # Safety
+        ///  `handle` must be live; `json_ptr` must address `json_len` readable UTF-8 bytes.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_keychain_deploy_key_json", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern RstermBytes rsterm_keychain_deploy_key_json(RstermVaultHandle* handle, byte* json_ptr, nuint json_len);
+
 
     }
 
@@ -852,7 +896,7 @@ namespace Rsterm.Core.Interop
     }
 
     /// <summary>
-    ///  Opaque SSH session. Close only after all concurrent calls have finished.
+    ///  Opaque SSH or local shell session. Close only after all concurrent calls have finished.
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     internal unsafe partial struct RstermSessionHandle

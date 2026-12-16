@@ -47,6 +47,10 @@
                 <c:HostContextMenu>
                   <MenuItem Header="Split left and right" Click="SplitHorizontal" />
                   <MenuItem Header="Split top and bottom" Click="SplitVertical" />
+                  <Separator />
+                  <MenuItem Header="Split local shell (left and right)" Click="SplitLocalHorizontal" />
+                  <MenuItem Header="Split local shell (top and bottom)" Click="SplitLocalVertical" />
+                  <Separator />
                   <MenuItem Header="Toggle Hosts and Snippets panel" Click="ToggleSidePanel" />
                   <MenuItem Header="Toggle SFTP panel" Click="ToggleSftpPanel" />
                   <MenuItem x:Name="ClipboardOption" Header="Allow OSC 52 clipboard writes"

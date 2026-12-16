@@ -61,6 +61,7 @@ public sealed partial class SettingsModal : UserControl
     private static readonly (string Action, string Keys)[] Shortcuts =
     [
         ("Open Command Palette / Quick Connect", "Ctrl+K"),
+        ("Open Local Terminal", "Ctrl+Shift+T"),
         ("Open Settings", "Ctrl+,"),
         ("Switch to Hosts Dashboard", "Ctrl+Shift+H"),
         ("Close Active Session Tab", "Ctrl+W"),
@@ -132,6 +133,7 @@ public sealed partial class SettingsModal : UserControl
         TermLineHeightBox.Text = s.TerminalLineHeight.ToString("0.##");
         ScrollbackBox.Text = s.ScrollbackLines.ToString();
         SelectOption(CursorStyleCombo, CursorOptions, s.CursorStyle);
+        LocalShellOverrideBox.Text = s.LocalShellOverride;
         CopyOnSelectCheck.IsChecked = s.CopyOnSelect;
         RightClickPasteCheck.IsChecked = s.RightClickPaste;
         Osc52Check.IsChecked = s.Osc52Clipboard == "allow_write";
@@ -352,6 +354,7 @@ public sealed partial class SettingsModal : UserControl
         s.TerminalLineHeight = lineHeight;
         s.ScrollbackLines = scrollback;
         s.CursorStyle = (CursorStyleCombo.SelectedItem as Option)?.Value ?? "block";
+        s.LocalShellOverride = LocalShellOverrideBox.Text?.Trim() ?? "";
         s.CopyOnSelect = CopyOnSelectCheck.IsChecked == true;
         s.RightClickPaste = RightClickPasteCheck.IsChecked == true;
         s.Osc52Clipboard = Osc52Check.IsChecked == true ? "allow_write" : "disabled";

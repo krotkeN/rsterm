@@ -951,7 +951,36 @@ pub unsafe extern "C" fn rsterm_vault_list_keychain_json(
     guard(RstermBytes::EMPTY, || unsafe {
         with_vault(handle, |state| {
             let snapshot = state.vault.snapshot()?;
-            let mut identities = discover_local_ssh_keys();
+            let mut identities = Vec::new();
+            let mut seen_paths = std::collections::HashSet::<String>::new();
+            for key in state.vault.registered_keys()? {
+                let norm = key.private_key_path.to_lowercase();
+                if seen_paths.insert(norm) {
+                    identities.push(KeychainIdentityDto {
+                        source: "local_key",
+                        host_id: None,
+                        label: key.name,
+                        detail: if key.fingerprint.is_empty() {
+                            key.private_key_path.clone()
+                        } else {
+                            format!("{} · {}", key.private_key_path, key.fingerprint)
+                        },
+                        auth: "key",
+                        identity_files: vec![key.private_key_path],
+                        has_secret: key.has_passphrase,
+                    });
+                }
+            }
+            for item in discover_local_ssh_keys() {
+                let norm = item
+                    .identity_files
+                    .first()
+                    .map(|p| p.to_lowercase())
+                    .unwrap_or_default();
+                if norm.is_empty() || seen_paths.insert(norm) {
+                    identities.push(item);
+                }
+            }
             for entry in &snapshot.hosts {
                 let host = &entry.value.host;
                 if host.auth == AuthMethod::Agent

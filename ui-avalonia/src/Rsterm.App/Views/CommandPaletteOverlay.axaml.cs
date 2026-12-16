@@ -10,7 +10,7 @@ using Rsterm.Core.Interop;
 
 namespace Rsterm.App.Views;
 
-internal enum PaletteItemKind { Adhoc, Host, Folder, Snippet }
+internal enum PaletteItemKind { Adhoc, LocalShell, Host, Folder, Snippet }
 
 internal sealed record PaletteAction(
     PaletteItemKind Kind,
@@ -108,6 +108,18 @@ public sealed partial class CommandPaletteOverlay : UserControl
                 ForwardAgent: forwardAgent));
         }
 
+        if (raw.Length == 0 ||
+            "local terminal shell bash zsh pwsh powershell cmd".Contains(raw, StringComparison.OrdinalIgnoreCase) ||
+            "local terminal".Contains(raw, StringComparison.OrdinalIgnoreCase) ||
+            "local shell".Contains(raw, StringComparison.OrdinalIgnoreCase))
+        {
+            items.Add(new PaletteAction(
+                PaletteItemKind.LocalShell,
+                "Local Terminal",
+                "Open a local shell pane on this machine (Ctrl+Shift+T)",
+                "Local Shell"));
+        }
+
         foreach (var host in hosts)
         {
             if (raw.Length == 0 ||
@@ -178,6 +190,7 @@ public sealed partial class CommandPaletteOverlay : UserControl
             var iconName = item.Kind switch
             {
                 PaletteItemKind.Adhoc => "ConnectGlyph4",
+                PaletteItemKind.LocalShell => "TerminalGlyph1",
                 PaletteItemKind.Folder => "FolderGlyph",
                 PaletteItemKind.Snippet => "TerminalGlyph1",
                 _ => "ServerGlyph",
@@ -197,7 +210,9 @@ public sealed partial class CommandPaletteOverlay : UserControl
                 Child = new TextBlock { Text = item.Badge, Classes = { "micro" } },
             };
             badge[!Border.BackgroundProperty] = new DynamicResourceExtension(
-                item.Kind == PaletteItemKind.Adhoc ? "accents/success_subtle.Brush" : "accents/primary_subtle.Brush");
+                item.Kind is PaletteItemKind.Adhoc or PaletteItemKind.LocalShell
+                    ? "accents/success_subtle.Brush"
+                    : "accents/primary_subtle.Brush");
 
             var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 10 };
             Grid.SetColumn(stack, 1);

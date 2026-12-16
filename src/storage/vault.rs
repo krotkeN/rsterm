@@ -1351,6 +1351,104 @@ impl Vault {
         )?;
         Ok(())
     }
+
+    fn key_passphrase_secret_name(&self, key_id: &str) -> Result<String> {
+        Ok(format!("key-passphrase-v1:{}:{key_id}", self.device_id()?))
+    }
+
+    pub fn registered_keys(&self) -> Result<Vec<RegisteredKey>> {
+        let payload: Option<Vec<u8>> = self
+            .connection
+            .query_row(
+                "SELECT payload FROM app_settings WHERE key = 'registered_keys'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match payload {
+            Some(bytes) => {
+                let plain = open(&self.cipher, "app_settings:registered_keys", &bytes)?;
+                serde_json::from_slice(&plain).map_err(|_| VaultError::Encoding)
+            }
+            None => Ok(Vec::new()),
+        }
+    }
+
+    pub fn register_key(
+        &mut self,
+        mut entry: RegisteredKey,
+        passphrase: Option<&[u8]>,
+    ) -> Result<RegisteredKey> {
+        let mut keys = self.registered_keys()?;
+        if entry.id.trim().is_empty() {
+            entry.id = random_uuid_v4()?;
+        }
+        let target_norm = entry.private_key_path.to_lowercase();
+        let replaced: Vec<RegisteredKey> = keys
+            .iter()
+            .filter(|k| k.private_key_path.to_lowercase() == target_norm)
+            .cloned()
+            .collect();
+        keys.retain(|k| k.private_key_path.to_lowercase() != target_norm);
+
+        let secret_name = self.key_passphrase_secret_name(&entry.id)?;
+        if let Some(secret) = passphrase.filter(|s| !s.is_empty()) {
+            self.secrets.set(&secret_name, secret)?;
+            entry.has_passphrase = true;
+        } else {
+            let _ = self.secrets.remove(&secret_name);
+            entry.has_passphrase = false;
+        }
+
+        keys.push(entry.clone());
+        keys.sort_by_key(|a| a.name.to_lowercase());
+        let plain = serde_json::to_vec(&keys).map_err(|_| VaultError::Encoding)?;
+        let sealed = seal(&self.cipher, "app_settings:registered_keys", &plain)?;
+        if let Err(err) = self.connection.execute(
+            "INSERT INTO app_settings (key, payload) VALUES ('registered_keys', ?1)
+             ON CONFLICT(key) DO UPDATE SET payload = excluded.payload",
+            [sealed],
+        ) {
+            if entry.has_passphrase {
+                let _ = self.secrets.remove(&secret_name);
+            }
+            return Err(err.into());
+        }
+        for old in replaced {
+            if old.id != entry.id
+                && old.has_passphrase
+                && let Ok(old_name) = self.key_passphrase_secret_name(&old.id)
+            {
+                let _ = self.secrets.remove(&old_name);
+            }
+        }
+        Ok(entry)
+    }
+
+    pub fn load_registered_key_passphrase(&self, private_key_path: &str) -> Result<Option<Secret>> {
+        let target_norm = private_key_path.to_lowercase();
+        let Some(entry) = self
+            .registered_keys()?
+            .into_iter()
+            .find(|k| k.private_key_path.to_lowercase() == target_norm && k.has_passphrase)
+        else {
+            return Ok(None);
+        };
+        let secret_name = self.key_passphrase_secret_name(&entry.id)?;
+        Ok(self.secrets.get(&secret_name)?)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RegisteredKey {
+    pub id: String,
+    pub name: String,
+    pub private_key_path: String,
+    pub public_key_path: String,
+    pub comment: String,
+    pub fingerprint: String,
+    pub has_passphrase: bool,
+    pub created_at_ms: i64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
