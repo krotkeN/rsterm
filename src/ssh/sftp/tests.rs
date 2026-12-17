@@ -100,6 +100,7 @@ async fn mock_subsystem_lists_and_round_trips_a_streamed_file() {
         &sftp,
         2,
         TransferRequest::Download {
+            overwrite: false,
             remote: renamed,
             name: b"renamed.bin".to_vec(),
             local: download.clone(),
@@ -131,6 +132,7 @@ async fn cancelling_a_live_download_removes_the_partial_file_and_preserves_the_d
         &sftp,
         1,
         TransferRequest::Download {
+            overwrite: false,
             remote: home.child("slow.bin").unwrap(),
             name: b"slow.bin".to_vec(),
             local: existing.clone(),
@@ -141,6 +143,7 @@ async fn cancelling_a_live_download_removes_the_partial_file_and_preserves_the_d
         &sftp,
         2,
         TransferRequest::Download {
+            overwrite: false,
             remote: home.child("report.txt").unwrap(),
             name: b"report.txt".to_vec(),
             local: independent.clone(),
@@ -163,6 +166,20 @@ async fn cancelling_a_live_download_removes_the_partial_file_and_preserves_the_d
         finished(&mut fast_events).await.status,
         TransferStatus::Completed
     );
+    let (_collision, mut collision) = start(
+        &sftp,
+        3,
+        TransferRequest::Download {
+            overwrite: false,
+            remote: home.child("report.txt").unwrap(),
+            name: b"report.txt".to_vec(),
+            local: existing.clone(),
+        },
+    );
+    assert_ne!(
+        finished(&mut collision).await.status,
+        TransferStatus::Completed
+    );
     assert_eq!(fs::read(existing).await.unwrap(), b"original file");
     assert_eq!(fs::read(independent).await.unwrap(), b"sftp fixture\r\n");
     let mut listing = fs::read_dir(&local.0).await.unwrap();
@@ -172,7 +189,34 @@ async fn cancelling_a_live_download_removes_the_partial_file_and_preserves_the_d
 }
 
 #[tokio::test]
-async fn upload_directory_recursively_and_overwrite_in_place() {
+async fn rejected_replacement_keeps_original_and_cleans_up_staged_file() {
+    let local = TempDir::new().await;
+    let sftp = session().await;
+    let home = sftp.home().await.unwrap();
+    let target = home.child("report.txt").unwrap();
+    let before = sftp.list(home.clone(), SftpSort::default()).await.unwrap();
+    let (_control, mut events) = start(
+        &sftp,
+        4,
+        TransferRequest::UploadOverwrite {
+            remote: target.clone(),
+            name: "report.txt".into(),
+            contents: b"unsaved".to_vec(),
+        },
+    );
+    assert_ne!(
+        finished(&mut events).await.status,
+        TransferStatus::Completed
+    );
+    let after = sftp.list(home, SftpSort::default()).await.unwrap();
+    assert_eq!(before.entries.len(), after.entries.len());
+    let saved = local.join("saved");
+    sftp.download_for_edit(&target, &saved, 1024).await.unwrap();
+    assert_eq!(fs::read(saved).await.unwrap(), b"sftp fixture\r\n");
+}
+
+#[tokio::test]
+async fn upload_directory_recursively_and_replace_edited_file() {
     let local = TempDir::new().await;
     let sftp = session().await;
     let home = sftp.home().await.unwrap();
@@ -219,7 +263,7 @@ async fn upload_directory_recursively_and_overwrite_in_place() {
     assert_eq!(bytes, b"body{margin:0}".len() as u64);
     assert_eq!(fs::read(&edited_local).await.unwrap(), b"body{margin:0}");
 
-    // Overwrite in place via UploadOverwrite.
+    // Stage an edit and replace the completed file.
     fs::write(&edited_local, b"body{margin:8px;}")
         .await
         .unwrap();
@@ -227,7 +271,7 @@ async fn upload_directory_recursively_and_overwrite_in_place() {
         &sftp,
         11,
         TransferRequest::UploadOverwrite {
-            local: edited_local.clone(),
+            contents: fs::read(&edited_local).await.unwrap(),
             remote: remote_css.clone(),
             name: "app.css".into(),
         },

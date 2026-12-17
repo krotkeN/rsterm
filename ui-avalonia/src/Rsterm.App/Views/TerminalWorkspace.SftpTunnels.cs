@@ -17,31 +17,33 @@ namespace Rsterm.App.Views;
 public sealed partial class TerminalWorkspace
 {
     private readonly DispatcherTimer dockedTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
-    private SftpClient? dockedSftp;
-    private TerminalPaneView? dockedSftpPane;
-    private string dockedSftpDir = "/";
-    private string? lastFollowedCwd;
+    private sealed class DockedSession(SftpClient client)
+    {
+        public SftpClient Client { get; } = client;
+        public SftpTransferStrip Strip { get; } = new();
+        public string Path = "/";
+        public string? LastCwd;
+        public string? Error;
+        public SftpEntryDto[] Entries = [];
+        public int Version;
+        public bool Polling;
+        public bool Loading;
+        public bool Invalidated;
+    }
+
+    private readonly Dictionary<TerminalPaneView, DockedSession> docks = [];
+    private DockedSession? dock;
+    internal SftpClient? ActiveSftp => dock?.Client;
+    private string dockedSftpDir => dock?.Path ?? "/";
     private bool followCwd = true;
-    private bool dockedSftpLoading;
     private string dockedDoubleClickAction = "download";
     private string dockedEditorCommand = "";
     private bool dockedShowHidden;
-    private SftpEntryDto[] dockedEntries = [];
 
     private void InitializeDockedSftpAndTunnels()
     {
         dockedTimer.Tick += (_, _) => PollDockedSftpAndTunnels();
         dockedTimer.Start();
-
-        DockedTransferStrip.CancelTransferRequested += id => dockedSftp?.CancelTransfer(id);
-        DockedTransferStrip.RetryEditRequested += id =>
-        {
-            try { dockedSftp?.RetryEdit(id); } catch { }
-        };
-        DockedTransferStrip.StopEditRequested += id =>
-        {
-            try { dockedSftp?.StopEdit(id); DockedTransferStrip.RemoveEdit(id); } catch { }
-        };
 
         SftpPanel.AddHandler(DragDrop.DragOverEvent, OnDockedSftpDragOver);
         SftpPanel.AddHandler(DragDrop.DragLeaveEvent, (_, _) => DockedDropOverlay.IsVisible = false);
@@ -50,6 +52,9 @@ public sealed partial class TerminalWorkspace
 
     internal void ApplySftpSettings(AppSettingsDto settings)
     {
+        SideMode.IsVisible = settings.HostNavigationMode != "hosts_tab_only";
+        if (!SideMode.IsVisible && hostMode) SetSideMode(false);
+        if (settings.HostNavigationMode == "sidebar_only" && !hostMode) SetSideMode(true);
         followCwd = settings.Osc7FollowSftp;
         FollowCwdBtn.Classes.Set("selected", followCwd);
         dockedDoubleClickAction = settings.SftpDoubleClickAction;
@@ -65,96 +70,133 @@ public sealed partial class TerminalWorkspace
     internal void SyncDockedSftpToActivePane()
     {
         var active = tree.Active;
-        if (active.Target.IsLocal)
+        if (active.Target.IsLocal || !active.IsConnected)
         {
-            if (dockedSftpPane is not null)
-                DetachDockedSftp();
-            SftpPath.Text = active.Cwd ?? "Local shell";
-            RenderDockedSftpEmpty("SFTP is available for SSH sessions only.");
-            return;
-        }
-        if (!active.IsConnected)
-        {
-            if (dockedSftpPane is not null)
-                DetachDockedSftp();
-            SftpPath.Text = active.Cwd ?? "Waiting for SSH session…";
-            RenderDockedSftpEmpty("Connect to an SSH session to browse files.");
+            dock = null;
+            TransferHost.Content = null;
+            SftpPath.Text = active.Cwd ?? (active.Target.IsLocal ? "Local shell" : "Waiting for SSH session…");
+            RenderDockedSftpEmpty(active.Target.IsLocal ? "SFTP is available for SSH sessions only." : "Connect to an SSH session to browse files.");
             return;
         }
 
-        if (!ReferenceEquals(dockedSftpPane, active) || dockedSftp is null || dockedSftp.IsClosed)
+        if (!docks.TryGetValue(active, out var state))
         {
-            DetachDockedSftp();
-            try
-            {
-                dockedSftp = active.Session.OpenSftp();
-                dockedSftpPane = active;
-                lastFollowedCwd = active.Cwd;
-                _ = LoadDockedSftpDirAsync(followCwd && !string.IsNullOrWhiteSpace(active.Cwd) ? active.Cwd : null);
-            }
+            try { state = new DockedSession(active.Session.OpenSftp()); }
             catch (VaultException error)
             {
+                dock = null;
+                TransferHost.Content = null;
                 RenderDockedSftpEmpty(error.Message);
+                return;
             }
-            return;
+            docks.Add(active, state);
+            state.Strip.CancelTransferRequested += id => RunDockedAction(state, () => state.Client.CancelTransfer(id));
+            state.Strip.RetryEditRequested += id => RunDockedAction(state, () => state.Client.RetryEdit(id));
+            state.Strip.StopEditRequested += id => RunDockedAction(state, () => state.Client.StopEdit(id), () => state.Strip.RemoveEdit(id));
         }
-
-        if (followCwd && !string.IsNullOrWhiteSpace(active.Cwd) && active.Cwd != lastFollowedCwd)
+        if (dock != state)
         {
-            lastFollowedCwd = active.Cwd;
-            _ = LoadDockedSftpDirAsync(active.Cwd);
+            dock = state;
+            TransferHost.Content = state.Strip;
+            SftpPath.Text = state.Error ?? state.Path;
+            ToolTip.SetTip(SftpPath, SftpPath.Text);
+            RenderDockedSftpRows();
+        }
+        if (followCwd && !string.IsNullOrWhiteSpace(active.Cwd) && active.Cwd != state.LastCwd)
+        {
+            state.LastCwd = active.Cwd;
+            _ = LoadDockedSftpDirAsync(SftpHelpers.EscapeRemotePath(active.Cwd));
+        }
+        else if (state.Version == 0 || state.Invalidated)
+            _ = LoadDockedSftpDirAsync(state.Version == 0 ? null : state.Path);
+    }
+
+    private void ReleaseDock(TerminalPaneView pane)
+    {
+        if (!docks.Remove(pane, out var state)) return;
+        if (dock == state)
+        {
+            dock = null;
+            TransferHost.Content = null;
+        }
+        state.Client.Dispose();
+    }
+
+    private void ReportDockedError(DockedSession state, Exception error)
+    {
+        if (disposed || state.Client.IsClosed) return;
+        state.Error = error.Message;
+        if (dock == state)
+        {
+            SftpPath.Text = error.Message;
+            ToolTip.SetTip(SftpPath, error.Message);
         }
     }
 
-    private void DetachDockedSftp()
+    private async void RunDockedAction(DockedSession state, Action operation, Action? completed = null)
     {
-        dockedSftp?.Dispose();
-        dockedSftp = null;
-        dockedSftpPane = null;
-        dockedEntries = [];
-        lastFollowedCwd = null;
-        DockedTransferStrip.Reset();
+        try
+        {
+            await Task.Run(operation);
+            if (!disposed && !state.Client.IsClosed) completed?.Invoke();
+        }
+        catch (Exception error) { ReportDockedError(state, error); }
     }
 
     private void PollDockedSftpAndTunnels()
     {
-        if (disposed)
-            return;
-        if (dockedSftp is { IsClosed: false } active)
+        if (disposed) return;
+        foreach (var state in docks.Values)
+            if (!state.Polling) PollDocked(state);
+        UpdateTunnelsBadge();
+    }
+
+    private async void PollDocked(DockedSession state)
+    {
+        state.Polling = true;
+        try
         {
-            foreach (var ev in active.PollEvents())
+            var events = await Task.Run(state.Client.PollEvents);
+            if (disposed || state.Client.IsClosed) return;
+            foreach (var ev in events)
             {
                 if (ev.Kind is "transferProgress" or "editStatus")
-                    DockedTransferStrip.ApplyEvent(ev);
-                else if (ev.Kind == "directoryInvalidated" && (ev.Path == dockedSftpDir || string.IsNullOrEmpty(ev.Path)))
-                    _ = LoadDockedSftpDirAsync(dockedSftpDir);
+                    state.Strip.ApplyEvent(ev);
+                else if (ev.Kind == "directoryInvalidated" && (ev.Path == state.Path || string.IsNullOrEmpty(ev.Path)))
+                    state.Invalidated = true;
             }
+            if (dock == state && state.Invalidated && !state.Loading)
+                await LoadDockedSftpDirAsync(state.Path);
         }
-        UpdateTunnelsBadge();
+        catch (Exception error) { ReportDockedError(state, error); }
+        finally { state.Polling = false; }
     }
 
     private async Task LoadDockedSftpDirAsync(string? path)
     {
-        if (dockedSftpLoading || dockedSftp is not { IsClosed: false } active)
-            return;
-        dockedSftpLoading = true;
+        if (dock is not { } state) return;
+        var version = ++state.Version;
+        state.Invalidated = false;
+        state.Loading = true;
         try
         {
-            var listing = await Task.Run(() => active.ListDir(path));
-            if (disposed || !ReferenceEquals(active, dockedSftp))
-                return;
-            dockedSftpDir = listing.Path;
-            dockedEntries = listing.Entries;
-            SftpPath.Text = dockedSftpDir;
+            var listing = await Task.Run(() => state.Client.ListDir(path));
+            if (disposed || state.Client.IsClosed || version != state.Version) return;
+            state.Path = listing.Path;
+            state.Entries = listing.Entries;
+            state.Error = null;
+            if (dock != state) return;
+            SftpPath.Text = listing.Path;
+            ToolTip.SetTip(SftpPath, listing.Path);
             RenderDockedSftpRows();
         }
-        catch (VaultException error)
+        catch (Exception error)
         {
-            RenderDockedSftpEmpty(error.Message);
+            if (version == state.Version) ReportDockedError(state, error);
         }
         finally
         {
-            dockedSftpLoading = false;
+            if (version == state.Version) state.Loading = false;
         }
     }
 
@@ -173,9 +215,9 @@ public sealed partial class TerminalWorkspace
     private void RenderDockedSftpRows()
     {
         DockedSftpRows.Children.Clear();
-        if (dockedSftp is null)
+        if (dock is not { } state)
             return;
-        var sorted = SftpHelpers.SortEntries(dockedEntries, SftpSortColumn.Name, descending: false, dockedShowHidden);
+        var sorted = SftpHelpers.SortEntries(state.Entries, SftpSortColumn.Name, descending: false, dockedShowHidden);
         if (sorted.Length == 0)
         {
             RenderDockedSftpEmpty("Empty directory.");
@@ -214,14 +256,16 @@ public sealed partial class TerminalWorkspace
             var del = new MenuItem { Header = "Delete" };
             del.Click += async (_, _) =>
             {
-                if (dockedSftp is { IsClosed: false } active)
+                if (dock == state && ActiveSftp is { IsClosed: false } active &&
+                    await SftpBrowserView.ConfirmAsync(this, "Delete Remote Item", $"Permanently delete {entry.Path}?"))
                 {
                     try
                     {
                         await Task.Run(() => active.Delete(entry.Path, recursive: entry.IsDirectory));
-                        await LoadDockedSftpDirAsync(dockedSftpDir);
+                        if (dock == state) await LoadDockedSftpDirAsync(state.Path);
+                        else state.Invalidated = true;
                     }
-                    catch { }
+                    catch (Exception error) { ReportDockedError(state, error); }
                 }
             };
             menu.Items.Add(copyPath);
@@ -257,14 +301,15 @@ public sealed partial class TerminalWorkspace
         FollowCwdBtn.Classes.Set("selected", followCwd);
         if (followCwd && !string.IsNullOrWhiteSpace(tree.Active.Cwd))
         {
-            lastFollowedCwd = tree.Active.Cwd;
-            _ = LoadDockedSftpDirAsync(tree.Active.Cwd);
+            if (dock is null) return;
+            dock.LastCwd = tree.Active.Cwd;
+            _ = LoadDockedSftpDirAsync(SftpHelpers.EscapeRemotePath(tree.Active.Cwd));
         }
     }
 
     private void DockedSftpUp(object? sender, RoutedEventArgs e)
     {
-        if (dockedSftp is null) return;
+        if (ActiveSftp is null) return;
         followCwd = false;
         FollowCwdBtn.Classes.Set("selected", false);
         _ = LoadDockedSftpDirAsync(SftpHelpers.ParentRemotePath(dockedSftpDir));
@@ -274,7 +319,7 @@ public sealed partial class TerminalWorkspace
 
     private async void UploadDockedSftp(object? sender, RoutedEventArgs e)
     {
-        if (dockedSftp is not { IsClosed: false } active || TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage)
+        if (ActiveSftp is not { IsClosed: false } active || TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage)
             return;
         var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions { Title = "Upload files", AllowMultiple = true });
         var paths = files.Select(f => f.TryGetLocalPath()).Where(p => !string.IsNullOrWhiteSpace(p)).Cast<string>().ToArray();
@@ -284,7 +329,7 @@ public sealed partial class TerminalWorkspace
 
     private void OnDockedSftpDragOver(object? sender, DragEventArgs e)
     {
-        if (dockedSftp is not { IsClosed: false }) return;
+        if (ActiveSftp is not { IsClosed: false }) return;
         if (e.DataTransfer.TryGetFiles() is { Length: > 0 })
         {
             e.DragEffects = DragDropEffects.Copy;
@@ -297,7 +342,7 @@ public sealed partial class TerminalWorkspace
     private void OnDockedSftpDrop(object? sender, DragEventArgs e)
     {
         DockedDropOverlay.IsVisible = false;
-        if (dockedSftp is not { IsClosed: false } active) return;
+        if (ActiveSftp is not { IsClosed: false } active) return;
         if (e.DataTransfer.TryGetFiles() is { Length: > 0 } files)
         {
             var paths = files.Select(f => f.TryGetLocalPath()).Where(p => !string.IsNullOrWhiteSpace(p)).Cast<string>().ToArray();
@@ -306,40 +351,46 @@ public sealed partial class TerminalWorkspace
         }
     }
 
-    private void EnqueueDockedUpload(SftpClient active, string[] paths)
+    private async void EnqueueDockedUpload(SftpClient active, string[] paths)
     {
+        if (dock is not { } state || state.Client != active) return;
+        var directory = state.Path;
         try
         {
-            foreach (var started in active.UploadPaths(paths, dockedSftpDir))
-                DockedTransferStrip.RegisterTransfer(started.Id, started.Name, started.Direction);
+            var started = await Task.Run(() => active.UploadPaths(paths, directory));
+            if (disposed || active.IsClosed) return;
+            foreach (var transfer in started)
+                state.Strip.RegisterTransfer(transfer.Id, transfer.Name, transfer.Direction);
         }
-        catch { }
+        catch (Exception error) { ReportDockedError(state, error); }
     }
 
     private async Task DownloadDockedFileAsync(SftpEntryDto entry)
     {
-        if (dockedSftp is not { IsClosed: false } active || TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage)
-            return;
-        var target = await storage.SaveFilePickerAsync(new FilePickerSaveOptions { Title = "Download file", SuggestedFileName = entry.Name });
-        var dest = target?.TryGetLocalPath();
-        if (string.IsNullOrWhiteSpace(dest)) return;
+        if (dock is not { } state || TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage) return;
         try
         {
-            var id = active.Download(entry.Path, dest);
-            DockedTransferStrip.RegisterTransfer(id, entry.Name, "download");
+            var target = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "Download file", SuggestedFileName = entry.Name, ShowOverwritePrompt = true,
+            });
+            var dest = target?.TryGetLocalPath();
+            if (string.IsNullOrWhiteSpace(dest) || disposed || dock != state) return;
+            var id = await Task.Run(() => state.Client.Download(entry.Path, dest, overwrite: true));
+            if (!disposed && !state.Client.IsClosed) state.Strip.RegisterTransfer(id, entry.Name, "download");
         }
-        catch { }
+        catch (Exception error) { ReportDockedError(state, error); }
     }
 
-    private void EditDockedFileLocally(SftpEntryDto entry)
+    private async void EditDockedFileLocally(SftpEntryDto entry)
     {
-        if (dockedSftp is not { IsClosed: false } active) return;
+        if (dock is not { } state) return;
         try
         {
-            var started = active.EditLocally(entry.Path, dockedEditorCommand);
-            DockedTransferStrip.RegisterEdit(started);
+            var started = await Task.Run(() => state.Client.EditLocally(entry.Path, dockedEditorCommand));
+            if (!disposed && !state.Client.IsClosed) state.Strip.RegisterEdit(started);
         }
-        catch { }
+        catch (Exception error) { ReportDockedError(state, error); }
     }
 
     // ==================== Live Port Forwarding Popover ====================
@@ -362,7 +413,11 @@ public sealed partial class TerminalWorkspace
             var running = active.Count(f => f.State is "active" or "starting");
             TunnelsButton.Content = running == 1 ? "Tunnels: 1 active" : $"Tunnels: {running}";
         }
-        catch { }
+        catch (VaultException error)
+        {
+            TunnelsButton.Content = "Tunnels unavailable";
+            ToolTip.SetTip(TunnelsButton, error.Message);
+        }
     }
 
     private void OpenTunnelsPopover(object? sender, RoutedEventArgs e) => PopulateTunnelsFlyout();
@@ -393,7 +448,13 @@ public sealed partial class TerminalWorkspace
         }
 
         ActiveForwardDto[] activeForwards = [];
-        try { activeForwards = tree.Active.Session.ListActiveForwards(); } catch { }
+        try { activeForwards = tree.Active.Session.ListActiveForwards(); }
+        catch (VaultException error)
+        {
+            TunnelErrorText.Text = error.Message;
+            TunnelErrorText.IsVisible = true;
+            return;
+        }
         TunnelsFlyoutSummary.Text = $"{activeForwards.Count(f => f.State == "active")} active";
 
         if (activeForwards.Length == 0)
@@ -437,7 +498,12 @@ public sealed partial class TerminalWorkspace
             using var vault = VaultClient.Open();
             savedRules = vault.ListForwards();
         }
-        catch { }
+        catch (VaultException error)
+        {
+            TunnelErrorText.Text = error.Message;
+            TunnelErrorText.IsVisible = true;
+            return;
+        }
 
         var applicable = savedRules.Where(r => r.HostId is null || r.HostId == tree.Active.Target.HostId).ToArray();
         if (applicable.Length == 0)

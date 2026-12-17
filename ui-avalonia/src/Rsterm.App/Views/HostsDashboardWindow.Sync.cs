@@ -159,16 +159,19 @@ public sealed partial class HostsDashboardWindow
     private async Task RefreshAfterSyncAsync(bool settingsUpdated)
     {
         await ReloadDashboardAndSubViewsAsync();
-        SyncSnippetsToTerminals();
+        await RefreshPaletteSnippetsAsync();
         if (settingsUpdated)
         {
             var refreshed = LoadSettingsBundle();
             cachedSettings = refreshed;
             var s = refreshed.Settings;
-            if (!themePreviewChosen && !useSystemTheme)
-                SetTheme(s.Theme == "light" ? Avalonia.Styling.ThemeVariant.Light : Avalonia.Styling.ThemeVariant.Dark);
-            model.IsList = s.HostsPageLayout == "list";
-            HostsTab.IsVisible = s.HostNavigationMode != "sidebar_only";
+            ApplyDashboardSettings(s);
+            terminalFontSize = s.FontSize;
+            foreach (var tab in terminals)
+            {
+                tab.Workspace.ApplyAppearance(s, ResolveTerminalThemeOverride(refreshed));
+                tab.Workspace.ApplySftpSettings(s);
+            }
             SftpSectionPanel.ApplySettings(s);
         }
     }

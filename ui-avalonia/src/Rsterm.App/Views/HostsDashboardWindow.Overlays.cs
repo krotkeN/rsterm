@@ -15,34 +15,57 @@ public sealed partial class HostsDashboardWindow
     private readonly NavigationHistory<VaultSection> sectionHistory = new();
     private VaultSection activeSection = VaultSection.Hosts;
     private SettingsBundleDto? cachedSettings;
-    private bool useSystemTheme;
     private TerminalWorkspace? snippetTargetWorkspace;
 
-    private void InitializePassA3a()
+    private SavedSnippet[] paletteSnippets = [];
+    private IInputElement? previousFocus;
+
+    private void ShowOverlay(Control overlay)
+    {
+        previousFocus = FocusManager?.GetFocusedElement();
+        overlay.IsVisible = true;
+        // A newly visible subtree must be laid out before Avalonia can focus its inputs.
+        overlay.UpdateLayout();
+    }
+
+    private void HideOverlay(Control overlay)
+    {
+        overlay.IsVisible = false;
+        if (previousFocus?.Focus() != true)
+        {
+            if (activeTerminal is { } terminal)
+                terminal.FocusTerminal();
+            else
+                HostsTab.Focus();
+        }
+        previousFocus = null;
+    }
+
+    private void InitializeOverlays()
     {
         AddHandler(HostCard.ActionRequestedEvent, HostActionRequested);
         PointerPressed += OnWindowPointerPressed;
 
-        HostEditorOverlay.Cancelled += () => HostEditorOverlay.IsVisible = false;
+        HostEditorOverlay.Cancelled += () => HideOverlay(HostEditorOverlay);
         HostEditorOverlay.Saved += async _ =>
         {
-            HostEditorOverlay.IsVisible = false;
+            HideOverlay(HostEditorOverlay);
             StatusFeedback.Text = "Saved host to encrypted vault.";
             await ReloadDashboardAndSubViewsAsync();
             NotifyVaultMutatedForAutoSync();
         };
         HostEditorOverlay.Deleted += async _ =>
         {
-            HostEditorOverlay.IsVisible = false;
+            HideOverlay(HostEditorOverlay);
             StatusFeedback.Text = "Deleted host.";
             await ReloadDashboardAndSubViewsAsync();
             NotifyVaultMutatedForAutoSync();
         };
 
-        FolderEditorOverlay.Cancelled += () => FolderEditorOverlay.IsVisible = false;
+        FolderEditorOverlay.Cancelled += () => HideOverlay(FolderEditorOverlay);
         FolderEditorOverlay.Saved += async () =>
         {
-            FolderEditorOverlay.IsVisible = false;
+            HideOverlay(FolderEditorOverlay);
             StatusFeedback.Text = "Saved folder defaults.";
             await ReloadDashboardAndSubViewsAsync();
             NotifyVaultMutatedForAutoSync();
@@ -51,18 +74,14 @@ public sealed partial class HostsDashboardWindow
         PaletteOverlay.Closed += CloseCommandPalette;
         PaletteOverlay.Executed += ExecutePaletteAction;
 
-        SnippetPromptOverlay.Cancelled += () =>
-        {
-            SnippetPromptOverlay.IsVisible = false;
-            snippetTargetWorkspace?.FocusTerminal();
-        };
+        SnippetPromptOverlay.Cancelled += () => HideOverlay(SnippetPromptOverlay);
         SnippetPromptOverlay.Submitted += (rendered, execute) =>
         {
-            SnippetPromptOverlay.IsVisible = false;
+            HideOverlay(SnippetPromptOverlay);
             DispatchResolvedSnippet(rendered, execute);
         };
 
-        SettingsOverlay.Closed += () => SettingsOverlay.IsVisible = false;
+        SettingsOverlay.Closed += () => HideOverlay(SettingsOverlay);
         SettingsOverlay.SettingsSaved += ApplySettingsLive;
 
         KeychainSectionPanel.EditHostRequested += OpenEditHostById;
@@ -74,17 +93,12 @@ public sealed partial class HostsDashboardWindow
         SnippetsSectionPanel.RunRequested += snippet => TriggerSnippet(snippet, activeTerminal ?? lastTerminal);
         SnippetsSectionPanel.SnippetsChanged += () =>
         {
-            SyncSnippetsToTerminals();
+            SyncSnippetsToTerminals(SnippetsSectionPanel.CurrentSnippets);
             NotifyVaultMutatedForAutoSync();
         };
         ForwardsSectionPanel.ResolveLiveTunnel = FindLiveTunnelForRule;
         ForwardsSectionPanel.ToggleLiveRequested += ToggleLiveTunnelForRule;
         ForwardsSectionPanel.ForwardsChanged += NotifyVaultMutatedForAutoSync;
-
-        var shortcut = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
-        AddShortcut(Key.OemComma, shortcut, () => OpenSettings());
-        AddShortcut(Key.Left, KeyModifiers.Alt, NavigateVaultBack);
-        AddShortcut(Key.Right, KeyModifiers.Alt, NavigateVaultForward);
     }
 
     private void OnWindowPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -110,18 +124,16 @@ public sealed partial class HostsDashboardWindow
 
     private void NavigateVaultSection(VaultSection next, bool recordHistory = true)
     {
-        ShowHosts();
         if (recordHistory)
             sectionHistory.Visit(activeSection, next);
         activeSection = next;
+        ShowHosts();
 
         NavHosts.Classes.Set("selected", next == VaultSection.Hosts);
         NavSftp.Classes.Set("selected", next == VaultSection.Sftp);
         NavKeychain.Classes.Set("selected", next == VaultSection.Keychain);
         NavForwards.Classes.Set("selected", next == VaultSection.Forwards);
         NavSnippets.Classes.Set("selected", next == VaultSection.Snippets);
-        HostsTab.Classes.Set("selected", activeTerminal is null && next != VaultSection.Sftp);
-        SftpTab.Classes.Set("selected", activeTerminal is null && next == VaultSection.Sftp);
 
         HostsSectionPanel.IsVisible = next == VaultSection.Hosts;
         SftpSectionPanel.IsVisible = next == VaultSection.Sftp;
@@ -129,14 +141,6 @@ public sealed partial class HostsDashboardWindow
         ForwardsSectionPanel.IsVisible = next == VaultSection.Forwards;
         SnippetsSectionPanel.IsVisible = next == VaultSection.Snippets;
 
-        Title = next switch
-        {
-            VaultSection.Sftp => "rsterm — SFTP Browser",
-            VaultSection.Keychain => "rsterm — Keychain",
-            VaultSection.Forwards => "rsterm — Port Forwards",
-            VaultSection.Snippets => "rsterm — Snippets",
-            _ => "rsterm — Hosts",
-        };
 
         switch (next)
         {
@@ -154,6 +158,15 @@ public sealed partial class HostsDashboardWindow
                 break;
         }
     }
+
+    private static string DashboardTitle(VaultSection section) => section switch
+    {
+        VaultSection.Sftp => "rsterm — SFTP Browser",
+        VaultSection.Keychain => "rsterm — Keychain",
+        VaultSection.Forwards => "rsterm — Port Forwards",
+        VaultSection.Snippets => "rsterm — Snippets",
+        _ => "rsterm — Hosts",
+    };
 
     private void NavigateVaultBack()
     {
@@ -191,8 +204,8 @@ public sealed partial class HostsDashboardWindow
     {
         var bundle = LoadSettingsBundle();
         var initialFolder = model.SelectedFolder.FolderId.HasValue ? model.SelectedFolder.Label : null;
-        HostEditorOverlay.OpenCreate(model.SavedHosts, bundle.AvailableThemes, initialFolder);
-        HostEditorOverlay.IsVisible = true;
+        ShowOverlay(HostEditorOverlay);
+        HostEditorOverlay.OpenCreate(model.SavedHosts, bundle.AvailableThemes, initialFolder, bundle.Settings.DefaultSshPort);
     }
 
     private void OpenEditHostById(string hostId)
@@ -203,8 +216,8 @@ public sealed partial class HostsDashboardWindow
             var detail = vault.GetHost(hostId);
             var bundle = vault.GetSettings();
             cachedSettings = bundle;
+            ShowOverlay(HostEditorOverlay);
             HostEditorOverlay.OpenEdit(detail, model.SavedHosts, bundle.AvailableThemes);
-            HostEditorOverlay.IsVisible = true;
         }
         catch (VaultException error)
         {
@@ -271,8 +284,8 @@ public sealed partial class HostsDashboardWindow
                 return;
             var bundle = vault.GetSettings();
             cachedSettings = bundle;
+            ShowOverlay(FolderEditorOverlay);
             FolderEditorOverlay.Open(target, model.SavedHosts, bundle.AvailableThemes);
-            FolderEditorOverlay.IsVisible = true;
         }
         catch (VaultException error)
         {
@@ -324,39 +337,21 @@ public sealed partial class HostsDashboardWindow
             CloseCommandPalette();
             return;
         }
-        SavedSnippet[] snippets;
-        try
-        {
-            using var vault = VaultClient.Open();
-            snippets = vault.ListSnippets();
-        }
-        catch (VaultException)
-        {
-            snippets = SnippetsSectionPanel.CurrentSnippets;
-        }
-        PaletteOverlay.Open(model.SavedHosts, model.Folders, snippets);
-        PaletteOverlay.IsVisible = true;
+        ShowOverlay(PaletteOverlay);
+        PaletteOverlay.Open(model.SavedHosts, model.Folders, paletteSnippets);
     }
 
-    private void CloseCommandPalette()
-    {
-        PaletteOverlay.IsVisible = false;
-        if (activeTerminal is { } terminal)
-            terminal.FocusTerminal();
-    }
+    private void CloseCommandPalette() => HideOverlay(PaletteOverlay);
 
     private async void ExecutePaletteAction(PaletteAction action, bool split)
     {
-        PaletteOverlay.IsVisible = false;
+        HideOverlay(PaletteOverlay);
         switch (action.Kind)
         {
             case PaletteItemKind.Adhoc when action.AdhocDestination is { } destination:
             {
-                var at = destination.IndexOf('@');
-                var host = at >= 0 ? destination[(at + 1)..] : destination;
-                var user = at >= 0 ? destination[..at] : null;
                 await OpenTerminalAsync(
-                    new TerminalTarget(destination, host, user, ForwardAgent: action.ForwardAgent),
+                    AdhocTarget(destination, action.ForwardAgent),
                     split ? (activeTerminal ?? lastTerminal) : null,
                     SplitAxis.Vertical);
                 break;
@@ -383,8 +378,8 @@ public sealed partial class HostsDashboardWindow
         var vars = VaultClient.ParseSnippetVariables(snippet.Command);
         if (vars.Length > 0)
         {
+            ShowOverlay(SnippetPromptOverlay);
             SnippetPromptOverlay.Open(snippet, vars);
-            SnippetPromptOverlay.IsVisible = true;
             return;
         }
         var rendered = VaultClient.RenderSnippetTemplate(snippet.Command, new Dictionary<string, string>());
@@ -406,34 +401,47 @@ public sealed partial class HostsDashboardWindow
         }
     }
 
-    private void SyncSnippetsToTerminals()
+    private async Task RefreshPaletteSnippetsAsync()
     {
-        var current = SnippetsSectionPanel.CurrentSnippets;
+        try
+        {
+            var snippets = await Task.Run(() =>
+            {
+                using var vault = VaultClient.Open();
+                return vault.ListSnippets();
+            });
+            if (!windowClosed)
+                SyncSnippetsToTerminals(snippets);
+        }
+        catch (VaultException) { /* Keep the last available list. */ }
+    }
+
+    private void SyncSnippetsToTerminals(SavedSnippet[] current)
+    {
+        paletteSnippets = current;
         foreach (var tab in terminals)
             tab.Workspace.UpdateSnippets(current);
     }
 
+    private void OpenAppearanceClick(object? sender, RoutedEventArgs e) => OpenSettings("Appearance");
     private void OpenSettingsClick(object? sender, RoutedEventArgs e) => OpenSettings();
 
     private void OpenSettings(string initialCategory = "General")
     {
         var bundle = LoadSettingsBundle();
-        SettingsOverlay.Open(bundle, useSystemTheme, initialCategory);
-        SettingsOverlay.IsVisible = true;
+        ShowOverlay(SettingsOverlay);
+        SettingsOverlay.Open(bundle, initialCategory);
     }
 
-    private void ApplySettingsLive(SettingsBundleDto updated, bool systemTheme)
+    private void ApplyDashboardSettings(AppSettingsDto s)
     {
-        cachedSettings = updated;
-        useSystemTheme = systemTheme;
-        themePreviewChosen = true;
-        var s = updated.Settings;
-
-        if (systemTheme)
-            SetTheme(ThemeVariant.Default);
-        else
-            SetTheme(s.Theme == "light" ? ThemeVariant.Light : ThemeVariant.Dark);
-
+        if (!themePreviewChosen)
+            SetTheme(s.UsesSystemTheme(linux != null) ? ThemeVariant.Default
+                : s.Theme == "light" ? ThemeVariant.Light : ThemeVariant.Dark);
+        if (linux != null) ApplyLinuxAppearance(linux, s);
+        FontSize = s.UiFontSize;
+        Resources["DashboardBodySize"] = (double)s.UiFontSize;
+        Resources["DashboardCaptionSize"] = Math.Max(10d, s.UiFontSize - 1);
         model.IsList = s.HostsPageLayout == "list";
         model.Sort = s.HostsPageSort switch
         {
@@ -442,14 +450,24 @@ public sealed partial class HostsDashboardWindow
             "name" => HostSort.Name,
             _ => HostSort.SavedOrder,
         };
+        SortButton.Content = model.Sort == HostSort.SavedOrder ? "Sort" : $"Sort: {model.Sort}";
         HostsTab.IsVisible = s.HostNavigationMode != "sidebar_only";
+    }
+
+    internal void ApplySettingsLive(SettingsBundleDto updated)
+    {
+        cachedSettings = updated;
+        themePreviewChosen = false;
+        var s = updated.Settings;
+
+        ApplyDashboardSettings(s);
 
         terminalFontSize = s.FontSize;
         var resolvedTheme = ResolveTerminalThemeOverride(updated);
         SftpSectionPanel.ApplySettings(s);
         foreach (var tab in terminals)
         {
-            tab.Workspace.ApplyAppearance(s.FontSize, s.TerminalLineHeight, resolvedTheme);
+            tab.Workspace.ApplyAppearance(s, resolvedTheme);
             tab.Workspace.ApplySftpSettings(s);
         }
         StatusFeedback.Text = "Saved settings.";

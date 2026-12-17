@@ -191,6 +191,13 @@ public sealed unsafe class VaultClient : IDisposable
     public void DeleteForward(long forwardId) => WithHandle(raw =>
         NativeMethods.rsterm_vault_delete_forward((RstermVaultHandle*)raw, forwardId) ? true : throw ReadError());
 
+    public void SaveLastView(bool hostsPage) => WithHandle(raw =>
+        NativeMethods.rsterm_vault_save_last_view((RstermVaultHandle*)raw, hostsPage) ? true : throw ReadError());
+
+    public void MarkConnected(string hostId) => WithHandle(raw =>
+        NativeMethods.rsterm_vault_mark_connected((RstermVaultHandle*)raw, long.Parse(hostId, System.Globalization.CultureInfo.InvariantCulture),
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) ? true : throw ReadError());
+
     public SettingsBundleDto GetSettings() => ReadJson(
         raw => NativeMethods.rsterm_vault_get_settings_json(raw),
         VaultCrudJsonContext.Default.SettingsBundleDto);

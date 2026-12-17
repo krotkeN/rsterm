@@ -34,6 +34,8 @@ public sealed partial class SftpTransferStrip : UserControl
         public string Message { get; set; } = "";
     }
 
+    private bool compact;
+    private bool renderQueued;
     private readonly Dictionary<ulong, TransferItem> transfers = [];
     private readonly Dictionary<ulong, EditItem> edits = [];
 
@@ -44,16 +46,26 @@ public sealed partial class SftpTransferStrip : UserControl
     public SftpTransferStrip()
     {
         InitializeComponent();
+        SizeChanged += (_, e) =>
+        {
+            var next = e.NewSize.Width < 540;
+            if (next == compact) return;
+            compact = next;
+            Render();
+        };
     }
 
     internal void RegisterTransfer(ulong id, string name, string direction)
     {
+        // A fast native transfer may already have reported completion before the queue call returns.
+        if (transfers.ContainsKey(id)) return;
         transfers[id] = new TransferItem { Id = id, Name = name, Direction = direction, Status = "queued" };
         Render();
     }
 
     internal void RegisterEdit(StartedEditDto started)
     {
+        if (edits.ContainsKey(started.EditId)) return;
         edits[started.EditId] = new EditItem
         {
             EditId = started.EditId,
@@ -123,12 +135,25 @@ public sealed partial class SftpTransferStrip : UserControl
 
     private void Render()
     {
+        if (renderQueued) return;
+        renderQueued = true;
+        Avalonia.Threading.Dispatcher.UIThread.Post(RenderRows, Avalonia.Threading.DispatcherPriority.Render);
+    }
+
+    private void RenderRows()
+    {
+        renderQueued = false;
         EditsList.Children.Clear();
         TransfersList.Children.Clear();
 
         foreach (var edit in edits.Values.OrderBy(e => e.EditId))
         {
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 8 };
+            var grid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions(compact ? "Auto,*" : "Auto,*,Auto"),
+                RowDefinitions = new RowDefinitions(compact ? "Auto,Auto" : "Auto"),
+                ColumnSpacing = 8, RowSpacing = 4,
+            };
             var badge = new Border
             {
                 Padding = new Thickness(7, 2),
@@ -162,6 +187,7 @@ public sealed partial class SftpTransferStrip : UserControl
                 TextTrimming = TextTrimming.CharacterEllipsis,
             };
 
+            ToolTip.SetTip(info, $"{edit.Message}\n{edit.LocalPath}");
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
             if (edit.Status == "failed")
             {
@@ -171,7 +197,7 @@ public sealed partial class SftpTransferStrip : UserControl
             }
             if (!string.IsNullOrWhiteSpace(edit.LocalPath))
             {
-                var reveal = new ActionButton { Content = "Reveal Local Copy", Classes = { "quiet" }, Height = 24, FontSize = 11 };
+                var reveal = new ActionButton { Content = compact ? "Reveal" : "Reveal Local Copy", Classes = { "quiet" }, Height = 24, FontSize = 11 };
                 reveal.Click += (_, _) => RevealLocalFile(edit.LocalPath);
                 actions.Children.Add(reveal);
             }
@@ -180,7 +206,12 @@ public sealed partial class SftpTransferStrip : UserControl
             actions.Children.Add(stop);
 
             Grid.SetColumn(info, 1);
-            Grid.SetColumn(actions, 2);
+            if (compact)
+            {
+                Grid.SetRow(actions, 1);
+                Grid.SetColumnSpan(actions, 2);
+            }
+            else Grid.SetColumn(actions, 2);
             grid.Children.Add(badge);
             grid.Children.Add(info);
             grid.Children.Add(actions);
@@ -191,7 +222,7 @@ public sealed partial class SftpTransferStrip : UserControl
         ulong totalExpected = 0;
         var runningCount = 0;
         var finishedCount = 0;
-        foreach (var t in transfers.Values.OrderByDescending(x => x.Id).Take(6))
+        foreach (var t in transfers.Values.OrderByDescending(x => x.Status is "queued" or "active").ThenByDescending(x => x.Id))
         {
             var running = t.Status is "queued" or "active";
             if (running) runningCount++;
@@ -199,7 +230,12 @@ public sealed partial class SftpTransferStrip : UserControl
             totalBytes += t.Bytes;
             if (t.Total is ulong tot) totalExpected += tot;
 
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,120,Auto"), ColumnSpacing = 8 };
+            var grid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions(compact ? "*,Auto" : "*,*,120,Auto"),
+                RowDefinitions = new RowDefinitions(compact ? "Auto,Auto,Auto" : "Auto"),
+                ColumnSpacing = 8, RowSpacing = 4,
+            };
             var dirLabel = t.Direction == "download" ? "↓" : "↑";
             var label = new TextBlock
             {
@@ -240,8 +276,20 @@ public sealed partial class SftpTransferStrip : UserControl
                 IsIndeterminate = running && (t.Total is null or 0),
             };
 
-            Grid.SetColumn(detail, 1);
-            Grid.SetColumn(progress, 2);
+            ToolTip.SetTip(label, t.Name);
+            ToolTip.SetTip(detail, detailText);
+            if (compact)
+            {
+                Grid.SetRow(detail, 1);
+                Grid.SetColumnSpan(detail, 2);
+                Grid.SetRow(progress, 2);
+                Grid.SetColumnSpan(progress, 2);
+            }
+            else
+            {
+                Grid.SetColumn(detail, 1);
+                Grid.SetColumn(progress, 2);
+            }
             grid.Children.Add(label);
             grid.Children.Add(detail);
             grid.Children.Add(progress);
@@ -250,7 +298,7 @@ public sealed partial class SftpTransferStrip : UserControl
             {
                 var cancel = new ActionButton { Content = "Cancel", Height = 22, FontSize = 11 };
                 cancel.Click += (_, _) => CancelTransferRequested?.Invoke(t.Id);
-                Grid.SetColumn(cancel, 3);
+                Grid.SetColumn(cancel, compact ? 1 : 3);
                 grid.Children.Add(cancel);
             }
             TransfersList.Children.Add(grid);

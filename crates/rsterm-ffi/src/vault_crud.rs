@@ -109,6 +109,7 @@ struct HostDetailDto {
     startup_command: Option<String>,
     has_secret: bool,
     overrides: HostOverridesDto,
+    effective_overrides: HostOverridesDto,
     ssh_command: String,
 }
 
@@ -365,6 +366,7 @@ impl From<ThemeDefinition> for ThemeOptionDto {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SettingsBundleDto {
+    starts_on_hosts_page: bool,
     settings: AppSettings,
     available_themes: Vec<ThemeOptionDto>,
 }
@@ -497,6 +499,12 @@ pub unsafe extern "C" fn rsterm_vault_get_host_json(
                     startup_command: record.startup_command.clone(),
                     has_secret: record.has_secret,
                     overrides: host.overrides.clone().into(),
+                    effective_overrides: snapshot
+                        .effective_host(id)
+                        .ok_or("The selected host no longer exists.")?
+                        .host
+                        .overrides
+                        .into(),
                     ssh_command: host.ssh_command(cfg!(windows)),
                 };
                 Ok(RstermBytes::from_vec(serde_json::to_vec(&dto)?))
@@ -1315,6 +1323,37 @@ pub unsafe extern "C" fn rsterm_vault_delete_forward(
     })
 }
 
+/// # Safety
+/// The vault handle must remain live throughout this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rsterm_vault_save_last_view(
+    handle: *mut RstermVaultHandle,
+    hosts_page: bool,
+) -> bool {
+    guard(false, || unsafe {
+        with_vault(handle, |state| {
+            state.vault.save_last_active_view_hosts_page(hosts_page)?;
+            Ok(true)
+        })
+    })
+}
+
+/// # Safety
+/// The vault handle must remain live throughout this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rsterm_vault_mark_connected(
+    handle: *mut RstermVaultHandle,
+    id: i64,
+    timestamp_ms: i64,
+) -> bool {
+    guard(false, || unsafe {
+        with_vault(handle, |state| {
+            state.vault.mark_host_connected(id, timestamp_ms)?;
+            Ok(true)
+        })
+    })
+}
+
 /// Returns the normalized `AppSettings` alongside all available built-in and custom themes.
 ///
 /// # Safety
@@ -1332,6 +1371,8 @@ pub unsafe extern "C" fn rsterm_vault_get_settings_json(
                 .collect();
             Ok(RstermBytes::from_vec(serde_json::to_vec(
                 &SettingsBundleDto {
+                    starts_on_hosts_page: settings
+                        .starts_on_hosts_page(state.vault.last_active_view_hosts_page()?),
                     settings,
                     available_themes,
                 },

@@ -8,7 +8,6 @@ use rsterm::{
             DerivedSyncKeys, PairingPayload, decode_pairing_code, encode_pairing_code,
             entropy_to_words, generate_pairing_pin, parse_sync_phrase,
         },
-        sync_merge::merge_sync_payloads,
         sync_transport::{SyncCycleInput, SyncTransport, run_sync_cycle, validate_webdav_url},
         webdav::WebDavTransport,
     },
@@ -204,17 +203,8 @@ impl WorkspaceMain {
             let synced_at_ms = cycle_output.synced_at_ms;
             let apply_res = worker
                 .request(move |vault| {
-                    let latest_local = vault
-                        .export_sync_payload(include_settings, include_secrets, synced_at_ms)
-                        .map_err(|e| e.to_string())?;
-                    let final_merged = merge_sync_payloads(
-                        &latest_local,
-                        &merged_payload,
-                        include_secrets,
-                        synced_at_ms,
-                    );
                     let updated_settings = vault
-                        .apply_sync_payload(&final_merged, include_settings, include_secrets)
+                        .apply_sync_payload(&merged_payload, include_settings, include_secrets)
                         .map_err(|e| e.to_string())?;
                     vault
                         .save_sync_metadata(new_etag.as_deref(), Some(synced_at_ms))

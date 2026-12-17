@@ -18,6 +18,13 @@ public sealed partial class SettingsModal : UserControl
         public override string ToString() => Label;
     }
 
+    private static readonly Option[] DecorationOptions =
+    [
+        new("automatic", "Automatic"),
+        new("system", "System"),
+        new("integrated", "Integrated"),
+    ];
+
     private static readonly Option[] StartupOptions =
     [
         new("hosts_page", "Hosts Dashboard"),
@@ -58,19 +65,33 @@ public sealed partial class SettingsModal : UserControl
         new("edit_locally", "Edit locally (auto-upload on save)"),
     ];
 
-    private static readonly (string Action, string Keys)[] Shortcuts =
+    private static readonly (string Action, string Keys)[] ShortcutRows =
     [
-        ("Open Command Palette / Quick Connect", "Ctrl+K"),
-        ("Open Local Terminal", "Ctrl+Shift+T"),
-        ("Open Settings", "Ctrl+,"),
-        ("Switch to Hosts Dashboard", "Ctrl+Shift+H"),
-        ("Close Active Session Tab", "Ctrl+W"),
-        ("Split Terminal Horizontally (Left / Right)", "Ctrl+D"),
-        ("Split Terminal Vertically (Top / Bottom)", "Ctrl+Shift+D"),
-        ("Toggle Live Broadcast Input", "Ctrl+Shift+B"),
-        ("Search Terminal Scrollback", "Ctrl+Shift+F"),
-        ("Terminal Zoom In / Out / Reset", "Ctrl+= / Ctrl+- / Ctrl+0"),
+        ("Open Command Palette / Quick Connect", Shortcuts.Label("Ctrl+K")),
+        ("New tab via Quick Connect", Shortcuts.Label("Ctrl+T")),
+        ("Find saved hosts on dashboard", Shortcuts.Label("Ctrl+F")),
+        ("Open Local Terminal", Shortcuts.Label("Ctrl+Shift+T")),
+        ("Open Settings", Shortcuts.Label("Ctrl+,")),
+        ("Switch to Hosts Dashboard", Shortcuts.Label("Ctrl+Shift+H")),
+        ("Next / previous session", "Ctrl+Tab / Ctrl+Shift+Tab"),
+        ("Next / previous session", Shortcuts.Label("Ctrl+PgDn / Ctrl+PgUp")),
+        ("Select session by position / last", Shortcuts.Label("Ctrl+1…8 / Ctrl+9")),
+        ("Close pane or single-pane tab", Shortcuts.Label("Ctrl+W")),
+        ("Close whole tab", Shortcuts.Label("Ctrl+Shift+W / Middle-click")),
+        ("Next / previous pane", "Alt+PgDn / Alt+PgUp"),
+        ("Toggle Hosts and Snippets panel", OperatingSystem.IsMacOS() ? "Cmd+B" : "Ctrl+Alt+B"),
+        ("Toggle SFTP panel", Shortcuts.Label("Ctrl+Shift+E")),
+        ("Copy / paste in terminal", OperatingSystem.IsMacOS() ? "Cmd+C / Cmd+V" : "Ctrl+Shift+C / Ctrl+Shift+V"),
+        ("Split Terminal Horizontally (Left / Right)", OperatingSystem.IsMacOS() ? "Cmd+D" : "Ctrl+Alt+D or Ctrl+D unless sent to shell"),
+        ("Split Terminal Vertically (Top / Bottom)", Shortcuts.Label("Ctrl+Shift+D")),
+        ("Toggle Live Broadcast Input", Shortcuts.Label("Ctrl+Shift+B")),
+        ("Search Terminal Scrollback", Shortcuts.Label("Ctrl+Shift+F")),
+        ("Terminal Zoom In / Out / Reset", Shortcuts.Label("Ctrl+= / Ctrl+- / Ctrl+0")),
         ("Navigate Vault History Back / Forward", "Alt+Left / Alt+Right"),
+        ("Connect / split focused host", Shortcuts.Label("Enter / Ctrl+Enter")),
+        ("Edit focused host", "F2"),
+        ("SFTP open / rename / refresh", "Enter / F2 / F5"),
+        ("SFTP parent folder", "Backspace / Alt+Up"),
         ("Close Active Drawer or Modal", "Esc"),
     ];
 
@@ -78,12 +99,14 @@ public sealed partial class SettingsModal : UserControl
     private string selectedThemeMode = "dark"; // "dark" | "light" | "system"
 
     public event Action? Closed;
-    public event Action<SettingsBundleDto, bool>? SettingsSaved; // bool = useSystemTheme
+    public event Action<SettingsBundleDto>? SettingsSaved;
     public event Action<SyncStatusDto, bool>? SyncStateChanged; // bool = vaultDataMayHaveChanged
 
     public SettingsModal()
     {
         InitializeComponent();
+        LinuxAppearance.IsVisible = OperatingSystem.IsLinux();
+        LinuxDecorationsCombo.ItemsSource = DecorationOptions;
         StartupViewCombo.ItemsSource = StartupOptions;
         HostNavCombo.ItemsSource = HostNavOptions;
         HostsLayoutCombo.ItemsSource = LayoutOptions;
@@ -101,7 +124,7 @@ public sealed partial class SettingsModal : UserControl
         };
     }
 
-    internal void Open(SettingsBundleDto current, bool useSystemTheme, string initialCategory = "General")
+    internal void Open(SettingsBundleDto current, string initialCategory = "General")
     {
         bundle = current;
         var s = bundle.Settings;
@@ -117,7 +140,9 @@ public sealed partial class SettingsModal : UserControl
         SelectOption(HostsLayoutCombo, LayoutOptions, s.HostsPageLayout);
         SelectOption(HostsSortCombo, SortOptions, s.HostsPageSort);
 
-        SetThemeMode(useSystemTheme ? "system" : (s.Theme == "light" ? "light" : "dark"));
+        SelectOption(LinuxDecorationsCombo, DecorationOptions, s.LinuxDecorations);
+        DesktopFontCheck.IsChecked = s.LinuxUseDesktopFont;
+        SetThemeMode(s.UsesSystemTheme(LinuxAppearance.IsVisible) ? "system" : (s.Theme == "light" ? "light" : "dark"));
         var themeOptions = new List<Option> { new("", "Follow App Theme") };
         foreach (var t in bundle.AvailableThemes)
             themeOptions.Add(new(t.Id, $"{t.Name} ({t.Appearance})"));
@@ -134,6 +159,8 @@ public sealed partial class SettingsModal : UserControl
         ScrollbackBox.Text = s.ScrollbackLines.ToString();
         SelectOption(CursorStyleCombo, CursorOptions, s.CursorStyle);
         LocalShellOverrideBox.Text = s.LocalShellOverride;
+        ShellEofCheck.IsVisible = !OperatingSystem.IsMacOS();
+        ShellEofCheck.IsChecked = s.CtrlDBehavior == "send_shell_eof";
         CopyOnSelectCheck.IsChecked = s.CopyOnSelect;
         RightClickPasteCheck.IsChecked = s.RightClickPaste;
         Osc52Check.IsChecked = s.Osc52Clipboard == "allow_write";
@@ -145,6 +172,13 @@ public sealed partial class SettingsModal : UserControl
         Osc7FollowCheck.IsChecked = s.Osc7FollowSftp;
 
         ShowCategory(initialCategory);
+        var selected = initialCategory switch
+        {
+            "Sync" => CatSync,
+            "Appearance" => CatAppearance,
+            _ => CatGeneral,
+        };
+        selected.Focus();
     }
 
     private static void SelectOption(ComboBox combo, Option[] options, string value)
@@ -156,10 +190,10 @@ public sealed partial class SettingsModal : UserControl
     private void PopulateShortcuts()
     {
         ShortcutsList.Children.Clear();
-        foreach (var (action, keys) in Shortcuts)
+        foreach (var (action, keys) in ShortcutRows)
         {
             var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
-            var label = new TextBlock { Text = action, VerticalAlignment = VerticalAlignment.Center };
+            var label = new TextBlock { Text = action, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
             var pill = new Border
             {
                 Padding = new Thickness(8, 3),
@@ -279,10 +313,10 @@ public sealed partial class SettingsModal : UserControl
             using var vault = VaultClient.Open();
             vault.ImportSettingsJson(json);
             var reloaded = vault.GetSettings();
-            Open(reloaded, useSystemTheme: false);
+            Open(reloaded);
             BackupStatus.Text = $"Imported settings from {file.Name}.";
             BackupStatus.IsVisible = true;
-            SettingsSaved?.Invoke(reloaded, false);
+            SettingsSaved?.Invoke(reloaded);
         }
         catch (Exception error)
         {
@@ -333,8 +367,13 @@ public sealed partial class SettingsModal : UserControl
         s.HostsPageLayout = (HostsLayoutCombo.SelectedItem as Option)?.Value ?? "grid";
         s.HostsPageSort = (HostsSortCombo.SelectedItem as Option)?.Value ?? "name";
 
-        var useSystem = selectedThemeMode == "system";
-        if (!useSystem)
+        if (LinuxAppearance.IsVisible)
+        {
+            s.LinuxDecorations = (LinuxDecorationsCombo.SelectedItem as Option)?.Value ?? "automatic";
+            s.LinuxUseDesktopFont = DesktopFontCheck.IsChecked == true;
+        }
+        s.FollowSystemTheme = selectedThemeMode == "system";
+        if (s.FollowSystemTheme != true)
         {
             s.Theme = selectedThemeMode;
             s.UiThemeId = selectedThemeMode == "light" ? "rsterm-light" : "rsterm-dark";
@@ -355,6 +394,7 @@ public sealed partial class SettingsModal : UserControl
         s.ScrollbackLines = scrollback;
         s.CursorStyle = (CursorStyleCombo.SelectedItem as Option)?.Value ?? "block";
         s.LocalShellOverride = LocalShellOverrideBox.Text?.Trim() ?? "";
+        s.CtrlDBehavior = ShellEofCheck.IsChecked == true ? "send_shell_eof" : "split_pane_horizontal";
         s.CopyOnSelect = CopyOnSelectCheck.IsChecked == true;
         s.RightClickPaste = RightClickPasteCheck.IsChecked == true;
         s.Osc52Clipboard = Osc52Check.IsChecked == true ? "allow_write" : "disabled";
@@ -370,7 +410,7 @@ public sealed partial class SettingsModal : UserControl
             using var vault = VaultClient.Open();
             vault.SaveSettings(s);
             var refreshed = vault.GetSettings();
-            SettingsSaved?.Invoke(refreshed, useSystem);
+            SettingsSaved?.Invoke(refreshed);
             Closed?.Invoke();
         }
         catch (VaultException error)

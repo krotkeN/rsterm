@@ -43,6 +43,11 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
     private bool remoteDesc;
     private bool remoteHidden;
     private SftpClient? sftp;
+    private bool polling;
+    private int connectionVersion;
+    private int directoryVersion;
+    private string? savedHostId;
+    internal event Action<string>? HostConnected;
     private bool remoteConnected;
     private bool prompting;
     private bool disposed;
@@ -57,15 +62,9 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
             localDir = Directory.GetCurrentDirectory();
 
         pollTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(80), DispatcherPriority.Background, (_, _) => PollEvents());
-        TransferStrip.CancelTransferRequested += id => sftp?.CancelTransfer(id);
-        TransferStrip.RetryEditRequested += id =>
-        {
-            try { sftp?.RetryEdit(id); } catch { }
-        };
-        TransferStrip.StopEditRequested += id =>
-        {
-            try { sftp?.StopEdit(id); TransferStrip.RemoveEdit(id); } catch { }
-        };
+        TransferStrip.CancelTransferRequested += id => RunTransferAction(client => client.CancelTransfer(id));
+        TransferStrip.RetryEditRequested += id => RunTransferAction(client => client.RetryEdit(id));
+        TransferStrip.StopEditRequested += id => RunTransferAction(client => client.StopEdit(id), () => TransferStrip.RemoveEdit(id));
 
         RemotePaneRoot.AddHandler(DragDrop.DragOverEvent, OnRemotePaneDragOver);
         RemotePaneRoot.AddHandler(DragDrop.DragLeaveEvent, OnRemotePaneDragLeave);
@@ -75,6 +74,14 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
         LocalPaneRoot.AddHandler(DragDrop.DragLeaveEvent, OnLocalPaneDragLeave);
         LocalPaneRoot.AddHandler(DragDrop.DropEvent, OnLocalPaneDrop);
 
+        AdhocTargetBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None)
+            {
+                e.Handled = true;
+                ConnectRemoteClicked(ConnectBtn, e);
+            }
+        };
         LocalPaneRoot.KeyDown += OnLocalKeyDown;
         RemotePaneRoot.KeyDown += OnRemoteKeyDown;
         LocalPaneRoot.PointerPressed += OnLocalPointerPressed;
@@ -121,7 +128,7 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
         {
             using var vault = VaultClient.Open();
             return vault.OpenSftpHost(hostId);
-        }, label);
+        }, label, hostId);
     }
 
     internal void ConnectToAdhoc(string destination)
@@ -152,12 +159,32 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
             ConnectToSavedHost(id, label);
     }
 
-    private void OpenRemote(Func<SftpClient> opener, string label)
+    private async void RunTransferAction(Action<SftpClient> action, Action? completed = null)
     {
+        if (sftp is not { IsClosed: false } active) return;
+        try
+        {
+            await Task.Run(() => action(active));
+            if (!disposed && active == sftp) completed?.Invoke();
+        }
+        catch (Exception error) { ReportRemoteError(active, error); }
+    }
+
+    private void ReportRemoteError(SftpClient active, Exception error)
+    {
+        if (!disposed && active == sftp) SetRemoteStatus(error.Message, "danger");
+    }
+
+    private async void OpenRemote(Func<SftpClient> opener, string label, string? hostId = null)
+    {
+        var version = ++connectionVersion;
+        savedHostId = hostId;
         pollTimer.Stop();
         sftp?.Dispose();
         sftp = null;
         remoteConnected = false;
+        remoteDir = "/";
+        RemoteBreadcrumbs.Children.Clear();
         remoteEntries = [];
         selectedRemote = null;
         remoteBack.Clear();
@@ -168,11 +195,18 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
 
         try
         {
-            sftp = opener();
+            var opened = await Task.Run(opener);
+            if (disposed || version != connectionVersion)
+            {
+                opened.Dispose();
+                return;
+            }
+            sftp = opened;
             pollTimer.Start();
         }
         catch (VaultException error)
         {
+            if (disposed || version != connectionVersion) return;
             SetRemoteStatus("Error", "danger");
             RenderRemoteEmpty(error.Message);
         }
@@ -181,49 +215,67 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
     private void SetRemoteStatus(string text, string accent)
     {
         RemoteStatusText.Text = text;
+        ToolTip.SetTip(RemoteStatusBadge, text);
         RemoteStatusBadge[!Border.BackgroundProperty] = new DynamicResourceExtension($"accents/{accent}_subtle.Brush");
     }
 
     private async void PollEvents()
     {
-        if (disposed || prompting || sftp is not { IsClosed: false } active)
+        if (disposed || polling || prompting || sftp is not { IsClosed: false } active)
             return;
-        foreach (var ev in active.PollEvents())
+        polling = true;
+        try
         {
-            switch (ev.Kind)
+            var events = await Task.Run(active.PollEvents);
+            foreach (var ev in events)
             {
-                case "connecting":
-                    SetRemoteStatus("Connecting…", "warning");
-                    break;
-                case "connected":
-                    remoteConnected = true;
-                    SetRemoteStatus($"Connected · {ev.Endpoint}", "success");
-                    await LoadRemoteDirAsync(null, recordHistory: false);
-                    break;
-                case "disconnected":
-                    remoteConnected = false;
-                    SetRemoteStatus(ev.Reason ?? "Disconnected", "warning");
-                    break;
-                case "error":
-                    remoteConnected = false;
-                    SetRemoteStatus("Connection failed", "danger");
-                    RenderRemoteEmpty(ev.Message ?? "SFTP connection failed.");
-                    break;
-                case "hostKeyPrompt":
-                    await HandleStandalonePromptAsync(ev, secret: false);
-                    break;
-                case "credentialPrompt":
-                    await HandleStandalonePromptAsync(ev, secret: true);
-                    break;
-                case "transferProgress":
-                case "editStatus":
-                    TransferStrip.ApplyEvent(ev);
-                    break;
-                case "directoryInvalidated":
-                    if (remoteConnected && (ev.Path == remoteDir || string.IsNullOrEmpty(ev.Path)))
-                        await LoadRemoteDirAsync(remoteDir, recordHistory: false);
-                    break;
+                if (disposed || active != sftp) return;
+                await HandleEventAsync(ev);
             }
+        }
+        catch (Exception error) { ReportRemoteError(active, error); }
+        finally { polling = false; }
+    }
+
+    private async Task HandleEventAsync(SftpEventDto ev)
+    {
+        switch (ev.Kind)
+        {
+            case "connecting":
+                SetRemoteStatus("Connecting…", "warning");
+                break;
+            case "connected":
+                remoteConnected = true;
+                if (savedHostId is { } id) HostConnected?.Invoke(id);
+                SetRemoteStatus($"Connected · {ev.Endpoint}", "success");
+                await LoadRemoteDirAsync(null, recordHistory: false);
+                break;
+            case "disconnected":
+                remoteConnected = false;
+                SetRemoteStatus(ev.Reason ?? "Disconnected", "warning");
+                break;
+            case "error":
+                remoteConnected = false;
+                SetRemoteStatus("Connection failed", "danger");
+                RenderRemoteEmpty(ev.Message ?? "SFTP connection failed.");
+                break;
+            case "hostKeyPrompt":
+                await HandleStandalonePromptAsync(ev, secret: false);
+                break;
+            case "credentialPrompt":
+                await HandleStandalonePromptAsync(ev, secret: true);
+                break;
+            case "transferProgress":
+                TransferStrip.ApplyEvent(ev);
+                if (ev.Direction == "download" && ev.Status == "completed") RefreshLocal();
+                break;
+            case "editStatus":
+                TransferStrip.ApplyEvent(ev);
+                break;
+            case "directoryInvalidated":
+                if (remoteConnected && (ev.Path == remoteDir || string.IsNullOrEmpty(ev.Path)))
+                    await LoadRemoteDirAsync(remoteDir, recordHistory: false);
+                break;
         }
     }
 
@@ -267,7 +319,7 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
             stack.Children.Add(buttons);
             dialog.Content = stack;
             var accepted = await dialog.ShowDialog<bool>(owner);
-            if (!disposed)
+            if (!disposed && active == sftp)
             {
                 if (secret)
                     active.RespondCredential(accepted ? input!.Text ?? "" : null);
@@ -314,7 +366,7 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
                 list.Add(new SftpEntryDto(info.Name, info.FullName, "file", null, (ulong)info.Length, null, "-rw-r--r--", mtime, hidden));
             }
         }
-        catch { }
+        catch (Exception error) { SetRemoteStatus(error.Message, "danger"); }
 
         localEntries = list.ToArray();
         RenderLocalBreadcrumbs();
@@ -344,16 +396,24 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
 
     private void RenderLocalRows()
     {
+        var restoreFocus = LocalRows.IsKeyboardFocusWithin;
         LocalRows.Children.Clear();
         UpdateSortHeaders(localSort, localDesc, LocalColName, LocalColSize, LocalColPerms, LocalColMod);
         var sorted = SftpHelpers.SortEntries(localEntries, localSort, localDesc, localHidden);
         if (sorted.Length == 0)
         {
             LocalRows.Children.Add(new TextBlock { Text = "Empty directory.", Classes = { "caption" }, Margin = new Thickness(12, 16) });
+            if (restoreFocus)
+                LocalColName.Focus();
             return;
         }
         foreach (var entry in sorted)
             LocalRows.Children.Add(BuildFileRow(entry, isRemote: false));
+        if (restoreFocus)
+        {
+            LocalRows.UpdateLayout();
+            LocalRows.Children[0].Focus();
+        }
     }
 
     private void LocalBack(object? sender, RoutedEventArgs e)
@@ -392,7 +452,7 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
             Directory.CreateDirectory(Path.Combine(localDir, name.Trim()));
             RefreshLocal();
         }
-        catch { }
+        catch (Exception error) { SetRemoteStatus(error.Message, "danger"); }
     }
 
     private void SortLocalName(object? sender, RoutedEventArgs e) => ToggleSort(ref localSort, ref localDesc, SftpSortColumn.Name, RenderLocalRows);
@@ -407,13 +467,19 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
         else if (props.IsXButton2Pressed) { LocalForward(sender, e); e.Handled = true; }
     }
 
-    private async void OnLocalKeyDown(object? sender, KeyEventArgs e)
+    private void OnLocalKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Back) { LocalUp(sender, e); e.Handled = true; }
-        else if (e.Key == Key.Left && e.KeyModifiers.HasFlag(KeyModifiers.Alt)) { LocalBack(sender, e); e.Handled = true; }
-        else if (e.Key == Key.Right && e.KeyModifiers.HasFlag(KeyModifiers.Alt)) { LocalForward(sender, e); e.Handled = true; }
-        else if (e.Key == Key.F2 && selectedLocal is { } toRename) { await RenameLocalAsync(toRename); e.Handled = true; }
-        else if (e.Key == Key.Delete && selectedLocal is { } toDelete) { await DeleteLocalAsync(toDelete); e.Handled = true; }
+        if (e.KeyModifiers == KeyModifiers.None && e.Key == Key.F5)
+            RefreshLocal();
+        else if ((e.KeyModifiers == KeyModifiers.None && e.Key == Key.Back) || (e.KeyModifiers == KeyModifiers.Alt && e.Key == Key.Up))
+            LocalUp(sender, e);
+        else if (e.KeyModifiers == KeyModifiers.Alt && e.Key == Key.Left)
+            LocalBack(sender, e);
+        else if (e.KeyModifiers == KeyModifiers.Alt && e.Key == Key.Right)
+            LocalForward(sender, e);
+        else
+            return;
+        e.Handled = true;
     }
 
     private void UploadSelectedLocal(object? sender, RoutedEventArgs e)
@@ -426,12 +492,13 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
 
     internal async Task LoadRemoteDirAsync(string? path, bool recordHistory = true)
     {
-        if (sftp is not { IsClosed: false } active)
+        if (!remoteConnected || sftp is not { IsClosed: false } active)
             return;
+        var version = ++directoryVersion;
         try
         {
             var listing = await Task.Run(() => active.ListDir(path));
-            if (disposed) return;
+            if (disposed || active != sftp || version != directoryVersion) return;
             if (recordHistory && !string.Equals(listing.Path, remoteDir, StringComparison.Ordinal))
             {
                 remoteBack.Push(remoteDir);
@@ -443,8 +510,9 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
             RenderRemoteBreadcrumbs();
             RenderRemoteRows();
         }
-        catch (VaultException error)
+        catch (Exception error)
         {
+            if (disposed || active != sftp || version != directoryVersion) return;
             RenderRemoteEmpty(error.Message);
         }
     }
@@ -472,6 +540,7 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
 
     private void RenderRemoteRows()
     {
+        var restoreFocus = RemoteRows.IsKeyboardFocusWithin;
         RemoteRows.Children.Clear();
         UpdateSortHeaders(remoteSort, remoteDesc, RemoteColName, RemoteColSize, RemoteColPerms, RemoteColMod);
         if (!remoteConnected)
@@ -480,10 +549,17 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
         if (sorted.Length == 0)
         {
             RemoteRows.Children.Add(new TextBlock { Text = "Empty remote directory.", Classes = { "caption" }, Margin = new Thickness(12, 16) });
+            if (restoreFocus)
+                RemoteColName.Focus();
             return;
         }
         foreach (var entry in sorted)
             RemoteRows.Children.Add(BuildFileRow(entry, isRemote: true));
+        if (restoreFocus)
+        {
+            RemoteRows.UpdateLayout();
+            RemoteRows.Children[0].Focus();
+        }
     }
 
     private void RenderRemoteEmpty(string message)
@@ -531,9 +607,9 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
         {
             var dest = SftpHelpers.JoinRemotePath(remoteDir, name);
             await Task.Run(() => active.Mkdir(dest));
-            await LoadRemoteDirAsync(remoteDir, recordHistory: false);
+            if (!disposed && active == sftp) await LoadRemoteDirAsync(remoteDir, recordHistory: false);
         }
-        catch { }
+        catch (Exception error) { ReportRemoteError(active, error); }
     }
 
     private async void UploadFilesPicker(object? sender, RoutedEventArgs e)
@@ -563,14 +639,19 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
         else if (props.IsXButton2Pressed) { RemoteForward(sender, e); e.Handled = true; }
     }
 
-    private async void OnRemoteKeyDown(object? sender, KeyEventArgs e)
+    private void OnRemoteKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Back) { RemoteUp(sender, e); e.Handled = true; }
-        else if (e.Key == Key.Left && e.KeyModifiers.HasFlag(KeyModifiers.Alt)) { RemoteBack(sender, e); e.Handled = true; }
-        else if (e.Key == Key.Right && e.KeyModifiers.HasFlag(KeyModifiers.Alt)) { RemoteForward(sender, e); e.Handled = true; }
-        else if (e.Key == Key.E && selectedRemote is { IsDirectory: false } editFile) { StartEditLocally(editFile); e.Handled = true; }
-        else if (e.Key == Key.F2 && selectedRemote is { } toRename) { await RenameRemoteAsync(toRename); e.Handled = true; }
-        else if (e.Key == Key.Delete && selectedRemote is { } toDelete) { await DeleteRemoteAsync(toDelete); e.Handled = true; }
+        if (e.KeyModifiers == KeyModifiers.None && e.Key == Key.F5)
+            RefreshRemoteClicked(sender, e);
+        else if ((e.KeyModifiers == KeyModifiers.None && e.Key == Key.Back) || (e.KeyModifiers == KeyModifiers.Alt && e.Key == Key.Up))
+            RemoteUp(sender, e);
+        else if (e.KeyModifiers == KeyModifiers.Alt && e.Key == Key.Left)
+            RemoteBack(sender, e);
+        else if (e.KeyModifiers == KeyModifiers.Alt && e.Key == Key.Right)
+            RemoteForward(sender, e);
+        else
+            return;
+        e.Handled = true;
     }
 
     // ==================== Shared Row Builder, Context Menus & Drag-Drop ====================
@@ -635,13 +716,57 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
             });
         }
 
+        var rows = isRemote ? RemoteRows : LocalRows;
+        row.GotFocus += (_, _) =>
+        {
+            if (isRemote)
+                selectedRemote = entry;
+            else
+                selectedLocal = entry;
+            HighlightSelection(rows, entry.Path);
+            row.BringIntoView();
+        };
+        row.KeyDown += async (_, e) =>
+        {
+            if (e.KeyModifiers != KeyModifiers.None)
+                return;
+            e.Handled = true;
+            switch (e.Key)
+            {
+                case Key.Up or Key.Down or Key.Home or Key.End:
+                    var index = e.Key switch
+                    {
+                        Key.Home => 0,
+                        Key.End => rows.Children.Count - 1,
+                        _ => rows.Children.IndexOf(row) + (e.Key == Key.Up ? -1 : 1),
+                    };
+                    rows.Children[Math.Clamp(index, 0, rows.Children.Count - 1)].Focus();
+                    break;
+                case Key.Enter:
+                    await OpenEntryAsync();
+                    break;
+                case Key.E when isRemote && !entry.IsDirectory:
+                    StartEditLocally(entry);
+                    break;
+                case Key.F2:
+                    if (isRemote) await RenameRemoteAsync(entry);
+                    else await RenameLocalAsync(entry);
+                    break;
+                case Key.Delete:
+                    if (isRemote) await DeleteRemoteAsync(entry);
+                    else await DeleteLocalAsync(entry);
+                    break;
+                default:
+                    e.Handled = false;
+                    break;
+            }
+        };
+
         Point? dragOrigin = null;
         PointerPressedEventArgs? dragPress = null;
         row.PointerPressed += (_, args) =>
         {
             row.Focus();
-            if (isRemote) { selectedRemote = entry; HighlightSelection(RemoteRows, entry.Path); }
-            else { selectedLocal = entry; HighlightSelection(LocalRows, entry.Path); }
             if (args.GetCurrentPoint(row).Properties.IsLeftButtonPressed)
             {
                 dragOrigin = args.GetPosition(row);
@@ -669,7 +794,10 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
             await DragDrop.DoDragDropAsync(press, transfer, DragDropEffects.Copy);
         };
         row.PointerReleased += (_, _) => { dragOrigin = null; dragPress = null; };
-        row.DoubleTapped += async (_, _) =>
+        row.DoubleTapped += async (_, _) => await OpenEntryAsync();
+        return row;
+
+        async Task OpenEntryAsync()
         {
             if (entry.IsDirectory)
             {
@@ -685,8 +813,7 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
             {
                 UploadLocalPaths([entry.Path], remoteDir);
             }
-        };
-        return row;
+        }
     }
 
     private HostContextMenu BuildRowContextMenu(SftpEntryDto entry, bool isRemote)
@@ -815,41 +942,47 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
         }
     }
 
-    private void UploadLocalPaths(string[] localPaths, string targetRemoteDir)
+    private async void UploadLocalPaths(string[] localPaths, string targetRemoteDir)
     {
         if (!remoteConnected || sftp is not { IsClosed: false } active) return;
         try
         {
-            foreach (var started in active.UploadPaths(localPaths, targetRemoteDir))
+            var transfers = await Task.Run(() => active.UploadPaths(localPaths, targetRemoteDir));
+            if (disposed || active != sftp) return;
+            foreach (var started in transfers)
                 TransferStrip.RegisterTransfer(started.Id, started.Name, started.Direction);
         }
-        catch { }
+        catch (Exception error) { ReportRemoteError(active, error); }
     }
 
-    private void DownloadRemoteFile(SftpEntryDto entry, string targetLocalDir)
+    private async void DownloadRemoteFile(SftpEntryDto entry, string targetLocalDir)
     {
         if (!remoteConnected || sftp is not { IsClosed: false } active) return;
         try
         {
+            if (entry.Name is "" or "." or ".." || entry.Name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                throw new IOException("This remote name is not a valid local filename.");
             var dest = Path.Combine(targetLocalDir, entry.Name);
-            var id = active.Download(entry.Path, dest);
+            var overwrite = File.Exists(dest);
+            if (overwrite && !await ConfirmAsync("Replace Local File", $"Replace {dest}?", "Replace")) return;
+            if (disposed || active != sftp) return;
+            var id = await Task.Run(() => active.Download(entry.Path, dest, overwrite));
+            if (disposed || active != sftp) return;
             TransferStrip.RegisterTransfer(id, entry.Name, "download");
         }
-        catch { }
+        catch (Exception error) { ReportRemoteError(active, error); }
     }
 
-    private void StartEditLocally(SftpEntryDto entry)
+    private async void StartEditLocally(SftpEntryDto entry)
     {
         if (!remoteConnected || sftp is not { IsClosed: false } active) return;
         try
         {
-            var started = active.EditLocally(entry.Path, editorCommand);
+            var started = await Task.Run(() => active.EditLocally(entry.Path, editorCommand));
+            if (disposed || active != sftp) return;
             TransferStrip.RegisterEdit(started);
         }
-        catch (VaultException error)
-        {
-            SetRemoteStatus(error.Message, "danger");
-        }
+        catch (Exception error) { ReportRemoteError(active, error); }
     }
 
     private async Task RenameRemoteAsync(SftpEntryDto entry)
@@ -861,9 +994,9 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
         {
             var newPath = SftpHelpers.JoinRemotePath(SftpHelpers.ParentRemotePath(entry.Path), nextName);
             await Task.Run(() => active.Rename(entry.Path, newPath));
-            await LoadRemoteDirAsync(remoteDir, recordHistory: false);
+            if (!disposed && active == sftp) await LoadRemoteDirAsync(remoteDir, recordHistory: false);
         }
-        catch { }
+        catch (Exception error) { ReportRemoteError(active, error); }
     }
 
     private async Task DeleteRemoteAsync(SftpEntryDto entry)
@@ -873,9 +1006,9 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
         try
         {
             await Task.Run(() => active.Delete(entry.Path, recursive: entry.IsDirectory));
-            await LoadRemoteDirAsync(remoteDir, recordHistory: false);
+            if (!disposed && active == sftp) await LoadRemoteDirAsync(remoteDir, recordHistory: false);
         }
-        catch { }
+        catch (Exception error) { ReportRemoteError(active, error); }
     }
 
     private async Task RenameLocalAsync(SftpEntryDto entry)
@@ -889,7 +1022,7 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
             else File.Move(entry.Path, dest);
             RefreshLocal();
         }
-        catch { }
+        catch (Exception error) { SetRemoteStatus(error.Message, "danger"); }
     }
 
     private async Task DeleteLocalAsync(SftpEntryDto entry)
@@ -901,7 +1034,7 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
             else File.Delete(entry.Path);
             RefreshLocal();
         }
-        catch { }
+        catch (Exception error) { SetRemoteStatus(error.Message, "danger"); }
     }
 
     private async Task CopyTextAsync(string text)
@@ -941,7 +1074,7 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
         var cancel = new ActionButton { Content = "Cancel", IsCancel = true };
         var ok = new ActionButton { Content = "OK", Classes = { "primary" }, IsDefault = true };
         cancel.Click += (_, _) => dialog.Close(null);
-        ok.Click += (_, _) => dialog.Close(box.Text?.Trim());
+        ok.Click += (_, _) => dialog.Close(box.Text);
         dialog.Content = new StackPanel
         {
             Margin = new Thickness(20),
@@ -955,13 +1088,16 @@ public sealed partial class SftpBrowserView : UserControl, IDisposable
         return await dialog.ShowDialog<string?>(owner);
     }
 
-    private async Task<bool> ConfirmAsync(string title, string message)
+    private Task<bool> ConfirmAsync(string title, string message, string action = "Delete") =>
+        ConfirmAsync(this, title, message, action);
+
+    internal static async Task<bool> ConfirmAsync(Control source, string title, string message, string action = "Delete")
     {
-        if (TopLevel.GetTopLevel(this) is not Window owner) return false;
+        if (TopLevel.GetTopLevel(source) is not Window owner) return false;
         var dialog = new Window { Title = title, Width = 420, SizeToContent = SizeToContent.Height, CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         dialog[!Window.BackgroundProperty] = new DynamicResourceExtension("backgrounds/surface.Brush");
         var cancel = new ActionButton { Content = "Cancel", IsCancel = true };
-        var del = new ActionButton { Content = "Delete", Classes = { "danger" }, IsDefault = true };
+        var del = new ActionButton { Content = action, Classes = { "danger" } };
         cancel.Click += (_, _) => dialog.Close(false);
         del.Click += (_, _) => dialog.Close(true);
         dialog.Content = new StackPanel

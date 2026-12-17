@@ -30,11 +30,11 @@
       <Border Background="{DynamicResource backgrounds/sidebar.Brush}" Padding="15,0"
               BorderBrush="{DynamicResource borders/default.Brush}" BorderThickness="0,0,0,1">
         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource Spacing/md}">
-          <c:SearchInput x:Name="TerminalSearch" Placeholder="Find in terminal…" AccessibleLabel="Find in terminal" ShortcutLabel="Ctrl+Shift+F"
-                         Height="36" Width="350" MaxWidth="350" HorizontalAlignment="Left" VerticalAlignment="Center"
+          <c:SearchInput x:Name="TerminalSearch" Placeholder="Find in terminal…" AccessibleLabel="Find in terminal"
+                         Height="36" MaxWidth="350" HorizontalAlignment="Stretch" VerticalAlignment="Center"
                          InputKeyDown="SearchKey" InputChanged="SearchTextChanged" />
           <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource Spacing/md}" VerticalAlignment="Center">
-            <TextBlock Text="Broadcast" VerticalAlignment="Center" />
+            <TextBlock x:Name="BroadcastLabel" Text="Broadcast" VerticalAlignment="Center" />
             <ToggleButton x:Name="BroadcastSwitch" Classes="broadcast-switch" IsCheckedChanged="ToggleBroadcast"
                           AutomationProperties.Name="Broadcast input" />
             <c:IconButton Click="SplitVertical" AutomationProperties.Name="Split terminal vertically"
@@ -52,7 +52,7 @@
                   <MenuItem Header="Split local shell (top and bottom)" Click="SplitLocalVertical" />
                   <Separator />
                   <MenuItem Header="Toggle Hosts and Snippets panel" Click="ToggleSidePanel" />
-                  <MenuItem Header="Toggle SFTP panel" Click="ToggleSftpPanel" />
+                  <MenuItem x:Name="SftpToggle" Header="Toggle SFTP panel" Click="ToggleSftpPanel" />
                   <MenuItem x:Name="ClipboardOption" Header="Allow OSC 52 clipboard writes"
                             ToggleType="CheckBox" Click="ToggleClipboardWrites" />
                 </c:HostContextMenu>
@@ -154,7 +154,7 @@
           </Border>
         </Grid>
 
-        <v:SftpTransferStrip x:Name="DockedTransferStrip" Grid.Row="2" />
+        <ContentControl x:Name="TransferHost" HorizontalContentAlignment="Stretch" Grid.Row="2" />
       </Grid>
     </Border>
   </Grid>

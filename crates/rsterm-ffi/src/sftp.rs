@@ -13,7 +13,6 @@ use std::{
 use rsterm::{
     domain::{
         host::{Host, RecordId},
-        quick_connect::parse_destination,
         trace::{HandshakeTrace, sanitize_trace_message},
         transfer::{
             RemotePath, SftpEntry, SftpKind, SftpSort, TransferDirection, TransferId,
@@ -243,7 +242,7 @@ impl SftpState {
             client,
             TransferId(id),
             TransferRequest::UploadOverwrite {
-                local: pending.local_path.clone(),
+                contents: pending.contents,
                 remote: pending.remote_path.clone(),
                 name: pending.display_name.clone(),
             },
@@ -648,8 +647,7 @@ pub unsafe extern "C" fn rsterm_sftp_open_adhoc(
 ) -> *mut RstermSftpHandle {
     guard(ptr::null_mut(), || {
         let input = unsafe { utf8(dest_ptr, dest_len) }?;
-        let host: Host =
-            parse_destination(&input).ok_or("Enter a destination such as user@host:22.")?;
+        let host: Host = unsafe { session::parse_adhoc(vault_handle, &input)? };
         let (control, events) = unsafe { session::start_standalone_for_adhoc(vault_handle, host)? };
         let access = control.sftp();
         let state = SftpState::new(access, Some((control, events)));
@@ -731,15 +729,14 @@ pub unsafe extern "C" fn rsterm_sftp_list_dir_json(
             None
         } else {
             let raw = unsafe { utf8(path_ptr, path_len) }?;
-            let trimmed = raw.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            Some(raw)
         };
         unsafe {
             with_sftp(handle, |state| {
                 let client = state.ensure_client()?;
                 let listing = state.run_async(async move {
                     let target = match requested {
-                        Some(path) => RemotePath::absolute(path).map_err(|e| e.to_string())?,
+                        Some(path) => RemotePath::from_display(path).map_err(|e| e.to_string())?,
                         None => client.home().await.map_err(|e| e.to_string())?,
                     };
                     client
@@ -768,7 +765,7 @@ pub unsafe extern "C" fn rsterm_sftp_mkdir(
     path_len: usize,
 ) -> bool {
     guard(false, || {
-        let path = RemotePath::absolute(unsafe { utf8(path_ptr, path_len) }?)?;
+        let path = RemotePath::from_display(unsafe { utf8(path_ptr, path_len) }?)?;
         unsafe {
             with_sftp(handle, |state| {
                 let client = state.ensure_client()?;
@@ -794,8 +791,8 @@ pub unsafe extern "C" fn rsterm_sftp_rename(
     new_len: usize,
 ) -> bool {
     guard(false, || {
-        let old = RemotePath::absolute(unsafe { utf8(old_ptr, old_len) }?)?;
-        let new = RemotePath::absolute(unsafe { utf8(new_ptr, new_len) }?)?;
+        let old = RemotePath::from_display(unsafe { utf8(old_ptr, old_len) }?)?;
+        let new = RemotePath::from_display(unsafe { utf8(new_ptr, new_len) }?)?;
         unsafe {
             with_sftp(handle, |state| {
                 let client = state.ensure_client()?;
@@ -820,7 +817,7 @@ pub unsafe extern "C" fn rsterm_sftp_delete(
     recursive: bool,
 ) -> bool {
     guard(false, || {
-        let target = RemotePath::absolute(unsafe { utf8(path_ptr, path_len) }?)?;
+        let target = RemotePath::from_display(unsafe { utf8(path_ptr, path_len) }?)?;
         unsafe {
             with_sftp(handle, |state| {
                 let client = state.ensure_client()?;
@@ -871,14 +868,15 @@ pub unsafe extern "C" fn rsterm_sftp_upload_paths_json(
         if local_paths.is_empty() {
             return Err("Select at least one local file or folder to upload.".into());
         }
-        let remote_dir = RemotePath::absolute(unsafe { utf8(remote_dir_ptr, remote_dir_len) }?)?;
+        let remote_dir =
+            RemotePath::from_display(unsafe { utf8(remote_dir_ptr, remote_dir_len) }?)?;
         let remote_dir_text = remote_dir.to_string();
         unsafe {
             with_sftp(handle, |state| {
                 let client = state.ensure_client()?;
                 let mut started = Vec::with_capacity(local_paths.len());
                 for raw_local in local_paths {
-                    let local = PathBuf::from(raw_local.trim());
+                    let local = PathBuf::from(raw_local);
                     let id = state.next_transfer_id;
                     state.next_transfer_id += 1;
                     let name = local
@@ -930,9 +928,10 @@ pub unsafe extern "C" fn rsterm_sftp_download(
     remote_path_len: usize,
     local_dest_ptr: *const u8,
     local_dest_len: usize,
+    overwrite: bool,
 ) -> u64 {
     guard(0, || {
-        let remote = RemotePath::absolute(unsafe { utf8(remote_path_ptr, remote_path_len) }?)?;
+        let remote = RemotePath::from_display(unsafe { utf8(remote_path_ptr, remote_path_len) }?)?;
         let local = PathBuf::from(unsafe { utf8(local_dest_ptr, local_dest_len) }?);
         let name = remote_file_name(&remote);
         unsafe {
@@ -944,6 +943,7 @@ pub unsafe extern "C" fn rsterm_sftp_download(
                     client,
                     TransferId(id),
                     TransferRequest::Download {
+                        overwrite,
                         remote,
                         name,
                         local,
@@ -1004,7 +1004,7 @@ pub unsafe extern "C" fn rsterm_sftp_edit_locally(
     editor_cmd_len: usize,
 ) -> RstermBytes {
     guard(RstermBytes::EMPTY, || {
-        let remote = RemotePath::absolute(unsafe { utf8(remote_path_ptr, remote_path_len) }?)?;
+        let remote = RemotePath::from_display(unsafe { utf8(remote_path_ptr, remote_path_len) }?)?;
         let editor_cmd = if editor_cmd_len == 0 {
             None
         } else {

@@ -112,6 +112,43 @@ impl Handler for MemorySftp {
         StatusCode::OpUnsupported
     }
 
+    async fn init(
+        &mut self,
+        _: u32,
+        _: std::collections::HashMap<String, String>,
+    ) -> Result<russh_sftp::protocol::Version, Self::Error> {
+        let mut version = russh_sftp::protocol::Version::new();
+        version
+            .extensions
+            .insert("posix-rename@openssh.com".into(), "1".into());
+        Ok(version)
+    }
+
+    async fn extended(
+        &mut self,
+        id: u32,
+        request: String,
+        data: Vec<u8>,
+    ) -> Result<russh_sftp::protocol::Packet, Self::Error> {
+        if request != "posix-rename@openssh.com" {
+            return Err(StatusCode::OpUnsupported);
+        }
+        let mut bytes = data.as_slice();
+        let mut path = || {
+            let len =
+                u32::from_be_bytes(bytes.split_off(..4).unwrap().try_into().unwrap()) as usize;
+            bytes.split_off(..len).unwrap().to_vec()
+        };
+        let old = path();
+        let new = path();
+        if new.ends_with(b"/report.txt") {
+            return Err(StatusCode::PermissionDenied);
+        }
+        let node = self.nodes.remove(&old).ok_or(StatusCode::NoSuchFile)?;
+        self.nodes.insert(new, node);
+        Ok(russh_sftp::protocol::Packet::Status(status(id)))
+    }
+
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, Self::Error> {
         let path = if path == "." {
             SftpString::from("/home/fixture")

@@ -114,7 +114,7 @@ public static class SftpHelpers
 
     public static BreadcrumbSegment[] CompactRemoteBreadcrumbs(string path, int maxSegments = 4)
     {
-        var normalized = string.IsNullOrWhiteSpace(path) ? "/" : path.Trim();
+        var normalized = string.IsNullOrWhiteSpace(path) ? "/" : path;
         var parts = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
         var full = new List<BreadcrumbSegment>(parts.Length + 1) { new("/", "/") };
         var running = "";
@@ -167,9 +167,14 @@ public static class SftpHelpers
         return result.ToArray();
     }
 
+    public static string EscapeRemotePath(string path) => path.Replace("\\", "\\\\")
+        .Replace("\t", "\\t").Replace("\n", "\\n").Replace("\r", "\\r");
+
     public static string JoinRemotePath(string directory, string name)
     {
-        var clean = name.Trim().Trim('/');
+        if (name is "" or "." or ".." || name.Contains('/'))
+            throw new ArgumentException("Enter a single file or folder name.");
+        var clean = EscapeRemotePath(name);
         if (string.IsNullOrWhiteSpace(directory) || directory == "/")
             return "/" + clean;
         return directory.TrimEnd('/') + "/" + clean;

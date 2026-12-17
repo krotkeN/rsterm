@@ -33,7 +33,6 @@ public sealed partial class SearchInput : UserControl
     public SearchInput()
     {
         InitializeComponent();
-        ShortcutLabel = OperatingSystem.IsMacOS() ? "⌘ K" : "Ctrl K";
         SearchBox.KeyDown += (_, args) =>
         {
             InputKeyDown?.Invoke(this, args);
@@ -45,5 +44,9 @@ public sealed partial class SearchInput : UserControl
         };
     }
 
-    public void FocusInput() => SearchBox.Focus();
+    public void FocusInput()
+    {
+        SearchBox.Focus();
+        SearchBox.SelectAll();
+    }
 }

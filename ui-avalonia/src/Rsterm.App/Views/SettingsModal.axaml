@@ -97,6 +97,13 @@
                     </Grid>
                   </Border>
                 </StackPanel>
+                <StackPanel x:Name="LinuxAppearance" Spacing="{StaticResource Spacing/sm}" IsVisible="False">
+                  <TextBlock Text="Window titlebar" Classes="field-label" />
+                  <ComboBox x:Name="LinuxDecorationsCombo" Classes="field" AutomationProperties.Name="Window titlebar" />
+                  <TextBlock Classes="caption" TextWrapping="Wrap"
+                             Text="Automatic puts tabs in the titlebar on GNOME and uses the system titlebar on other desktops." />
+                  <CheckBox x:Name="DesktopFontCheck" Content="Use desktop font for the interface" />
+                </StackPanel>
                 <StackPanel Spacing="4">
                   <TextBlock Text="Terminal Color Scheme" Classes="field-label" />
                   <ComboBox x:Name="TerminalThemeCombo" Classes="field" AutomationProperties.Name="Terminal color scheme" />
@@ -141,6 +148,7 @@
                            PlaceholderText="Leave blank for OS default (pwsh / powershell / $SHELL)"
                            AutomationProperties.Name="Default local shell" />
                 </StackPanel>
+                <CheckBox x:Name="ShellEofCheck" Content="Send Ctrl+D to the shell (split with Ctrl+Alt+D)" />
                 <CheckBox x:Name="CopyOnSelectCheck" Content="Copy selection to clipboard automatically" />
                 <CheckBox x:Name="RightClickPasteCheck" Content="Paste on right-click inside terminal" />
                 <CheckBox x:Name="Osc52Check" Content="Allow remote OSC 52 clipboard writes (opt-in)" />

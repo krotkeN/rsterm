@@ -700,9 +700,13 @@ impl Vault {
         apply_secrets: bool,
     ) -> Result<Option<AppSettings>, VaultError> {
         let mut pending_secrets: Vec<(String, Zeroizing<Vec<u8>>)> = Vec::new();
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Another connection can commit changes while WebDAV is in flight.
+        // Lock out writers before reading the latest state, through the final commit.
+        let tx =
+            rusqlite::Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let now = now_epoch_ms();
+        let latest = self.export_sync_payload(apply_settings, apply_secrets, now)?;
+        let merged = merge_sync_payloads(&latest, merged, apply_secrets, now);
 
         // 1. Apply Snippets
         let mut existing_snippets = HashMap::<String, RecordId>::new();
@@ -1116,6 +1120,26 @@ mod tests {
     use crate::storage::{keyring::MemorySecretStore, vault::SecretChange};
 
     use super::*;
+
+    #[test]
+    fn applying_a_stale_response_keeps_local_creates_and_deletes() {
+        let mut vault = Vault::in_memory(Arc::new(MemorySecretStore::default())).unwrap();
+        let snippet = |name: &str| Snippet {
+            name: name.into(),
+            command: "pwd".into(),
+            ..Default::default()
+        };
+        let old = vault.save_snippet(None, &snippet("old")).unwrap();
+        let stale = vault
+            .export_sync_payload(false, false, now_epoch_ms())
+            .unwrap();
+        vault.delete_snippet(old).unwrap();
+        vault.save_snippet(None, &snippet("new")).unwrap();
+        vault.apply_sync_payload(&stale, false, false).unwrap();
+        let remaining = vault.snapshot().unwrap().snippets;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].value.name, "new");
+    }
 
     #[test]
     fn two_device_lww_tombstone_merge_handles_overrides_orphan_jumps_and_secret_stripping() {

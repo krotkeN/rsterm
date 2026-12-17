@@ -204,7 +204,15 @@ public sealed class CoreTests
             DefaultPort: 2222,
             DefaultAuth: "key",
             DefaultJumpHostId: bastionId,
-            DefaultStartupCommand: "tmux new -A -s prod"));
+            DefaultStartupCommand: "tmux new -A -s prod",
+            DefaultOverrides: new HostOverridesDto(TerminalFontFamily: "Consolas", TerminalFontSize: 17)));
+
+        var inherited = vault.GetHost(appId);
+        Assert.Null(inherited.Overrides.TerminalFontFamily);
+        Assert.Equal("Consolas", inherited.EffectiveOverrides?.TerminalFontFamily);
+        Assert.Equal(17f, inherited.EffectiveOverrides?.TerminalFontSize);
+        vault.MarkConnected(appId);
+        Assert.NotNull(Assert.Single(vault.ListHosts().Hosts, h => h.Id == appId).LastConnectedAtMs);
 
         var resolved = vault.ResolveEffectiveHost(new ResolveEffectiveHostRequest(bastionId, ["Prod"], appId));
         Assert.Contains(resolved.Hints, h => h.Field == "username" && h.Value == "deploy" && h.Folder == "Prod");
@@ -294,9 +302,23 @@ public sealed class CoreTests
         Assert.True(bundle.AvailableThemes.Length >= 8);
         bundle.Settings.Theme = "light";
         bundle.Settings.UiThemeId = "rsterm-light";
+        bundle.Settings.FollowSystemTheme = true;
+        bundle.Settings.LinuxDecorations = "integrated";
+        bundle.Settings.LinuxUseDesktopFont = false;
+        bundle.Settings.StartupView = "restore_last";
+        bundle.Settings.CtrlDBehavior = "send_shell_eof";
         bundle.Settings.FontSize = 16;
         bundle.Settings.ScrollbackLines = 25_000;
         vault.SaveSettings(bundle.Settings);
+        vault.SaveLastView(false);
+        Assert.False(vault.GetSettings().StartsOnHostsPage);
+        var appearance = vault.GetSettings().Settings;
+        Assert.True(appearance.FollowSystemTheme);
+        Assert.Equal("integrated", appearance.LinuxDecorations);
+        Assert.False(appearance.LinuxUseDesktopFont);
+        Assert.Equal("send_shell_eof", vault.GetSettings().Settings.CtrlDBehavior);
+        vault.SaveLastView(true);
+        Assert.True(vault.GetSettings().StartsOnHostsPage);
         Assert.Equal(VaultTheme.Light, vault.GetTheme());
         Assert.Equal(16f, vault.GetTerminalFontSize());
         var exported = vault.ExportSettingsJson();
@@ -358,6 +380,8 @@ public sealed class CoreTests
         Assert.Equal("data", crumbs[3].Label);
 
         Assert.Equal("/srv/app", SftpHelpers.JoinRemotePath("/srv", "app"));
+        Assert.Equal(@"/srv/a\\b ", SftpHelpers.JoinRemotePath("/srv", @"a\b "));
+        Assert.Throws<ArgumentException>(() => SftpHelpers.JoinRemotePath("/srv", "../other"));
         Assert.Equal("/srv", SftpHelpers.ParentRemotePath("/srv/app"));
         Assert.Equal("/", SftpHelpers.ParentRemotePath("/srv"));
         Assert.Equal("1.5 KB", SftpHelpers.FormatSize(1500));
@@ -397,7 +421,29 @@ public sealed class CoreTests
             var echoPort = ushort.Parse(File.ReadAllText(echoPortFile).Trim());
 
             using var vault = VaultClient.Open(temp.Path);
-            using var session = vault.ConnectAdhoc($"ops@127.0.0.1:{sshPort}");
+            var settings = vault.GetSettings().Settings;
+            settings.DefaultSshPort = (ushort)sshPort;
+            vault.SaveSettings(settings);
+            using (var standalone = vault.OpenSftpAdhoc("ops@127.0.0.1"))
+            {
+                var ready = false;
+                var timeout = DateTime.UtcNow.AddSeconds(12);
+                while (!ready && DateTime.UtcNow < timeout)
+                {
+                    foreach (var ev in standalone.PollEvents())
+                    {
+                        if (ev.Kind == "hostKeyPrompt") Assert.True(standalone.RespondHostKey(true));
+                        if (ev.Kind == "connected") ready = true;
+                        if (ev.Kind == "error") Assert.Fail(ev.Message);
+                    }
+                    if (!ready) await Task.Delay(25);
+                }
+                Assert.True(ready);
+                Assert.Contains(standalone.ListDir().Entries, e => e.Name == "configs");
+                Assert.False(File.Exists(System.IO.Path.Combine(runDir, "shells.txt")));
+            }
+
+            using var session = vault.ConnectAdhoc("ops@127.0.0.1");
             var connected = false;
             var connectDeadline = DateTime.UtcNow.AddSeconds(12);
             while (!connected && DateTime.UtcNow < connectDeadline)

@@ -2,6 +2,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:c="using:Rsterm.App.Controls">
   <Styles.Resources>
+    <x:Double x:Key="DashboardBodySize">12</x:Double>
+    <x:Double x:Key="DashboardCaptionSize">11</x:Double>
     <ControlTheme x:Key="DashboardButton" TargetType="ContentControl">
       <Setter Property="Template">
         <ControlTemplate>
@@ -17,13 +19,13 @@
     </ControlTheme>
   </Styles.Resources>
   <Style Selector="Window">
-    <Setter Property="FontFamily" Value="{StaticResource Font.Inter}" />
+    <Setter Property="FontFamily" Value="{DynamicResource Font.UI}" />
     <Setter Property="FontSize" Value="14" />
     <Setter Property="Foreground" Value="{DynamicResource text/primary.Brush}" />
     <Setter Property="UseLayoutRounding" Value="True" />
   </Style>
   <Style Selector="TextBlock.caption">
-    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontSize" Value="{DynamicResource DashboardBodySize}" />
     <Setter Property="LineHeight" Value="18" />
     <Setter Property="Foreground" Value="{DynamicResource text/secondary_readable.Brush}" />
   </Style>
@@ -42,12 +44,12 @@
   </Style>
   <Style Selector="TextBlock.mono">
     <Setter Property="FontFamily" Value="{StaticResource Font.JetBrainsMono}" />
-    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontSize" Value="{DynamicResource DashboardBodySize}" />
     <Setter Property="LineHeight" Value="18" />
     <Setter Property="Foreground" Value="{DynamicResource text/secondary_readable.Brush}" />
   </Style>
   <Style Selector="TextBlock.micro, TextBlock.shortcut">
-    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontSize" Value="{DynamicResource DashboardCaptionSize}" />
     <Setter Property="FontWeight" Value="Medium" />
     <Setter Property="LineHeight" Value="16" />
   </Style>
@@ -117,11 +119,40 @@
     <Setter Property="Width" Value="34" />
     <Setter Property="Height" Value="38" />
   </Style>
+  <Style Selector="Window.linux Button.action.window-control">
+    <Setter Property="Width" Value="30" />
+    <Setter Property="Height" Value="30" />
+    <Setter Property="CornerRadius" Value="{StaticResource Radius/pill}" />
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface_elevated.Brush}" />
+  </Style>
+  <Style Selector="Window.linux Button.action.window-control:pointerover">
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface_hover_solid.Brush}" />
+  </Style>
+  <Style Selector="Window.linux Border.session-tab.selected">
+    <Setter Property="BorderBrush" Value="{DynamicResource borders/subtle.Brush}" />
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface_selected.Brush}" />
+  </Style>
   <Style Selector="Button.action.window-close:pointerover">
     <Setter Property="Background" Value="{DynamicResource accents/danger_subtle.Brush}" />
   </Style>
   <Style Selector="Button.action.selected, RadioButton.folder:checked">
     <Setter Property="Background" Value="{DynamicResource backgrounds/surface_selected.Brush}" />
+  </Style>
+  <Style Selector="StackPanel.close-prompt">
+    <Setter Property="Margin" Value="{StaticResource Spacing/md.Inset}" />
+    <Setter Property="Spacing" Value="{StaticResource Spacing/lg}" />
+  </Style>
+  <Style Selector="StackPanel.prompt-actions">
+    <Setter Property="Spacing" Value="{StaticResource Spacing/sm}" />
+  </Style>
+  <Style Selector="Border.session-tab">
+    <Setter Property="CornerRadius" Value="{StaticResource Radius/tab}" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+  <Style Selector="Border.session-tab.selected">
+    <Setter Property="Background" Value="{DynamicResource backgrounds/surface_elevated.Brush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource borders/focus.Brush}" />
   </Style>
   <Style Selector="Button.action.tab.selected">
     <Setter Property="Background" Value="{DynamicResource backgrounds/surface_elevated.Brush}" />
@@ -137,7 +168,7 @@
   </Style>
   <Style Selector="RadioButton.folder">
     <Setter Property="Background" Value="{DynamicResource backgrounds/surface.Brush}" />
-    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontSize" Value="{DynamicResource DashboardBodySize}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="HorizontalAlignment" Value="Stretch" />
   </Style>
@@ -265,7 +296,7 @@
   </Style>
   <Style Selector="TextBox.field.mono">
     <Setter Property="FontFamily" Value="{StaticResource Font.JetBrainsMono}" />
-    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontSize" Value="{DynamicResource DashboardBodySize}" />
   </Style>
   <Style Selector="ComboBox.field">
     <Setter Property="Background" Value="{DynamicResource backgrounds/input_bg.Brush}" />
@@ -304,12 +335,12 @@
     <Setter Property="Background" Value="{DynamicResource backgrounds/surface_selected.Brush}" />
   </Style>
   <Style Selector="TextBlock.field-label">
-    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontSize" Value="{DynamicResource DashboardBodySize}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="Foreground" Value="{DynamicResource text/secondary_readable.Brush}" />
   </Style>
   <Style Selector="TextBlock.inherit-hint">
-    <Setter Property="FontSize" Value="11" />
+    <Setter Property="FontSize" Value="{DynamicResource DashboardCaptionSize}" />
     <Setter Property="Foreground" Value="{DynamicResource text/secondary_readable.Brush}" />
     <Setter Property="FontStyle" Value="Italic" />
   </Style>

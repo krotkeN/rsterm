@@ -7,7 +7,6 @@ using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Avalonia.Threading;
-using CommunityToolkit.Mvvm.Input;
 using Rsterm.App.Controls;
 using Rsterm.Core;
 using Rsterm.Core.Interop;
@@ -28,28 +27,40 @@ public sealed partial class HostsDashboardWindow
     private void InitializeTerminals()
     {
         AddHandler(HostCard.ConnectRequestedEvent, HostConnect);
-        SizeChanged += (_, args) => SessionTabViewport.MaxWidth = Math.Max(120, args.NewSize.Width - 340);
+        SessionTabViewport.SizeChanged += (_, _) => RevealActiveTab();
+        SessionTabViewport.AddHandler(PointerWheelChangedEvent, ScrollTabs, RoutingStrategies.Tunnel);
+        QuickConnectItem.Header = Shortcuts.Label("Quick Connect (Ctrl+K / Ctrl+T)");
+        LocalTerminalItem.Header = Shortcuts.Label("Local Terminal (Ctrl+Shift+T)");
+        ToolTip.SetTip(SettingsNavButton, Shortcuts.Label("Settings (Ctrl+,)"));
+        ToolTip.SetTip(HostsTab, Shortcuts.Label("Hosts (Ctrl+Shift+H)"));
+        Search.ShortcutLabel = Shortcuts.Label("Ctrl+F");
+        Search.InputKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape && !string.IsNullOrEmpty(model.SearchText))
+            {
+                model.SearchText = "";
+                e.Handled = true;
+            }
+        };
         Search.Submitted += () => _ = ConnectQuickInputAsync();
-        var shortcut = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
-        AddShortcut(Key.H, shortcut | KeyModifiers.Shift, ShowHosts);
-        AddShortcut(Key.T, shortcut | KeyModifiers.Shift, () => _ = OpenLocalTerminalAsync());
-        AddShortcut(Key.W, shortcut, () => { if (activeTerminal is { } tab) CloseTerminal(tab); });
-        AddShortcut(Key.F, shortcut | KeyModifiers.Shift, () => activeTerminal?.FocusSearch());
-        AddShortcut(Key.B, shortcut | KeyModifiers.Shift, () => activeTerminal?.ToggleBroadcast());
-        AddShortcut(Key.D, shortcut, () => activeTerminal?.RequestSplit(SplitAxis.Horizontal));
-        AddShortcut(Key.D, shortcut | KeyModifiers.Shift, () => activeTerminal?.RequestSplit(SplitAxis.Vertical));
     }
 
-    private void AddShortcut(Key key, KeyModifiers modifiers, Action execute) =>
-        KeyBindings.Add(new KeyBinding { Gesture = new KeyGesture(key, modifiers), Command = new RelayCommand(execute) });
+    private void ScrollTabs(object? sender, PointerWheelEventArgs e)
+    {
+        if (e.Delta.Y == 0 || SessionTabViewport.Extent.Width <= SessionTabViewport.Viewport.Width)
+            return;
+        var step = SessionTabs.Children.FirstOrDefault()?.Bounds.Width ?? 0;
+        SessionTabViewport.Offset = new Vector(SessionTabViewport.Offset.X - e.Delta.Y * step, 0);
+        e.Handled = true;
+    }
 
     private void OpenQuickConnect()
     {
-        ShowHosts();
+        NavigateVaultSection(VaultSection.Hosts);
+        Search.UpdateLayout();
         Search.FocusInput();
     }
 
-    private void SelectHosts(object? sender, RoutedEventArgs args) => ShowHosts();
     private async void QuickConnect(object? sender, RoutedEventArgs args) => await ConnectQuickInputAsync();
     private async void OpenLocalTerminalClick(object? sender, RoutedEventArgs args) => await OpenLocalTerminalAsync();
 
@@ -82,12 +93,19 @@ public sealed partial class HostsDashboardWindow
             Search.FocusInput();
             return Task.CompletedTask;
         }
-        var forward = input.StartsWith("ssh -A ", StringComparison.Ordinal);
-        var destination = forward ? input[7..].Trim() : input;
-        var target = destination.StartsWith("ssh ", StringComparison.Ordinal) ? destination[4..].Trim() : destination;
-        var at = target.IndexOf('@');
-        var host = at >= 0 ? target[(at + 1)..] : target;
-        return OpenTerminalAsync(new TerminalTarget(destination, host, at >= 0 ? target[..at] : null, ForwardAgent: forward));
+        if (!CommandPaletteOverlay.TryDestination(input, out var destination, out var forward))
+        {
+            StatusFeedback.Text = "Enter a saved host name or user@host:port.";
+            Search.FocusInput();
+            return Task.CompletedTask;
+        }
+        return OpenTerminalAsync(AdhocTarget(destination, forward));
+    }
+
+    private static TerminalTarget AdhocTarget(string destination, bool forward)
+    {
+        var at = destination.IndexOf('@');
+        return new TerminalTarget(destination, destination[(at + 1)..], destination[..at], ForwardAgent: forward);
     }
 
     private static TerminalTarget TargetFor(HostEntry host) => new(host.Address, host.Alias, host.User, host.Id);
@@ -107,22 +125,24 @@ public sealed partial class HostsDashboardWindow
             {
                 using var vault = VaultClient.Open();
                 var font = vault.GetTerminalFontSize();
+                var overrides = target.HostId is { } saved ? vault.GetHost(saved).EffectiveOverrides : null;
                 var snippets = split is null ? vault.ListSnippets() : [];
                 var session = target.IsLocal
                     ? vault.OpenLocalShell(target.LocalShell, target.LocalCwd)
                     : target.HostId is { } id
                         ? vault.ConnectSaved(id)
                         : vault.ConnectAdhoc(target.Destination, target.ForwardAgent);
-                return (Session: session, Font: font, Snippets: snippets);
+                return (Session: session, Font: font, Snippets: snippets, Overrides: overrides);
             });
             session = result.Session;
             if (windowClosed || (split is not null && !terminals.Any(tab => tab.Workspace == split)))
                 return;
             terminalFontSize ??= result.Font;
-            var pane = new TerminalPaneView(this, target, session, terminalFontSize.Value);
+            var pane = new TerminalPaneView(this, target, session, terminalFontSize.Value, result.Overrides);
+            pane.HostConnected += RecordHostConnected;
             if (cachedSettings is { } bundle)
             {
-                pane.SetLineHeight(bundle.Settings.TerminalLineHeight);
+                pane.ApplyPreferences(bundle.Settings);
                 pane.ApplyThemeOverride(ResolveTerminalThemeOverride(bundle));
             }
             session = null;
@@ -134,15 +154,7 @@ public sealed partial class HostsDashboardWindow
             else
             {
                 var workspace = new TerminalWorkspace(pane, model.SavedHosts, result.Snippets);
-                if (cachedSettings is { } activeBundle)
-                    workspace.ApplySftpSettings(activeBundle.Settings);
-                workspace.Changed += UpdateTab;
-                workspace.SplitRequested += SplitTerminal;
-                workspace.SnippetRunRequested += (_, snippet) => TriggerSnippet(snippet, workspace);
-                workspace.CloseRequested += CloseTerminal;
-                workspace.Zoom += PersistZoom;
-                terminals.Add(CreateTab(workspace));
-                ShowTerminal(workspace);
+                AddSession(workspace);
             }
         }
         catch (Exception exception) when (exception is VaultException or DllNotFoundException or ArgumentException)
@@ -157,6 +169,19 @@ public sealed partial class HostsDashboardWindow
         }
     }
 
+    internal void AddSession(TerminalWorkspace workspace)
+    {
+        if (cachedSettings is { } bundle)
+            workspace.ApplySftpSettings(bundle.Settings);
+        workspace.Changed += UpdateTab;
+        workspace.SplitRequested += SplitTerminal;
+        workspace.SnippetRunRequested += (_, snippet) => TriggerSnippet(snippet, workspace);
+        workspace.CloseRequested += CloseTerminal;
+        workspace.Zoom += PersistZoom;
+        terminals.Add(CreateTab(workspace));
+        ShowTerminal(workspace);
+    }
+
     private async void SplitTerminal(TerminalWorkspace workspace, TerminalTarget target, SplitAxis axis) =>
         await OpenTerminalAsync(target, workspace, axis);
 
@@ -169,18 +194,29 @@ public sealed partial class HostsDashboardWindow
         select.Click += (_, _) => ShowTerminal(workspace);
         var close = new IconButton { Width = 24 };
         AutomationProperties.SetName(close, "Close session tab");
-        ToolTip.SetTip(close, "Close session tab");
+        ToolTip.SetTip(close, Shortcuts.Label("Close tab (Ctrl+Shift+W or middle-click)"));
         var glyph = new SvgIcon { Icon = "CloseGlyph" };
         glyph[!SvgIcon.StrokeProperty] = new DynamicResourceExtension("text/secondary.Brush");
         close.Content = glyph;
         close.Click += (_, _) => CloseTerminal(workspace);
         var surface = new Border
         {
-            CornerRadius = new CornerRadius(10),
+            Classes = { "session-tab" },
             BorderThickness = new Thickness(1),
             Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { select, close } },
         };
-        surface[!Border.BorderBrushProperty] = new DynamicResourceExtension("borders/subtle.Brush");
+        surface.AddHandler(PointerPressedEvent, (_, e) =>
+        {
+            if (e.GetCurrentPoint(surface).Properties.PointerUpdateKind != PointerUpdateKind.MiddleButtonPressed)
+                return;
+            e.Handled = true;
+            CloseTerminal(workspace);
+        }, RoutingStrategies.Tunnel);
+        var duplicate = new MenuItem { Header = "Duplicate active pane in new tab" };
+        duplicate.Click += (_, _) => _ = OpenTerminalAsync(workspace.ActiveTarget);
+        var closeTab = new MenuItem { Header = "Close tab" };
+        closeTab.Click += (_, _) => CloseTerminal(workspace);
+        surface.ContextMenu = new HostContextMenu { Items = { duplicate, new Separator(), closeTab } };
         SessionTabs.Children.Add(surface);
         return new SessionTab(workspace, surface, title, dot);
     }
@@ -192,6 +228,9 @@ public sealed partial class HostsDashboardWindow
             return;
         var active = ReferenceEquals(activeTerminal, workspace);
         tab.Title.Text = workspace.Title;
+        if (active)
+            Title = $"rsterm — {workspace.Title}";
+        ToolTip.SetTip(tab.Title, $"{workspace.Title} · {workspace.Status}");
         tab.Title[!TextBlock.ForegroundProperty] = new DynamicResourceExtension(active
             ? "text/primary.Brush" : "text/secondary_readable.Brush");
         tab.Dot[!Border.BackgroundProperty] = new DynamicResourceExtension(workspace.Status switch
@@ -203,13 +242,19 @@ public sealed partial class HostsDashboardWindow
             var s when s.StartsWith("Exited", StringComparison.Ordinal) => "accents/warning.Brush",
             _ => "text/secondary.Brush",
         });
-        tab.Surface[!Border.BackgroundProperty] = new DynamicResourceExtension(active
-            ? "backgrounds/surface_elevated.Brush" : "backgrounds/canvas.Brush");
+        tab.Surface.Classes.Set("selected", active);
+    }
+
+    private void RevealActiveTab()
+    {
+        if (activeTerminal is { } workspace)
+            terminals.Find(tab => tab.Workspace == workspace)?.Surface.BringIntoView();
     }
 
     private void ShowTerminal(TerminalWorkspace workspace)
     {
         activeTerminal = lastTerminal = workspace;
+        RememberView(false);
         DashboardLayout.IsVisible = false;
         TerminalHost.Content = workspace;
         TerminalHost.IsVisible = true;
@@ -217,31 +262,48 @@ public sealed partial class HostsDashboardWindow
         SftpTab.Classes.Remove("selected");
         foreach (var tab in terminals)
             UpdateTab(tab.Workspace);
-        terminals.Find(tab => tab.Workspace == workspace)?.Surface.BringIntoView();
-        Dispatcher.UIThread.Post(workspace.FocusTerminal, DispatcherPriority.Input);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (windowClosed || activeTerminal != workspace)
+                return;
+            RevealActiveTab();
+            if (!AnyOverlayVisible())
+                workspace.FocusTerminal();
+        }, DispatcherPriority.Loaded);
     }
 
     private void ShowHosts()
     {
         activeTerminal = null;
+        RememberView(true);
         TerminalHost.Content = null;
         TerminalHost.IsVisible = false;
         DashboardLayout.IsVisible = true;
-        HostsTab.Classes.Set("selected", activeSection != VaultSection.Sftp);
+        HostsTab.Classes.Set("selected", activeSection == VaultSection.Hosts);
         SftpTab.Classes.Set("selected", activeSection == VaultSection.Sftp);
         foreach (var tab in terminals)
             UpdateTab(tab.Workspace);
-        HostsTab.Focus();
+        Title = DashboardTitle(activeSection);
+        if (activeSection == VaultSection.Sftp)
+            SftpTab.Focus();
+        else if (!HostsTab.Focus())
+            NavHosts.Focus();
     }
 
-    private void CloseTerminal(TerminalWorkspace workspace)
+    private async void CloseTerminal(TerminalWorkspace workspace)
     {
         var tab = terminals.Find(item => item.Workspace == workspace);
         if (tab is null)
             return;
-        terminals.Remove(tab);
+        if (cachedSettings?.Settings.ConfirmCloseActiveTab == true && workspace.HasLiveSsh &&
+            !await ConfirmCloseAsync(workspace))
+            return;
+        var index = terminals.IndexOf(tab);
+        if (index < 0 || windowClosed)
+            return;
+        terminals.RemoveAt(index);
         SessionTabs.Children.Remove(tab.Surface);
-        var next = terminals.LastOrDefault()?.Workspace;
+        var next = terminals.Count == 0 ? null : terminals[Math.Min(index, terminals.Count - 1)].Workspace;
         if (lastTerminal == workspace)
             lastTerminal = next;
         if (activeTerminal == workspace)
@@ -251,7 +313,34 @@ public sealed partial class HostsDashboardWindow
             else
                 ShowTerminal(next);
         }
+        else if (activeTerminal is { } active && !active.IsKeyboardFocusWithin)
+            active.FocusTerminal();
         workspace.Dispose();
+    }
+
+    private async Task<bool> ConfirmCloseAsync(TerminalWorkspace workspace)
+    {
+        var cancel = new ActionButton { Content = "Cancel", IsCancel = true, IsDefault = true };
+        var close = new ActionButton { Content = "Close tab", Classes = { "danger" } };
+        var dialog = new Window
+        {
+            Title = "Close SSH tab?", Width = 440, SizeToContent = SizeToContent.Height, CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = new StackPanel
+            {
+                Classes = { "close-prompt" },
+                Children =
+                {
+                    new TextBlock { Text = $"Closing {workspace.Title} will end all sessions in this tab.", TextWrapping = TextWrapping.Wrap },
+                    new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+                        Classes = { "prompt-actions" }, Children = { cancel, close } },
+                },
+            },
+        };
+        dialog[!Window.BackgroundProperty] = new DynamicResourceExtension("backgrounds/surface.Brush");
+        cancel.Click += (_, _) => dialog.Close(false);
+        close.Click += (_, _) => dialog.Close(true);
+        return await dialog.ShowDialog<bool>(this);
     }
 
     private void CloseAllTerminals()

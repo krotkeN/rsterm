@@ -508,6 +508,22 @@ namespace Rsterm.Core.Interop
         internal static extern bool rsterm_vault_delete_forward(RstermVaultHandle* handle, long forward_id);
 
         /// <summary>
+        ///  # Safety
+        ///  The vault handle must remain live throughout this call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_save_last_view", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_vault_save_last_view(RstermVaultHandle* handle, [MarshalAs(UnmanagedType.U1)] bool hosts_page);
+
+        /// <summary>
+        ///  # Safety
+        ///  The vault handle must remain live throughout this call.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "rsterm_vault_mark_connected", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        internal static extern bool rsterm_vault_mark_connected(RstermVaultHandle* handle, long id, long timestamp_ms);
+
+        /// <summary>
         ///  Returns the normalized `AppSettings` alongside all available built-in and custom themes.
         ///
         ///  # Safety
@@ -648,7 +664,7 @@ namespace Rsterm.Core.Interop
         ///  The handle must remain live. Both buffers must be readable UTF-8 for their specified lengths.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "rsterm_sftp_download", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
-        internal static extern ulong rsterm_sftp_download(RstermSftpHandle* handle, byte* remote_path_ptr, nuint remote_path_len, byte* local_dest_ptr, nuint local_dest_len);
+        internal static extern ulong rsterm_sftp_download(RstermSftpHandle* handle, byte* remote_path_ptr, nuint remote_path_len, byte* local_dest_ptr, nuint local_dest_len, [MarshalAs(UnmanagedType.U1)] bool overwrite);
 
         /// <summary>
         ///  Cancels a running upload or download transfer.

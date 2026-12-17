@@ -34,15 +34,23 @@ impl ContentFingerprint {
     }
 
     pub fn from_file(path: &Path, max_bytes: u64) -> Result<Self, EditWatchError> {
-        let meta = fs::metadata(path)?;
-        if !meta.is_file() {
-            return Err(EditWatchError::NotAFile);
-        }
-        validate_edit_file_size(Some(meta.len()), max_bytes)?;
-        let bytes = fs::read(path)?;
-        validate_edit_file_size(Some(bytes.len() as u64), max_bytes)?;
-        Ok(Self::from_bytes(&bytes))
+        Ok(Self::from_bytes(&read_edit(path, max_bytes)?))
     }
+}
+
+fn read_edit(path: &Path, max_bytes: u64) -> Result<Vec<u8>, EditWatchError> {
+    use io::Read;
+    let file = fs::File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(EditWatchError::NotAFile);
+    }
+    validate_edit_file_size(Some(meta.len()), max_bytes)?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    validate_edit_file_size(Some(bytes.len() as u64), max_bytes)?;
+    Ok(bytes)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -59,6 +67,8 @@ pub enum EditWatchError {
     Watch(#[from] notify::Error),
     #[error("Tracked edit entry was not found.")]
     UnknownEntry,
+    #[error("An upload is already in progress.")]
+    Busy,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -68,8 +78,8 @@ pub enum EditSyncState {
     Failed { reason: String },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingEditUpload {
+    pub contents: Vec<u8>,
     pub edit_id: u64,
     pub remote_path: RemotePath,
     pub local_path: PathBuf,
@@ -366,16 +376,18 @@ impl EditWatchSession {
             // the replacement in; skip silently until the replacement event arrives.
             return Ok(None);
         }
-        let digest = ContentFingerprint::from_file(&entry.local_path, self.max_bytes)?;
-        if digest == entry.last_synced {
+        // Completion schedules a fresh check, including a save that reverted to the original.
+        if matches!(entry.state, EditSyncState::Uploading { .. }) {
             return Ok(None);
         }
-        if matches!(entry.state, EditSyncState::Uploading { digest: in_flight } if in_flight == digest)
-        {
+        let contents = read_edit(&entry.local_path, self.max_bytes)?;
+        let digest = ContentFingerprint::from_bytes(&contents);
+        if digest == entry.last_synced {
             return Ok(None);
         }
         entry.state = EditSyncState::Uploading { digest };
         Ok(Some(PendingEditUpload {
+            contents,
             edit_id: id,
             remote_path: entry.remote_path.clone(),
             local_path: entry.local_path.clone(),
@@ -389,9 +401,14 @@ impl EditWatchSession {
         let Some(entry) = self.entries.get_mut(&id) else {
             return Err(EditWatchError::UnknownEntry);
         };
-        let digest = ContentFingerprint::from_file(&entry.local_path, self.max_bytes)?;
+        if matches!(entry.state, EditSyncState::Uploading { .. }) {
+            return Err(EditWatchError::Busy);
+        }
+        let contents = read_edit(&entry.local_path, self.max_bytes)?;
+        let digest = ContentFingerprint::from_bytes(&contents);
         entry.state = EditSyncState::Uploading { digest };
         Ok(PendingEditUpload {
+            contents,
             edit_id: id,
             remote_path: entry.remote_path.clone(),
             local_path: entry.local_path.clone(),
@@ -402,6 +419,10 @@ impl EditWatchSession {
 
     pub fn mark_upload_succeeded(&mut self, id: u64, digest: ContentFingerprint) -> Option<String> {
         let entry = self.entries.get_mut(&id)?;
+        if !matches!(entry.state, EditSyncState::Uploading { digest: active } if active == digest) {
+            return None;
+        }
+        (self.on_change)(id);
         entry.last_synced = digest;
         entry.state = EditSyncState::Synced;
         entry.last_uploaded_at = Some(Instant::now());
@@ -448,7 +469,13 @@ fn cleanup_entry(mut entry: WatchedEdit) -> Option<PathBuf> {
     entry._watcher = None;
     match entry.state {
         EditSyncState::Synced => {
-            let _ = fs::remove_file(&entry.local_path);
+            // The watcher may still be debouncing a save when the session closes.
+            if !ContentFingerprint::from_file(&entry.local_path, entry.last_synced.len)
+                .is_ok_and(|digest| digest == entry.last_synced)
+                || fs::remove_file(&entry.local_path).is_err()
+            {
+                return Some(entry.local_path);
+            }
             let _ = fs::remove_dir(&entry.parent_dir);
             None
         }
@@ -671,6 +698,39 @@ mod tests {
         assert!(retained.is_empty());
         assert!(!local_path.exists());
         assert!(!root.exists());
+    }
+
+    #[test]
+    fn closing_during_debounce_keeps_the_unsynced_file() {
+        let root = unique_temp_root("debounce");
+        let mut edits = EditWatchSession::with_root(root.clone(), MAX_LOCAL_EDIT_BYTES, |_| {});
+        let remote = RemotePath::absolute("/doc").unwrap();
+        let (id, dir, file) = edits.prepare_scratch_path(&remote, b"doc").unwrap();
+        fs::write(&file, b"one").unwrap();
+        edits
+            .register_watched_file(
+                id,
+                remote,
+                "doc".into(),
+                dir,
+                file.clone(),
+                ContentFingerprint::from_bytes(b"one"),
+            )
+            .unwrap();
+        fs::write(&file, b"two").unwrap();
+        let first = edits.check_file_changed(id).unwrap().unwrap();
+        fs::write(&file, b"three").unwrap();
+        assert_eq!(first.contents, b"two");
+        assert!(edits.check_file_changed(id).unwrap().is_none());
+        assert!(matches!(edits.prepare_retry(id), Err(EditWatchError::Busy)));
+        edits.mark_upload_succeeded(id, first.digest).unwrap();
+        let next = edits.check_file_changed(id).unwrap().unwrap();
+        assert_eq!(next.contents, b"three");
+        edits.mark_upload_succeeded(id, next.digest).unwrap();
+        fs::write(&file, b"four!").unwrap();
+        assert_eq!(edits.stop_watching(id), Some(file.clone()));
+        assert_eq!(fs::read(file).unwrap(), b"four!");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

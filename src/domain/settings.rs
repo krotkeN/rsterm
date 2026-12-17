@@ -266,12 +266,25 @@ impl WorkspaceLayoutSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinuxDecorations {
+    #[default]
+    Automatic,
+    System,
+    Integrated,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub version: u32,
     // Appearance & Themes
     pub theme: AppThemePreference,
+    // These are local desktop preferences. None preserves the platform's initial choice.
+    pub follow_system_theme: Option<bool>,
+    pub linux_decorations: LinuxDecorations,
+    pub linux_use_desktop_font: bool,
     pub terminal_color_scheme: TerminalColorScheme,
     #[serde(default)]
     pub ui_theme_id: String,
@@ -333,6 +346,9 @@ impl Default for AppSettings {
         Self {
             version: APP_SETTINGS_VERSION,
             theme: AppThemePreference::Dark,
+            follow_system_theme: None,
+            linux_decorations: LinuxDecorations::Automatic,
+            linux_use_desktop_font: true,
             terminal_color_scheme: TerminalColorScheme::FollowAppTheme,
             ui_theme_id: String::new(),
             terminal_theme_id: None,
@@ -481,6 +497,9 @@ impl AppSettings {
     /// and all sync transport configuration.
     pub fn to_synced_settings(&self) -> Self {
         let mut copy = self.clone().normalized();
+        copy.follow_system_theme = None;
+        copy.linux_decorations = LinuxDecorations::Automatic;
+        copy.linux_use_desktop_font = true;
         copy.sftp_editor_command.clear();
         copy.local_shell_override.clear();
         copy.sidebar_width = None;
@@ -492,6 +511,9 @@ impl AppSettings {
     /// Applies portable synced settings from another device while preserving this device's
     /// local editor command, local shell override, custom pane sizes, and sync transport configuration.
     pub fn apply_synced_settings(&mut self, remote: &Self) {
+        let follow_system_theme = self.follow_system_theme;
+        let linux_decorations = self.linux_decorations;
+        let linux_use_desktop_font = self.linux_use_desktop_font;
         let local_editor = self.sftp_editor_command.clone();
         let local_shell = self.local_shell_override.clone();
         let local_sidebar_width = self.sidebar_width;
@@ -504,6 +526,9 @@ impl AppSettings {
         let local_sync_auto = self.sync_auto;
 
         *self = remote.clone().normalized();
+        self.follow_system_theme = follow_system_theme;
+        self.linux_decorations = linux_decorations;
+        self.linux_use_desktop_font = linux_use_desktop_font;
         self.sftp_editor_command = local_editor;
         self.local_shell_override = local_shell;
         self.sidebar_width = local_sidebar_width;
@@ -1345,6 +1370,9 @@ mod tests {
 
         // Applying portable settings preserves local device's editor command, pane sizes, and sync config
         let mut target = AppSettings {
+            follow_system_theme: Some(false),
+            linux_decorations: LinuxDecorations::System,
+            linux_use_desktop_font: false,
             sftp_editor_command: "vim".into(),
             sidebar_width: Some(260.0),
             sync_enabled: true,
@@ -1354,6 +1382,15 @@ mod tests {
         }
         .normalized();
         target.apply_synced_settings(&portable);
+        assert_eq!(target.follow_system_theme, Some(false));
+        assert_eq!(target.linux_decorations, LinuxDecorations::System);
+        assert!(!target.linux_use_desktop_font);
+        assert_eq!(
+            target.to_synced_settings().linux_decorations,
+            LinuxDecorations::Automatic
+        );
+        assert_eq!(target.to_synced_settings().follow_system_theme, None);
+        assert!(target.to_synced_settings().linux_use_desktop_font);
         assert_eq!(target.theme, AppThemePreference::Light);
         assert_eq!(target.sftp_editor_command, "vim");
         assert_eq!(target.sidebar_width, Some(260.0));

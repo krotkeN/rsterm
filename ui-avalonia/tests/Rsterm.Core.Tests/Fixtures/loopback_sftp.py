@@ -197,6 +197,8 @@ class Server(paramiko.ServerInterface):
         return True
 
     def check_channel_shell_request(self, channel):
+        with (run_dir / "shells.txt").open("a", encoding="ascii") as output:
+            output.write("shell\n")
         self.shell.set()
         return True
 

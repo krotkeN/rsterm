@@ -820,7 +820,7 @@ impl SftpPane {
         let upload_dir = pending.remote_path.parent();
         self.transfer_inner(
             TransferRequest::UploadOverwrite {
-                local: pending.local_path,
+                contents: pending.contents,
                 remote: pending.remote_path,
                 name: pending.display_name,
             },
@@ -906,6 +906,7 @@ impl SftpPane {
                     match result {
                         Some(Some(local)) => pane.transfer(
                             TransferRequest::Download {
+                                overwrite: true,
                                 remote: entry.path,
                                 name: entry.name,
                                 local,

@@ -1,10 +1,8 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
-using Avalonia.Layout;
-using Avalonia.Markup.Xaml.MarkupExtensions;
-using Avalonia.Media;
-using Rsterm.App.Controls;
+using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 using Rsterm.Core;
 using Rsterm.Core.Interop;
 
@@ -21,7 +19,16 @@ internal sealed record PaletteAction(
     FolderFilter? Folder = null,
     SavedSnippet? Snippet = null,
     string? AdhocDestination = null,
-    bool ForwardAgent = false);
+    bool ForwardAgent = false)
+{
+    public string Icon => Kind switch
+    {
+        PaletteItemKind.Adhoc => "ConnectGlyph4",
+        PaletteItemKind.LocalShell or PaletteItemKind.Snippet => "TerminalGlyph1",
+        PaletteItemKind.Folder => "FolderGlyph",
+        _ => "ServerGlyph",
+    };
+}
 
 public sealed partial class CommandPaletteOverlay : UserControl
 {
@@ -29,8 +36,6 @@ public sealed partial class CommandPaletteOverlay : UserControl
     private IReadOnlyList<FolderFilter> folders = [];
     private IReadOnlyList<SavedSnippet> snippets = [];
     private readonly List<PaletteAction> items = [];
-    private readonly List<Border> rows = [];
-    private int selectedIndex;
 
     public event Action? Closed;
     internal event Action<PaletteAction, bool>? Executed;
@@ -38,6 +43,9 @@ public sealed partial class CommandPaletteOverlay : UserControl
     public CommandPaletteOverlay()
     {
         InitializeComponent();
+        KeyHints.Text = Shortcuts.Label("↑↓ Navigate  ·  Tab Complete  ·  Enter Run  ·  Ctrl+Enter Split");
+        ResultsList.AddHandler(PointerPressedEvent, ResultPressed, RoutingStrategies.Tunnel);
+        QueryBox.AddHandler(KeyDownEvent, QueryKeyDown, RoutingStrategies.Tunnel);
         KeyDown += (_, args) =>
         {
             if (args.Key == Key.Escape)
@@ -59,10 +67,11 @@ public sealed partial class CommandPaletteOverlay : UserControl
         QueryBox.SelectAll();
     }
 
-    private void QueryChanged(object? sender, TextChangedEventArgs e) => RebuildResults();
+    private void QueryChanged(object? sender, TextChangingEventArgs e) => RebuildResults();
 
     private void QueryKeyDown(object? sender, KeyEventArgs e)
     {
+        var selectedIndex = ResultsList.SelectedIndex;
         switch (e.Key)
         {
             case Key.Down:
@@ -75,10 +84,18 @@ public sealed partial class CommandPaletteOverlay : UserControl
                     SelectIndex((selectedIndex - 1 + items.Count) % items.Count);
                 e.Handled = true;
                 break;
+            case Key.Tab when selectedIndex >= 0:
+                var selected = items[selectedIndex];
+                QueryBox.Text = selected.Kind == PaletteItemKind.Adhoc
+                    ? (selected.ForwardAgent ? "ssh -A " : "") + selected.AdhocDestination
+                    : selected.Title;
+                QueryBox.CaretIndex = QueryBox.Text.Length;
+                e.Handled = true;
+                break;
             case Key.Enter:
                 if (selectedIndex >= 0 && selectedIndex < items.Count)
                 {
-                    var split = e.KeyModifiers.HasFlag(KeyModifiers.Control) || e.KeyModifiers.HasFlag(KeyModifiers.Meta);
+                    var split = e.KeyModifiers == Shortcuts.Primary;
                     Executed?.Invoke(items[selectedIndex], split);
                 }
                 e.Handled = true;
@@ -93,11 +110,9 @@ public sealed partial class CommandPaletteOverlay : UserControl
     private void RebuildResults()
     {
         items.Clear();
-        rows.Clear();
-        ResultsList.Children.Clear();
         var raw = QueryBox.Text?.Trim() ?? "";
 
-        if (LooksLikeAdhocDestination(raw, out var destination, out var forwardAgent))
+        if (TryDestination(raw, out var destination, out var forwardAgent))
         {
             items.Add(new PaletteAction(
                 PaletteItemKind.Adhoc,
@@ -116,7 +131,7 @@ public sealed partial class CommandPaletteOverlay : UserControl
             items.Add(new PaletteAction(
                 PaletteItemKind.LocalShell,
                 "Local Terminal",
-                "Open a local shell pane on this machine (Ctrl+Shift+T)",
+                Shortcuts.Label("Open a local shell on this machine (Ctrl+Shift+T)"),
                 "Local Shell"));
         }
 
@@ -169,109 +184,62 @@ public sealed partial class CommandPaletteOverlay : UserControl
             }
         }
 
-        if (items.Count == 0)
+        var exact = items.FindIndex(item => item.Kind == PaletteItemKind.Host &&
+            string.Equals(item.Title, raw, StringComparison.OrdinalIgnoreCase));
+        if (exact > 0)
         {
-            ResultsList.Children.Add(new TextBlock
-            {
-                Text = "No matching hosts, folders, or snippets. Type user@host:22 to quick-connect.",
-                Classes = { "caption" },
-                Margin = new Thickness(12, 16),
-                TextWrapping = TextWrapping.Wrap,
-            });
-            MatchCount.Text = "0 results";
-            selectedIndex = -1;
-            return;
+            var match = items[exact];
+            items.RemoveAt(exact);
+            items.Insert(0, match);
         }
 
-        for (var i = 0; i < items.Count && i < 40; i++)
-        {
-            var index = i;
-            var item = items[i];
-            var iconName = item.Kind switch
-            {
-                PaletteItemKind.Adhoc => "ConnectGlyph4",
-                PaletteItemKind.LocalShell => "TerminalGlyph1",
-                PaletteItemKind.Folder => "FolderGlyph",
-                PaletteItemKind.Snippet => "TerminalGlyph1",
-                _ => "ServerGlyph",
-            };
-            var icon = new SvgIcon { Icon = iconName, VerticalAlignment = VerticalAlignment.Center };
-            icon[!SvgIcon.StrokeProperty] = new DynamicResourceExtension("text/secondary_readable.Brush");
-
-            var title = new TextBlock { Text = item.Title, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
-            var sub = new TextBlock { Text = item.Subtitle, Classes = { "mono" }, TextTrimming = TextTrimming.CharacterEllipsis };
-            var stack = new StackPanel { Spacing = 1, Children = { title, sub } };
-
-            var badge = new Border
-            {
-                Padding = new Thickness(8, 2),
-                VerticalAlignment = VerticalAlignment.Center,
-                CornerRadius = new CornerRadius(6),
-                Child = new TextBlock { Text = item.Badge, Classes = { "micro" } },
-            };
-            badge[!Border.BackgroundProperty] = new DynamicResourceExtension(
-                item.Kind is PaletteItemKind.Adhoc or PaletteItemKind.LocalShell
-                    ? "accents/success_subtle.Brush"
-                    : "accents/primary_subtle.Brush");
-
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 10 };
-            Grid.SetColumn(stack, 1);
-            Grid.SetColumn(badge, 2);
-            grid.Children.Add(icon);
-            grid.Children.Add(stack);
-            grid.Children.Add(badge);
-
-            var row = new Border { Classes = { "palette-row" }, Child = grid, Cursor = new Cursor(StandardCursorType.Hand) };
-            row.PointerEntered += (_, _) => SelectIndex(index);
-            row.PointerPressed += (_, args) =>
-            {
-                var split = args.KeyModifiers.HasFlag(KeyModifiers.Control) || args.KeyModifiers.HasFlag(KeyModifiers.Meta);
-                Executed?.Invoke(item, split);
-                args.Handled = true;
-            };
-            rows.Add(row);
-            ResultsList.Children.Add(row);
-        }
-
+        NoMatches.IsVisible = items.Count == 0;
         MatchCount.Text = items.Count == 1 ? "1 result" : $"{items.Count} results";
-        SelectIndex(0);
+        ResultsList.ItemsSource = items.ToArray();
+        if (items.Count > 0)
+            SelectIndex(0);
+    }
+
+    private void ResultPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.Source is not Visual source ||
+            source.FindAncestorOfType<ListBoxItem>(includeSelf: true)?.Content is not PaletteAction action)
+            return;
+        e.Handled = true;
+        if (e.GetCurrentPoint(ResultsList).Properties.PointerUpdateKind == PointerUpdateKind.LeftButtonPressed)
+            Executed?.Invoke(action, e.KeyModifiers == Shortcuts.Primary);
     }
 
     private void SelectIndex(int index)
     {
-        if (rows.Count == 0)
-        {
-            selectedIndex = -1;
-            return;
-        }
-        selectedIndex = Math.Clamp(index, 0, rows.Count - 1);
-        for (var i = 0; i < rows.Count; i++)
-            rows[i].Classes.Set("selected", i == selectedIndex);
-        rows[selectedIndex].BringIntoView();
+        ResultsList.SelectedIndex = index;
+        ResultsList.ScrollIntoView(index);
     }
 
-    private static bool LooksLikeAdhocDestination(string raw, out string destination, out bool forwardAgent)
+    internal static bool TryDestination(string raw, out string destination, out bool forwardAgent)
     {
         destination = "";
         forwardAgent = false;
         if (raw.Length < 3)
             return false;
         var text = raw;
-        if (text.StartsWith("ssh -A ", StringComparison.OrdinalIgnoreCase))
+        if (text.StartsWith("ssh -A ", StringComparison.Ordinal))
         {
             forwardAgent = true;
             text = text[7..].Trim();
         }
-        else if (text.StartsWith("ssh ", StringComparison.OrdinalIgnoreCase))
+        else if (text.StartsWith("ssh -a ", StringComparison.Ordinal))
+        {
+            text = text[7..].Trim();
+        }
+        else if (text.StartsWith("ssh ", StringComparison.Ordinal))
         {
             text = text[4..].Trim();
         }
         if (text.Length == 0 || text.Any(char.IsWhiteSpace))
             return false;
-        var hasAt = text.Contains('@');
-        var hasColonPort = text.Contains(':') && int.TryParse(text[(text.LastIndexOf(':') + 1)..], out var port) && port is > 0 and <= 65535;
-        var hasDot = text.Contains('.');
-        if (!hasAt && !hasColonPort && !hasDot)
+        var at = text.IndexOf('@');
+        if (at <= 0 || at == text.Length - 1 || text.LastIndexOf('@') != at)
             return false;
         destination = text;
         return true;

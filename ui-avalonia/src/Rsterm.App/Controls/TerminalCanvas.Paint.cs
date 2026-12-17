@@ -37,6 +37,21 @@ public sealed partial class TerminalCanvas
         return new SKColor(color.R, color.G, color.B, color.A);
     }
 
+    private string terminalFamily = "JetBrains Mono";
+    private float advanceRatio = 0.6f;
+
+    internal void SetTerminalFont(string family)
+    {
+        family = family.Trim();
+        if (string.Equals(family, terminalFamily, StringComparison.OrdinalIgnoreCase)) return;
+        lock (gate)
+        {
+            terminalFamily = family;
+            advanceRatio = drawing.ChangeFamily(family);
+        }
+        UpdateMetrics();
+    }
+
     private float Snap(float value) => MathF.Round(value * scale) / scale;
 
     private sealed class TerminalDrawing(TerminalCanvas owner) : ICustomDrawOperation
@@ -46,6 +61,29 @@ public sealed partial class TerminalCanvas
         private readonly RstermCellQuad[]?[] graphics = new RstermCellQuad[160][];
         private static readonly Lazy<SKTypeface> NormalFace = new(() => LoadFace("JetBrainsMono.ttf"));
         private static readonly Lazy<SKTypeface> ItalicFace = new(() => LoadFace("JetBrainsMono-Italic.ttf"));
+        private SKTypeface? normal;
+        private SKTypeface? italic;
+
+        public float ChangeFamily(string family)
+        {
+            ReleaseFonts();
+            normal?.Dispose();
+            italic?.Dispose();
+            normal = italic = null;
+            if (family.Length == 0 || family.Equals("JetBrains Mono", StringComparison.OrdinalIgnoreCase))
+                return 0.6f;
+            normal = SKFontManager.Default.MatchFamily(family);
+            if (normal is null || !normal.IsFixedPitch)
+            {
+                normal?.Dispose();
+                normal = null;
+                return 0.6f;
+            }
+            italic = SKFontManager.Default.MatchFamily(family, SKFontStyle.Italic);
+            using var measure = new SKFont(normal, 100);
+            return measure.MeasureText("M") / 100;
+        }
+
         private SKFont[]? fonts;
         private float cachedSize;
         private float cachedHeight;
@@ -109,10 +147,10 @@ public sealed partial class TerminalCanvas
             cachedSize = owner.fontSize;
             fonts =
             [
-                new SKFont(NormalFace.Value, cachedSize),
-                new SKFont(NormalFace.Value, cachedSize) { Embolden = true },
-                new SKFont(ItalicFace.Value, cachedSize),
-                new SKFont(ItalicFace.Value, cachedSize) { Embolden = true },
+                new SKFont(normal ?? NormalFace.Value, cachedSize),
+                new SKFont(normal ?? NormalFace.Value, cachedSize) { Embolden = true },
+                new SKFont(italic ?? normal ?? ItalicFace.Value, cachedSize),
+                new SKFont(italic ?? normal ?? ItalicFace.Value, cachedSize) { Embolden = true },
             ];
             UpdateBaseline();
         }
@@ -134,7 +172,11 @@ public sealed partial class TerminalCanvas
                     font.Dispose();
             fonts = null;
             if (owner.disposed)
+            {
+                normal?.Dispose();
+                italic?.Dispose();
                 paint.Dispose();
+            }
         }
 
         private SKTextBlob? Glyph(uint scalar, int style)

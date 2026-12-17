@@ -30,7 +30,8 @@ public sealed record HostDetailDto(
     string? StartupCommand,
     bool HasSecret,
     HostOverridesDto Overrides,
-    string SshCommand);
+    string SshCommand,
+    HostOverridesDto? EffectiveOverrides = null);
 
 public sealed record SaveHostRequest(
     string? Id,
@@ -181,6 +182,10 @@ public sealed class AppSettingsDto
 {
     [JsonPropertyName("version")] public uint Version { get; set; } = 1;
     [JsonPropertyName("theme")] public string Theme { get; set; } = "dark";
+    [JsonPropertyName("follow_system_theme")] public bool? FollowSystemTheme { get; set; }
+    [JsonPropertyName("linux_decorations")] public string LinuxDecorations { get; set; } = "automatic";
+    [JsonPropertyName("linux_use_desktop_font")] public bool LinuxUseDesktopFont { get; set; } = true;
+    public bool UsesSystemTheme(bool linux) => FollowSystemTheme ?? (linux && Theme != "light");
     [JsonPropertyName("terminal_color_scheme")] public string TerminalColorScheme { get; set; } = "follow_app_theme";
     [JsonPropertyName("ui_theme_id")] public string UiThemeId { get; set; } = "rsterm-dark";
     [JsonPropertyName("terminal_theme_id")] public string? TerminalThemeId { get; set; }
@@ -219,7 +224,7 @@ public sealed class AppSettingsDto
     [JsonPropertyName("workspace")] public WorkspaceLayoutSettingsDto Workspace { get; set; } = new();
 }
 
-public sealed record SettingsBundleDto(AppSettingsDto Settings, ThemeOptionDto[] AvailableThemes);
+public sealed record SettingsBundleDto(AppSettingsDto Settings, ThemeOptionDto[] AvailableThemes, bool StartsOnHostsPage = true);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(StringIdResponse))]

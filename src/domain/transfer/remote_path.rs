@@ -46,6 +46,46 @@ impl RemotePath {
         Self::normalize(path)
     }
 
+    /// Inverse of display_name for absolute paths sent back by the desktop bridge.
+    /// Only accept canonical escapes so a name cannot introduce a separator or "..".
+    pub fn from_display(path: impl AsRef<str>) -> Result<Self, PathError> {
+        let path = path.as_ref();
+        if !path.contains('\\') {
+            return Self::absolute(path);
+        }
+        let mut bytes = Vec::with_capacity(path.len());
+        let mut chars = path.chars();
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                continue;
+            }
+            match chars.next() {
+                Some('\\') => bytes.push(b'\\'),
+                Some('t') => bytes.push(b'\t'),
+                Some('n') => bytes.push(b'\n'),
+                Some('r') => bytes.push(b'\r'),
+                Some('x') => {
+                    let hex: String = chars.by_ref().take(2).collect();
+                    bytes.push(u8::from_str_radix(&hex, 16).map_err(|_| PathError::InvalidName)?);
+                }
+                Some('u') if chars.next() == Some('{') => {
+                    let hex: String = chars.by_ref().take(7).take_while(|c| *c != '}').collect();
+                    let c = u32::from_str_radix(&hex, 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                        .ok_or(PathError::InvalidName)?;
+                    bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                }
+                _ => return Err(PathError::InvalidName),
+            }
+        }
+        if display_name(&bytes) != path {
+            return Err(PathError::InvalidName);
+        }
+        Self::absolute(bytes)
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
@@ -129,6 +169,15 @@ pub fn display_name(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escaped_remote_paths_round_trip_through_desktop_strings() {
+        for byte in 1..=255 {
+            let path = RemotePath::absolute([b'/', b'a', byte, b' ']).unwrap();
+            assert_eq!(RemotePath::from_display(path.to_string()).unwrap(), path);
+        }
+        assert!(RemotePath::from_display(r"/foo\x2fbar").is_err());
+    }
 
     #[test]
     fn joins_and_normalizes_remote_posix_paths() {

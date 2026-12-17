@@ -3,6 +3,7 @@ using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 using Rsterm.Core;
 
 namespace Rsterm.App.Controls;
@@ -20,9 +21,21 @@ public sealed partial class HostCard : UserControl
     public HostCard()
     {
         InitializeComponent();
+        KeyDown += (_, args) =>
+        {
+            if (args.Source != this)
+                return;
+            if (args.Key == Key.Enter && (args.KeyModifiers == KeyModifiers.None || args.KeyModifiers == Views.Shortcuts.Primary))
+                RaiseConnect(args.KeyModifiers == Views.Shortcuts.Primary);
+            else if (args.Key == Key.F2 && args.KeyModifiers == KeyModifiers.None)
+                RaiseAction(HostCardAction.Edit);
+            else
+                return;
+            args.Handled = true;
+        };
         DoubleTapped += (_, args) =>
         {
-            if (args.Source is not Button)
+            if (args.Source is Avalonia.Visual source && source.FindAncestorOfType<Button>(includeSelf: true) is null)
             {
                 RaiseConnect(false);
                 args.Handled = true;

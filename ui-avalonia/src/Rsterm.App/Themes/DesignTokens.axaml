@@ -311,7 +311,7 @@
   <x:Double x:Key="Spacing/row_padding">10</x:Double>
   <CornerRadius x:Key="Radius/none">0</CornerRadius>
 
-  <FontFamily x:Key="Font.Inter">avares://Avalonia.Fonts.Inter/Assets#Inter</FontFamily>
+  <FontFamily x:Key="Font.UI">avares://Avalonia.Fonts.Inter/Assets#Inter</FontFamily>
   <FontFamily x:Key="Font.JetBrainsMono">avares://Rsterm.App/Assets/Fonts#JetBrains Mono</FontFamily>
   <Thickness x:Key="Spacing/sm.Inset">8</Thickness>
   <Thickness x:Key="Spacing/md.Inset">10</Thickness>

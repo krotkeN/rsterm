@@ -77,7 +77,7 @@ public sealed unsafe class SftpClient : SafeHandle
                 SftpJsonContext.Default.StartedTransferDtoArray);
     });
 
-    public ulong Download(string remotePath, string localDestPath) => WithHandle(raw =>
+    public ulong Download(string remotePath, string localDestPath, bool overwrite = false) => WithHandle(raw =>
     {
         var remoteBytes = Encoding.UTF8.GetBytes(remotePath);
         var localBytes = Encoding.UTF8.GetBytes(localDestPath);
@@ -89,7 +89,7 @@ public sealed unsafe class SftpClient : SafeHandle
                 remotePtr,
                 (nuint)remoteBytes.Length,
                 localPtr,
-                (nuint)localBytes.Length);
+                (nuint)localBytes.Length, overwrite);
             return id == 0 ? throw VaultClient.ReadError() : id;
         }
     });

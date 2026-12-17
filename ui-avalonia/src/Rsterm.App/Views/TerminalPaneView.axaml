@@ -8,16 +8,16 @@
               BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,0,0,1">
         <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="{StaticResource Spacing/sm}">
           <c:SvgIcon Icon="TerminalGlyph1" Stroke="{DynamicResource text/secondary.Brush}" />
-          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource Spacing/sm}" VerticalAlignment="Center">
-            <TextBlock x:Name="PaneTitle" FontSize="12" FontWeight="SemiBold" MaxWidth="380" TextTrimming="CharacterEllipsis" />
-            <TextBlock x:Name="PaneUser" Classes="mono" />
-          </StackPanel>
+          <Grid Grid.Column="1" ColumnDefinitions="*,Auto" ColumnSpacing="{StaticResource Spacing/sm}" VerticalAlignment="Center" HorizontalAlignment="Left">
+            <TextBlock x:Name="PaneTitle" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+            <TextBlock Grid.Column="1" x:Name="PaneUser" Classes="mono" MaxWidth="140" TextTrimming="CharacterEllipsis" />
+          </Grid>
           <Border x:Name="StatusBadge" Grid.Column="2" Padding="8,3" VerticalAlignment="Center"
                   CornerRadius="{StaticResource Radius/badge}">
             <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}">
               <Border x:Name="StateDot" Width="6" Height="6" VerticalAlignment="Center"
                       CornerRadius="{StaticResource Radius/badge_dot}" />
-              <TextBlock x:Name="StatusText" Classes="micro" />
+              <TextBlock x:Name="StatusText" Classes="micro" MaxWidth="130" TextTrimming="CharacterEllipsis" />
             </StackPanel>
           </Border>
           <c:IconButton Grid.Column="3" x:Name="ClosePaneButton" Click="RequestClose"

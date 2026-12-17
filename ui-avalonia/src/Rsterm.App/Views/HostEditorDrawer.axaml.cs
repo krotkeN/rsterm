@@ -57,7 +57,7 @@ public sealed partial class HostEditorDrawer : UserControl
         };
     }
 
-    internal void OpenCreate(IReadOnlyList<HostEntry> hosts, ThemeOptionDto[] themes, string? initialFolder = null)
+    internal void OpenCreate(IReadOnlyList<HostEntry> hosts, ThemeOptionDto[] themes, string? initialFolder = null, ushort defaultPort = 22)
     {
         editingHostId = null;
         allHosts = hosts;
@@ -69,7 +69,7 @@ public sealed partial class HostEditorDrawer : UserControl
         DeleteBtn.IsVisible = false;
         AliasBox.Text = "";
         AddressBox.Text = "";
-        PortBox.Text = "22";
+        PortBox.Text = defaultPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
         UserBox.Text = "";
         KeyPathBox.Text = "";
         PassphraseBox.Text = "";

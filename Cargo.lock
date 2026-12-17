@@ -6856,7 +6856,7 @@ dependencies = [
 
 [[package]]
 name = "rsterm"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "alacritty_terminal",
  "argon2",
@@ -6892,7 +6892,7 @@ dependencies = [
 
 [[package]]
 name = "rsterm-ffi"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "csbindgen",
  "rsterm",

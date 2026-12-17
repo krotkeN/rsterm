@@ -12,7 +12,11 @@ public sealed partial class RstermApplication : Application
     public override void OnFrameworkInitializationCompleted()
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
-            desktop.MainWindow = new HostsDashboardWindow();
+        {
+            var window = new HostsDashboardWindow();
+            window.Opened += async (_, _) => await window.LoadVaultAsync();
+            desktop.MainWindow = window;
+        }
         base.OnFrameworkInitializationCompleted();
     }
 }

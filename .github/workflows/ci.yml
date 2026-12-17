@@ -224,6 +224,8 @@ jobs:
 
       - name: Run .NET xUnit tests (Linux headless keyring)
         if: matrix.run_tests && runner.os == 'Linux'
+        env:
+          RSTERM_SKIP_EDITOR_LAUNCH: '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -234,6 +236,8 @@ jobs:
 
       - name: Run .NET xUnit tests (dynamic cdylib path)
         if: matrix.run_tests && runner.os != 'Linux'
+        env:
+          RSTERM_SKIP_EDITOR_LAUNCH: '1'
         run: dotnet test ui-avalonia/Rsterm.slnx -c Release
 
       - name: Publish static-linked NativeAOT desktop binary

@@ -1,6 +1,6 @@
 # rsterm
 
-A fast, genuinely native cross-platform SSH & SFTP desktop client built in **Rust** with **GPUI**, `alacritty_terminal`, and `russh` — zero Electron, Tauri, or WebView.
+rsterm is a native SSH and SFTP desktop client. Releases use **Avalonia** with a Rust backend for SSH, terminal emulation, SFTP and encrypted storage. The separate GPUI frontend shares the Rust backend.
 
 ## Features
 
@@ -9,6 +9,30 @@ A fast, genuinely native cross-platform SSH & SFTP desktop client built in **Rus
 - **Live SFTP browser** with breadcrumb navigation, hidden-files toggle, drag-and-drop upload, downloads, and live transfer progress
 - **Keychain, Snippets & Port Forwards** (`-L` Local, `-R` Remote, `-D` Dynamic SOCKS5) with live active tunnel counts and clean teardown
 - **Keyboard-first workflow** with `Cmd/Ctrl+K` Quick Connect command palette and Dark/Light themes
+
+## Avalonia shortcuts
+
+| Action | Windows and Linux | macOS |
+| --- | --- | --- |
+| Quick Connect | Ctrl+K or Ctrl+T | Cmd+K or Cmd+T |
+| Local terminal | Ctrl+Shift+T | Cmd+Shift+T |
+| Close pane | Ctrl+W | Cmd+W |
+| Close tab | Middle-click or Ctrl+Shift+W | Middle-click or Cmd+Shift+W |
+| Switch tabs | Ctrl+Tab or Ctrl+Shift+Tab | Ctrl+Tab or Ctrl+Shift+Tab |
+| Toggle sidebar | Ctrl+Alt+B | Cmd+B |
+| Toggle SFTP | Ctrl+Shift+E | Cmd+Shift+E |
+| Split horizontally | Ctrl+Alt+D or Ctrl+D by default | Cmd+D |
+| Split vertically | Ctrl+Shift+D | Cmd+Shift+D |
+
+Use Settings → Terminal to send Ctrl+D to the shell on Windows and Linux. Ctrl+B reaches the terminal for tmux. Workspace startup opens a local terminal. Restore Last remembers whether you were on the dashboard or in a terminal and leaves SSH reconnects to you.
+
+If an edit upload fails, use **Reveal** to find the working copy. Closing a session keeps unsynced copies in the system temporary directory under `rsterm-sftp-edit-*`. Move them to a permanent location before temporary files are cleared.
+
+## Linux appearance
+
+Open **Settings → Appearance** or choose **Appearance** in the top-right menu. **Automatic** integrates tabs and window controls on GNOME. On Plasma and other desktops it uses the window manager's titlebar above a compact tab strip. Choose **System** to keep your window manager's controls everywhere or **Integrated** for a single header.
+
+The desktop font family and GNOME window button layout are read at startup. Disable **Use desktop font** for bundled Inter. **System** follows the desktop light or dark preference. You can still select a separate terminal palette. The titlebar, desktop font switch and system theme switch are local to this device.
 
 ## Installing from Releases
 
@@ -39,11 +63,14 @@ Download the asset for your platform from the **GitHub Releases** page (every re
 
 ## Build Prerequisites
 
+Install stable Rust and the .NET 10 or 11 SDK. The desktop project builds the Rust library automatically. The live integration tests also need Python with Paramiko.
+
 ### Ubuntu / Debian
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y \
+  clang zlib1g-dev \
   libfontconfig-dev \
   libfreetype-dev \
   libxkbcommon-dev \
@@ -63,6 +90,7 @@ sudo apt-get install -y \
 
 ```bash
 sudo pacman -S --needed \
+  clang zlib \
   fontconfig \
   freetype2 \
   libxkbcommon \
@@ -82,81 +110,55 @@ Install Rust (MSVC toolchain) and C++ Build Tools. Set `AWS_LC_SYS_PREBUILT_NASM
 
 ```powershell
 $env:AWS_LC_SYS_PREBUILT_NASM = "1"
-cargo build --release --locked
+dotnet build ui-avalonia/Rsterm.slnx
 ```
-
-Release builds on Windows use `#![windows_subsystem = "windows"]` so no background console window spawns, while debug builds (`cargo run`) print logs normally.
 
 ### macOS
 
-Install Xcode Command Line Tools (`xcode-select --install`), then run `cargo build --release --locked`.
+Install Xcode Command Line Tools with `xcode-select --install`.
 
-## Running Locally
+## Running locally
+
+Launch the Avalonia desktop app from the repository root.
 
 ```bash
-cargo run
+dotnet run --project ui-avalonia/src/Rsterm.Desktop
 ```
 
-To run against an isolated vault without touching your real SQLite vault:
+For an isolated development vault, set `RSTERM_VAULT_PATH` before launching.
 
 ```bash
-RSTERM_VAULT_PATH=/tmp/rsterm-dev.sqlite3 cargo run
+RSTERM_VAULT_PATH=/tmp/rsterm-dev.sqlite3 dotnet run --project ui-avalonia/src/Rsterm.Desktop
 ```
 
 ```powershell
 $env:RSTERM_VAULT_PATH = "$env:TEMP\rsterm-dev.sqlite3"
-cargo run
+dotnet run --project ui-avalonia/src/Rsterm.Desktop
 ```
 
-## Installing on Linux (`~/.local`)
+Use `cargo run --locked` to work on the GPUI frontend.
 
-Run the bundled install script:
+## Installing on Linux
+
+Run `./scripts/install-linux.sh` on x64 or ARM64 Linux. The script publishes the Avalonia app with NativeAOT and installs the runtime under `~/.local/lib/rsterm`. Ensure `~/.local/bin` is on your `PATH`.
+
+## Packaging releases
+
+[The release workflow](.github/workflows/release.yml) publishes the desktop app with a statically linked Rust backend and packages it using [the Windows script](scripts/package-avalonia.ps1) or [the Linux and macOS script](scripts/package-avalonia.sh). For a local Linux x64 build run
 
 ```bash
-./scripts/install-linux.sh
+dotnet publish ui-avalonia/src/Rsterm.Desktop -c Release -r linux-x64 -p:RstermStaticFfi=true -o publish-out
 ```
 
-Or install manually after building:
-
-```bash
-cargo build --release --locked
-install -Dm755 target/release/rsterm ~/.local/bin/rsterm
-install -Dm644 assets/icon.png ~/.local/share/icons/hicolor/512x512/apps/rsterm.png
-install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/rsterm.svg
-install -Dm644 assets/linux/rsterm.desktop ~/.local/share/applications/rsterm.desktop
-update-desktop-database ~/.local/share/applications 2>/dev/null || true
-```
-
-Ensure `~/.local/bin` is on your `PATH`.
-
-## Packaging Installers (`cargo-packager`)
-
-Install [`cargo-packager`](https://github.com/crabnebula-dev/cargo-packager), build the release binary for your target, and package from the repository root:
-
-```bash
-cargo install cargo-packager --locked
-cargo build --release --locked
-cargo packager --config Packager.toml --release
-```
-
-For explicit or cross-compiled targets (for example Windows ARM64 from x64 Windows):
-
-```powershell
-cargo build --release --locked --target aarch64-pc-windows-msvc
-cargo packager --config Packager.toml --release --target aarch64-pc-windows-msvc --binaries-dir target/aarch64-pc-windows-msvc/release --formats nsis
-```
-
-`Packager.toml` outputs platform packages into `./dist`:
-
-- **Windows (x64 / ARM64):** NSIS installer (`.exe`)
-- **Linux:** `.deb`, `.AppImage`, and Pacman `PKGBUILD` archive (GitHub Releases also builds a direct `.pkg.tar.zst` package)
-- **macOS:** `.app` bundle and `.dmg` disk image
+Keep the executable and the other runtime files together. `Packager.toml` is for the GPUI frontend.
 
 ## Verification
 
 ```bash
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test --locked
+dotnet build ui-avalonia/Rsterm.slnx -warnaserror
+dotnet test ui-avalonia/Rsterm.slnx --no-build
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --locked
 cargo test --no-default-features --locked
 ```

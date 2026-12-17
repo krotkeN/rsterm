@@ -483,13 +483,8 @@ mod tests {
 
         // Reject wrong word count (12 words) and bad checksum
         assert!(parse_sync_phrase(&words[..12].join(" ")).is_err());
-        let mut bad_words = words.clone();
-        bad_words[0] = if bad_words[0] == "abandon" {
-            "ability".into()
-        } else {
-            "abandon".into()
-        };
-        assert!(parse_sync_phrase(&bad_words.join(" ")).is_err());
+        // Random substitutions can generate a second valid phrase. The zero-entropy vector ends in art.
+        assert!(parse_sync_phrase(&["abandon"; 24].join(" ")).is_err());
 
         // Deterministic HKDF derivation
         let keys_a = DerivedSyncKeys::from_entropy(&entropy).unwrap();

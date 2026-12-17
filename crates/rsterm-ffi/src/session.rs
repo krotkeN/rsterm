@@ -8,7 +8,7 @@ use std::{
 use rsterm::{
     domain::{
         host::{Host, RecordId},
-        quick_connect::parse_destination,
+        quick_connect::parse_destination_with_default_port,
         settings::Osc52Mode,
         theme::TerminalPalette,
         trace::{HandshakeTrace, sanitize_trace_message},
@@ -120,7 +120,9 @@ impl Session {
         size: TerminalSize,
     ) -> (SessionControl, SessionEvents) {
         match kind {
-            SessionKind::Ssh { host, saved_id } => Self::start(client, host, *saved_id, size),
+            SessionKind::Ssh { host, saved_id } => {
+                Self::start(client, host, *saved_id, size, false)
+            }
             SessionKind::Local { request } => client.start_local(request.clone(), size),
         }
     }
@@ -130,8 +132,15 @@ impl Session {
         host: &Host,
         saved_id: Option<RecordId>,
         size: TerminalSize,
+        sftp_only: bool,
     ) -> (SessionControl, SessionEvents) {
-        client.start(
+        let start = if sftp_only {
+            SshClient::start_sftp
+        } else {
+            SshClient::start
+        };
+        start(
+            client,
             ConnectionRequest {
                 host: host.clone(),
                 saved_id,
@@ -237,6 +246,16 @@ pub(crate) unsafe fn start_standalone_for_adhoc(
     unsafe { start_standalone(vault, Destination::Adhoc(Box::new(host))) }
 }
 
+pub(crate) unsafe fn parse_adhoc(vault: *mut RstermVaultHandle, input: &str) -> FfiResult<Host> {
+    let port = unsafe {
+        with_vault(vault, |state| {
+            Ok(state.vault.app_settings()?.default_ssh_port)
+        })
+    }?;
+    parse_destination_with_default_port(input, port)
+        .ok_or_else(|| "Enter a destination such as user@host:22.".into())
+}
+
 unsafe fn start_standalone(
     vault: *mut RstermVaultHandle,
     destination: Destination,
@@ -265,7 +284,7 @@ unsafe fn start_standalone(
                 settings.keepalive_seconds,
                 options,
             );
-            Ok(Session::start(&client, &host, saved_id, size(80, 24)))
+            Ok(Session::start(&client, &host, saved_id, size(80, 24), true))
         })
     }
 }
@@ -504,8 +523,7 @@ pub unsafe extern "C" fn rsterm_session_connect_adhoc(
 ) -> *mut RstermSessionHandle {
     guard(ptr::null_mut(), || {
         let input = unsafe { utf8(destination_ptr, destination_len) }?;
-        let mut host =
-            parse_destination(&input).ok_or("Enter a destination such as user@host:22.")?;
+        let mut host = unsafe { parse_adhoc(vault, &input)? };
         host.forward_agent = forward_agent;
         unsafe { open(vault, Destination::Adhoc(Box::new(host)), size(cols, rows)) }
     })

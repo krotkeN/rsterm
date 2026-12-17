@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:v="using:Rsterm.App.Views"
              xmlns:c="using:Rsterm.App.Controls"
              x:Class="Rsterm.App.Views.CommandPaletteOverlay">
   <Grid>
@@ -14,7 +15,7 @@
             <TextBox x:Name="QueryBox" Grid.Column="1" Classes="host-search"
                      PlaceholderText="Search hosts, folders, tags, snippets, or user@host:port…"
                      AutomationProperties.Name="Command palette search"
-                     TextChanged="QueryChanged" KeyDown="QueryKeyDown" />
+                     TextChanging="QueryChanged" />
             <Border Grid.Column="2" Padding="6,2" VerticalAlignment="Center"
                     CornerRadius="{StaticResource Radius/button_sm}"
                     BorderBrush="{DynamicResource borders/default.Brush}" BorderThickness="1">
@@ -23,15 +24,46 @@
           </Grid>
         </Border>
 
-        <ScrollViewer Grid.Row="1" MaxHeight="310" HorizontalScrollBarVisibility="Disabled"
-                      VerticalScrollBarVisibility="Auto">
-          <StackPanel x:Name="ResultsList" Margin="8,8" Spacing="2" />
-        </ScrollViewer>
+        <Grid Grid.Row="1" MaxHeight="310">
+          <ListBox x:Name="ResultsList" Background="Transparent" BorderThickness="0"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" IsTabStop="False">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="v:PaletteAction">
+                <Border Classes="palette-row" Cursor="Hand">
+                  <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="{StaticResource Spacing/md}">
+                    <c:SvgIcon Icon="{Binding Icon}" VerticalAlignment="Center"
+                               Stroke="{DynamicResource text/secondary_readable.Brush}" />
+                    <StackPanel Grid.Column="1">
+                      <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding Subtitle}" Classes="mono" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <Border Grid.Column="2" Padding="{StaticResource Spacing/menu_item.Inset}"
+                            CornerRadius="{StaticResource Radius/badge}" VerticalAlignment="Center"
+                            Background="{DynamicResource accents/primary_subtle.Brush}" MaxWidth="160">
+                      <TextBlock Text="{Binding Badge}" Classes="micro" TextTrimming="CharacterEllipsis" />
+                    </Border>
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+            <ListBox.Styles>
+              <Style Selector="ListBoxItem">
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+              </Style>
+              <Style Selector="ListBoxItem:selected Border.palette-row">
+                <Setter Property="Background" Value="{DynamicResource backgrounds/surface_selected.Brush}" />
+              </Style>
+            </ListBox.Styles>
+          </ListBox>
+          <TextBlock x:Name="NoMatches" Classes="caption" Margin="{StaticResource Spacing/md.Inset}"
+                     Text="No matches. Enter user@host:port to connect." />
+        </Grid>
 
         <Border Grid.Row="2" Padding="14,9" BorderBrush="{DynamicResource borders/subtle.Brush}" BorderThickness="0,1,0,0"
                 Background="{DynamicResource backgrounds/sidebar.Brush}" CornerRadius="0,0,14,14">
           <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Text="↑↓ Navigate  ·  Enter Connect / Run  ·  Ctrl+Enter Split Pane  ·  Esc Close"
+            <TextBlock x:Name="KeyHints" TextWrapping="Wrap"
                        Classes="caption" VerticalAlignment="Center" />
             <TextBlock x:Name="MatchCount" Grid.Column="1" Classes="caption" VerticalAlignment="Center" />
           </Grid>

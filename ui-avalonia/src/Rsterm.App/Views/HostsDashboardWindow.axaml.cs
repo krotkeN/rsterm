@@ -16,13 +16,18 @@ public sealed partial class HostsDashboardWindow : Window
     private readonly HostsDashboardViewModel model = new();
     private bool themePreviewChosen;
 
-    public HostsDashboardWindow()
+    private LinuxDesktop? linux;
+
+    public HostsDashboardWindow() : this(LinuxDesktop.Current()) { }
+
+    internal HostsDashboardWindow(LinuxDesktop? desktop)
     {
+        linux = desktop;
         InitializeComponent();
+        SettingsOverlay.LinuxAppearance.IsVisible = linux != null;
         ConfigurePlatformWindowChrome();
         DataContext = model;
         model.PropertyChanged += ModelChanged;
-        Opened += async (_, _) => await LoadVaultAsync();
         Closed += (_, _) =>
         {
             DisposeSync();
@@ -31,30 +36,88 @@ public sealed partial class HostsDashboardWindow : Window
             model.PropertyChanged -= ModelChanged;
             model.Dispose();
         };
+        SftpSectionPanel.HostConnected += RecordHostConnected;
         InitializeTerminals();
-        InitializePassA3a();
+        InitializeOverlays();
         InitializeSync();
-        KeyBindings.Add(new KeyBinding
-        {
-            Gesture = new KeyGesture(Key.K, OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control),
-            Command = new CommunityToolkit.Mvvm.Input.RelayCommand(OpenCommandPalette),
-        });
-        SetTheme(ThemeVariant.Dark);
+        AddHandler(KeyDownEvent, HandleShortcut, RoutingStrategies.Tunnel);
+        ActualThemeVariantChanged += (_, _) => UpdateThemeButton();
+        SetTheme(linux != null ? ThemeVariant.Default : ThemeVariant.Dark);
         RenderFolderChips();
         RenderTags();
     }
 
-    private async Task LoadVaultAsync()
+    internal async Task LoadVaultAsync()
     {
+        var preferences = linux is { } desktop ? Task.Run(desktop.ReadPreferencesAsync) : null;
         await model.RefreshCommand.ExecuteAsync(null);
-        var bundle = LoadSettingsBundle();
-        if (!themePreviewChosen)
-            SetTheme(model.Theme == VaultTheme.Light ? ThemeVariant.Light : ThemeVariant.Dark);
-        model.IsList = bundle.Settings.HostsPageLayout == "list";
-        HostsTab.IsVisible = bundle.Settings.HostNavigationMode != "sidebar_only";
+        if (preferences != null) linux = await preferences;
+        if (windowClosed)
+            return;
+        SettingsBundleDto bundle;
+        try
+        {
+            bundle = await Task.Run(() =>
+            {
+                using var vault = VaultClient.Open();
+                return vault.GetSettings();
+            });
+        }
+        catch (VaultException error)
+        {
+            if (!windowClosed) StatusFeedback.Text = error.Message;
+            return;
+        }
+        if (windowClosed) return;
+        cachedSettings = bundle;
+        await RefreshPaletteSnippetsAsync();
+        if (windowClosed)
+            return;
+        ApplyDashboardSettings(bundle.Settings);
         SftpSectionPanel.UpdateHosts(model.SavedHosts);
         SftpSectionPanel.ApplySettings(bundle.Settings);
-        await LoadInitialSyncStatusAsync();
+        lastHostsView = bundle.StartsOnHostsPage;
+        if (activeTerminal is null && !bundle.StartsOnHostsPage && !AnyOverlayVisible())
+            await OpenLocalTerminalAsync();
+        if (!windowClosed) await LoadInitialSyncStatusAsync();
+    }
+
+    private bool? lastHostsView;
+    private Task viewWrite = Task.CompletedTask;
+
+    private void RememberView(bool hosts)
+    {
+        if (windowClosed || lastHostsView is null || lastHostsView == hosts) return;
+        lastHostsView = hosts;
+        viewWrite = SaveViewAsync(viewWrite, hosts);
+    }
+
+    private async Task SaveViewAsync(Task previous, bool hosts)
+    {
+        await previous;
+        try
+        {
+            await Task.Run(() =>
+            {
+                using var vault = VaultClient.Open();
+                vault.SaveLastView(hosts);
+            });
+        }
+        catch (VaultException error) { if (!windowClosed) StatusFeedback.Text = error.Message; }
+    }
+
+    private async void RecordHostConnected(string id)
+    {
+        try
+        {
+            await Task.Run(() =>
+            {
+                using var vault = VaultClient.Open();
+                vault.MarkConnected(id);
+            });
+            if (!windowClosed) await model.RefreshCommand.ExecuteAsync(null);
+        }
+        catch (VaultException error) { if (!windowClosed) StatusFeedback.Text = error.Message; }
     }
 
     private void ModelChanged(object? sender, PropertyChangedEventArgs args)
@@ -201,25 +264,33 @@ public sealed partial class HostsDashboardWindow : Window
 
     private void ShowGrid(object? sender, RoutedEventArgs e) => model.IsList = false;
     private void ShowList(object? sender, RoutedEventArgs e) => model.IsList = true;
-    private void FocusSearch(object? sender, RoutedEventArgs e) => OpenQuickConnect();
 
     private void ToggleTheme(object? sender, RoutedEventArgs e)
     {
         themePreviewChosen = true;
-        SetTheme(RequestedThemeVariant == ThemeVariant.Dark ? ThemeVariant.Light : ThemeVariant.Dark);
+        SetTheme(ActualThemeVariant == ThemeVariant.Dark ? ThemeVariant.Light : ThemeVariant.Dark);
     }
 
     private void SetTheme(ThemeVariant theme)
     {
+        // Default inherits from the application, including desktop color-scheme changes.
+        if (Application.Current is { } app) app.RequestedThemeVariant = theme;
         RequestedThemeVariant = theme;
-        ThemeButton.Content = theme == ThemeVariant.Light ? "Dark" : "Light";
+        UpdateThemeButton();
     }
+
+    private void UpdateThemeButton() =>
+        ThemeButton.Content = ActualThemeVariant == ThemeVariant.Light ? "Dark" : "Light";
 
     private void ConfigurePlatformWindowChrome()
     {
         WindowDecorations = WindowDecorations.Full;
 
-        if (OperatingSystem.IsWindows())
+        if (linux != null)
+        {
+            ApplyLinuxAppearance(linux, new AppSettingsDto());
+        }
+        else if (OperatingSystem.IsWindows())
         {
             // Native DWM frame with extended client area gives Windows 11 rounded corners,
             // drop shadow, Snap Layouts on Maximize hover, and eliminates the top black frame artifact.
@@ -244,7 +315,6 @@ public sealed partial class HostsDashboardWindow : Window
         }
         else
         {
-            // Native Linux WM decorations (KDE/GNOME titlebar + shadows; cleanly borderless on tiling WMs).
             ExtendClientAreaToDecorationsHint = false;
             WindowCaptionButtons.IsVisible = false;
         }
@@ -252,17 +322,23 @@ public sealed partial class HostsDashboardWindow : Window
 
     private void DragWindow(object? sender, PointerPressedEventArgs e)
     {
-        if (!ExtendClientAreaToDecorationsHint)
+        if (!ExtendClientAreaToDecorationsHint && WindowDecorations != WindowDecorations.BorderOnly)
             return;
-        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed && e.ClickCount == 1)
-            BeginMoveDrag(e);
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (linux != null && e.ClickCount == 2)
+        {
+            if (linux.DoubleClick == "minimize") WindowState = WindowState.Minimized;
+            else if (linux.DoubleClick == "toggle-maximize") ToggleWindowSize(this, e);
+            e.Handled = true;
+        }
+        else if (e.ClickCount == 1) BeginMoveDrag(e);
     }
 
     private void MinimizeWindow(object? sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
 
     private void ToggleWindowSize(object? sender, RoutedEventArgs e)
     {
-        if (!ExtendClientAreaToDecorationsHint && ReferenceEquals(sender, TitleDragArea))
+        if (ReferenceEquals(sender, TitleDragArea) && (linux != null || !ExtendClientAreaToDecorationsHint))
             return;
         WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
     }

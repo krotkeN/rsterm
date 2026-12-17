@@ -17,8 +17,12 @@ public sealed partial class TerminalWorkspace : UserControl, IDisposable
     private IReadOnlyList<HostEntry> hosts = [];
     private IReadOnlyList<SavedSnippet> snippets = [];
     private bool hostMode;
-    private bool showSide = true;
+    private bool? showSide;
     private bool showSftp = true;
+    private bool preferSftp;
+    internal bool HasSplit => tree.Count > 1;
+    internal TerminalTarget ActiveTarget => tree.Active.Target;
+    internal bool HasLiveSsh => tree.Panes.Any(p => !p.Target.IsLocal && p.IsConnected);
     private bool disposed;
 
     internal string Title => tree.Active.Title;
@@ -32,6 +36,7 @@ public sealed partial class TerminalWorkspace : UserControl, IDisposable
     public TerminalWorkspace()
     {
         InitializeComponent();
+        TerminalSearch.ShortcutLabel = Shortcuts.Label("Ctrl+Shift+F");
         InitializeDockedSftpAndTunnels();
         SizeChanged += (_, _) => ResizeSidePanels();
     }
@@ -68,6 +73,14 @@ public sealed partial class TerminalWorkspace : UserControl, IDisposable
     }
 
     internal void FocusTerminal() => tree.Active.FocusCanvas();
+    internal void CloseActivePane() => ClosePane(tree.Active);
+    internal void CyclePane(int direction)
+    {
+        var panes = tree.Panes.ToList();
+        var index = panes.IndexOf(tree.Active);
+        panes[(index + direction + panes.Count) % panes.Count].FocusCanvas();
+    }
+
     internal void FocusSearch() => TerminalSearch.FocusInput();
     internal void SetFontSize(float size)
     {
@@ -75,12 +88,12 @@ public sealed partial class TerminalWorkspace : UserControl, IDisposable
             pane.SetFontSize(size);
     }
 
-    internal void ApplyAppearance(float fontSize, float lineHeight, ThemeOptionDto? theme)
+    internal void ApplyAppearance(AppSettingsDto settings, ThemeOptionDto? theme)
     {
         foreach (var pane in tree.Panes)
         {
-            pane.SetFontSize(fontSize);
-            pane.SetLineHeight(lineHeight);
+            pane.SetFontSize(settings.FontSize);
+            pane.ApplyPreferences(settings);
             pane.ApplyThemeOverride(theme);
         }
     }
@@ -115,6 +128,7 @@ public sealed partial class TerminalWorkspace : UserControl, IDisposable
 
     private void PaneChanged(TerminalPaneView pane)
     {
+        if (!pane.IsConnected) ReleaseDock(pane);
         if (ReferenceEquals(pane, tree.Active))
             UpdateHeader();
     }
@@ -141,6 +155,7 @@ public sealed partial class TerminalWorkspace : UserControl, IDisposable
             CloseRequested?.Invoke(this);
             return;
         }
+        ReleaseDock(pane);
         RenderLayout();
         pane.Dispose();
         FocusTerminal();
@@ -224,6 +239,7 @@ public sealed partial class TerminalWorkspace : UserControl, IDisposable
         WorkspaceStatus.Text = $"{tree.Count} {(tree.Count == 1 ? "pane" : "panes")} · Broadcast {(tree.Broadcast ? "on" : "off")}";
         Dimensions.Text = tree.Active.Columns == 0 ? "UTF-8" : $"UTF-8  ·  {tree.Active.Columns} cols";
         SftpHost.Text = tree.Active.Target.IsLocal ? "Local Shell" : tree.Active.Target.Destination;
+        ResizeSidePanels();
         SyncDockedSftpToActivePane();
         UpdateTunnelsBadge();
         Changed?.Invoke(this);
@@ -288,9 +304,11 @@ public sealed partial class TerminalWorkspace : UserControl, IDisposable
             tree.Active.Session.Search(TerminalSearch.Text ?? "");
     }
 
-    private void ToggleSideMode(object? sender, RoutedEventArgs args)
+    private void ToggleSideMode(object? sender, RoutedEventArgs args) => SetSideMode(!hostMode);
+
+    private void SetSideMode(bool hostsSelected)
     {
-        hostMode = !hostMode;
+        hostMode = hostsSelected;
         SideTitle.Text = hostMode ? "Hosts" : "Snippets";
         SideMode.Content = hostMode ? "Snippets" : "Hosts";
         SideSearch.Placeholder = hostMode ? "Find a host…" : "Find a snippet…";
@@ -354,24 +372,43 @@ public sealed partial class TerminalWorkspace : UserControl, IDisposable
         return button;
     }
 
-    private void ToggleSidePanel(object? sender, RoutedEventArgs args)
+    private void ToggleSidePanel(object? sender, RoutedEventArgs args) => ToggleSidePanel();
+    private void ToggleSftpPanel(object? sender, RoutedEventArgs args) => ToggleSftpPanel();
+
+    internal void ToggleSidePanel()
     {
-        showSide = !showSide;
+        showSide = !SidePanel.IsVisible;
+        preferSftp = false;
         ResizeSidePanels();
+        FocusTerminal();
     }
-    private void ToggleSftpPanel(object? sender, RoutedEventArgs args)
+
+    internal void ToggleSftpPanel()
     {
-        showSftp = !showSftp;
+        if (tree.Active.Target.IsLocal)
+            return;
+        showSftp = !SftpPanel.IsVisible;
+        preferSftp = true;
         ResizeSidePanels();
+        FocusTerminal();
     }
+
     private void ResizeSidePanels()
     {
-        SidePanel.IsVisible = showSide && Bounds.Width >= 950;
-        SftpPanel.IsVisible = showSftp && Bounds.Width >= 1170;
+        if (tree is null)
+            return;
+        var remote = !tree.Active.Target.IsLocal;
+        SftpToggle.IsEnabled = remote;
+        var both = Bounds.Width >= 1170;
+        var wantSide = showSide ?? Bounds.Width >= 950;
+        var showRemote = remote && showSftp && (both || preferSftp || showSide == false);
+        SidePanel.IsVisible = wantSide && (both || !showRemote);
+        SftpPanel.IsVisible = showRemote;
         WorkspaceLayout.ColumnDefinitions[0].Width = new GridLength(SidePanel.IsVisible ? 288 : 0);
         WorkspaceLayout.ColumnDefinitions[2].Width = new GridLength(SftpPanel.IsVisible ? 288 : 0);
         var center = Bounds.Width - (SidePanel.IsVisible ? 288 : 0) - (SftpPanel.IsVisible ? 288 : 0);
-        TerminalSearch.Width = Math.Clamp(center - 270, 160, 350);
+        TerminalSearch.ShortcutLabel = center >= 580 ? Shortcuts.Label("Ctrl+Shift+F") : null;
+        BroadcastLabel.IsVisible = center >= 540;
     }
 
     public void Dispose()
@@ -380,7 +417,7 @@ public sealed partial class TerminalWorkspace : UserControl, IDisposable
             return;
         disposed = true;
         dockedTimer.Stop();
-        DetachDockedSftp();
+        foreach (var pane in docks.Keys.ToArray()) ReleaseDock(pane);
         foreach (var pane in tree.Panes)
             pane.Dispose();
     }

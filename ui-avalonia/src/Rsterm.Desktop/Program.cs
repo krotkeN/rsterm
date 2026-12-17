@@ -6,9 +6,11 @@ namespace Rsterm.Desktop;
 internal static class Program
 {
     [STAThread]
-    private static void Main(string[] args) =>
-        AppBuilder.Configure<RstermApplication>()
-            .UsePlatformDetect()
-            .WithInterFont()
-            .StartWithClassicDesktopLifetime(args);
+    private static void Main(string[] args)
+    {
+        var builder = AppBuilder.Configure<RstermApplication>().UsePlatformDetect();
+        if (!OperatingSystem.IsLinux())
+            builder.WithInterFont();
+        builder.StartWithClassicDesktopLifetime(args);
+    }
 }

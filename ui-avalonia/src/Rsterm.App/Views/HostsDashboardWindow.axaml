@@ -11,38 +11,41 @@
   <Grid x:Name="RootChromeGrid" RowDefinitions="51,*">
     <Border x:Name="TitleTabBar" Background="{DynamicResource backgrounds/titlebar.Brush}">
       <Grid ColumnDefinitions="Auto,*,Auto">
-        <StackPanel x:Name="TitleTabStrip" Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}"
-                    Margin="9,0,0,0" VerticalAlignment="Center">
-          <c:ActionButton x:Name="HostsTab" Classes="quiet tab selected" Click="SelectHosts" CornerRadius="{StaticResource Radius/tab}">
+        <StackPanel x:Name="LeftCaptionButtons" Spacing="{StaticResource Spacing/sm}"
+                    Orientation="Horizontal" VerticalAlignment="Center" IsVisible="False" />
+        <Border x:Name="TitleDragArea" Grid.Column="1" Background="Transparent"
+                chrome:WindowDecorationProperties.ElementRole="TitleBar"
+                PointerPressed="DragWindow" DoubleTapped="ToggleWindowSize" />
+        <Grid x:Name="TitleTabStrip" Grid.Column="1" ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="{StaticResource Spacing/xs}"
+              HorizontalAlignment="Left"
+              Margin="9,0,0,0" VerticalAlignment="Center">
+          <c:ActionButton x:Name="HostsTab" Classes="quiet tab selected" Click="SelectHostsSection" CornerRadius="{StaticResource Radius/tab}">
             <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}">
               <c:SvgIcon Icon="Vault" Stroke="{DynamicResource text/secondary.Brush}" />
               <TextBlock Text="Hosts" />
             </StackPanel>
           </c:ActionButton>
-          <c:ActionButton x:Name="SftpTab" Classes="quiet tab" Click="SelectSftpSection" CornerRadius="{StaticResource Radius/tab}"
+          <c:ActionButton Grid.Column="1" x:Name="SftpTab" Classes="quiet tab" Click="SelectSftpSection" CornerRadius="{StaticResource Radius/tab}"
                           AutomationProperties.Name="SFTP Tab">
             <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}">
               <c:SvgIcon Icon="FolderGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
               <TextBlock Text="SFTP" />
             </StackPanel>
           </c:ActionButton>
-          <ScrollViewer x:Name="SessionTabViewport" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
+          <ScrollViewer Grid.Column="2" x:Name="SessionTabViewport" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
             <StackPanel x:Name="SessionTabs" Orientation="Horizontal" Spacing="{StaticResource Spacing/xs}" />
           </ScrollViewer>
-          <c:IconButton x:Name="NewTabButton" ToolTip.Tip="New Tab (Quick Connect / Local Terminal)"
+          <c:IconButton Grid.Column="3" x:Name="NewTabButton" ToolTip.Tip="New Tab (Quick Connect / Local Terminal)"
                         AutomationProperties.Name="New Tab" Click="OpenMenu">
             <c:IconButton.ContextMenu>
               <c:HostContextMenu>
-                <MenuItem Header="Quick Connect (Ctrl+K)" Click="OpenCommandPaletteClick" />
-                <MenuItem Header="Local Terminal (Ctrl+Shift+T)" Click="OpenLocalTerminalClick" />
+                <MenuItem x:Name="QuickConnectItem" Header="Quick Connect" Click="OpenCommandPaletteClick" />
+                <MenuItem x:Name="LocalTerminalItem" Header="Local Terminal" Click="OpenLocalTerminalClick" />
               </c:HostContextMenu>
             </c:IconButton.ContextMenu>
             <c:SvgIcon Icon="PlusGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
           </c:IconButton>
-        </StackPanel>
-        <Border x:Name="TitleDragArea" Grid.Column="1" Background="{DynamicResource backgrounds/titlebar.Brush}"
-                chrome:WindowDecorationProperties.ElementRole="TitleBar"
-                PointerPressed="DragWindow" DoubleTapped="ToggleWindowSize" />
+        </Grid>
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
           <c:ActionButton x:Name="SyncStatusPill" Classes="quiet sync-pill" IsVisible="False"
                           Click="SyncStatusPillClicked" Margin="0,0,6,0"
@@ -61,18 +64,31 @@
           </c:ActionButton>
           <c:ActionButton x:Name="ThemeButton" Classes="quiet" Click="ToggleTheme"
                           ToolTip.Tip="Switch theme preview" AutomationProperties.Name="Switch theme preview" />
+          <c:IconButton x:Name="LinuxSettings" Click="OpenMenu" IsVisible="False"
+                        ToolTip.Tip="Main menu" AutomationProperties.Name="Main menu">
+            <c:IconButton.ContextMenu>
+              <c:HostContextMenu>
+                <MenuItem Header="Quick Connect" Click="OpenCommandPaletteClick" />
+                <MenuItem Header="Local Terminal" Click="OpenLocalTerminalClick" />
+                <Separator />
+                <MenuItem Header="Appearance" Click="OpenAppearanceClick" />
+                <MenuItem Header="Settings" Click="OpenSettingsClick" />
+              </c:HostContextMenu>
+            </c:IconButton.ContextMenu>
+            <c:SvgIcon Icon="MoreGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
+          </c:IconButton>
           <StackPanel x:Name="WindowCaptionButtons" Orientation="Horizontal" VerticalAlignment="Center">
-            <c:IconButton Classes="window-control" Click="MinimizeWindow" ToolTip.Tip="Minimize"
+            <c:IconButton x:Name="MinimizeCaption" Classes="window-control" Click="MinimizeWindow" ToolTip.Tip="Minimize"
                           chrome:WindowDecorationProperties.ElementRole="MinimizeButton"
                           AutomationProperties.Name="Minimize">
               <c:SvgIcon Icon="MinimizeGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
             </c:IconButton>
-            <c:IconButton Classes="window-control" Click="ToggleWindowSize" ToolTip.Tip="Maximize or restore"
+            <c:IconButton x:Name="MaximizeCaption" Classes="window-control" Click="ToggleWindowSize" ToolTip.Tip="Maximize or restore"
                           chrome:WindowDecorationProperties.ElementRole="MaximizeButton"
                           AutomationProperties.Name="Maximize or restore">
               <c:SvgIcon Icon="MaximizeGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
             </c:IconButton>
-            <c:IconButton Classes="window-control window-close" Click="CloseWindow" ToolTip.Tip="Close"
+            <c:IconButton x:Name="CloseCaption" Classes="window-control window-close" Click="CloseWindow" ToolTip.Tip="Close"
                           chrome:WindowDecorationProperties.ElementRole="CloseButton"
                           AutomationProperties.Name="Close">
               <c:SvgIcon Icon="CloseGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
@@ -123,7 +139,7 @@
             </c:NavRailItem>
           </StackPanel>
           <StackPanel Grid.Row="2" Spacing="{StaticResource Spacing/sm}">
-            <c:NavRailItem x:Name="SettingsNavButton" Click="OpenSettingsClick" ToolTip.Tip="Settings (Ctrl+,)"
+            <c:NavRailItem x:Name="SettingsNavButton" Click="OpenSettingsClick" ToolTip.Tip="Settings"
                            AutomationProperties.Name="Open Settings">
               <StackPanel Orientation="Horizontal" Spacing="{StaticResource Spacing/sm}">
                 <c:SvgIcon Icon="MoreGlyph" Stroke="{DynamicResource text/secondary.Brush}" />
@@ -255,10 +271,10 @@
                     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
 
     <!-- Slide-over Drawers & Modal Overlays -->
-    <v:HostEditorDrawer x:Name="HostEditorOverlay" Grid.Row="0" Grid.RowSpan="2" IsVisible="False" />
-    <v:FolderEditorDrawer x:Name="FolderEditorOverlay" Grid.Row="0" Grid.RowSpan="2" IsVisible="False" />
-    <v:CommandPaletteOverlay x:Name="PaletteOverlay" Grid.Row="0" Grid.RowSpan="2" IsVisible="False" />
-    <v:SnippetPromptModal x:Name="SnippetPromptOverlay" Grid.Row="0" Grid.RowSpan="2" IsVisible="False" />
-    <v:SettingsModal x:Name="SettingsOverlay" Grid.Row="0" Grid.RowSpan="2" IsVisible="False" />
+    <v:HostEditorDrawer x:Name="HostEditorOverlay" Grid.Row="0" Grid.RowSpan="2" KeyboardNavigation.TabNavigation="Cycle" IsVisible="False" />
+    <v:FolderEditorDrawer x:Name="FolderEditorOverlay" Grid.Row="0" Grid.RowSpan="2" KeyboardNavigation.TabNavigation="Cycle" IsVisible="False" />
+    <v:CommandPaletteOverlay x:Name="PaletteOverlay" Grid.Row="0" Grid.RowSpan="2" KeyboardNavigation.TabNavigation="Cycle" IsVisible="False" />
+    <v:SnippetPromptModal x:Name="SnippetPromptOverlay" Grid.Row="0" Grid.RowSpan="2" KeyboardNavigation.TabNavigation="Cycle" IsVisible="False" />
+    <v:SettingsModal x:Name="SettingsOverlay" Grid.Row="0" Grid.RowSpan="2" KeyboardNavigation.TabNavigation="Cycle" IsVisible="False" />
   </Grid>
 </Window>

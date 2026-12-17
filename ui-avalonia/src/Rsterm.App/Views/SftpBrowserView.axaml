@@ -20,7 +20,7 @@
         <Border x:Name="RemoteStatusBadge" Grid.Column="4" Padding="10,4" VerticalAlignment="Center"
                 CornerRadius="{StaticResource Radius/badge}"
                 Background="{DynamicResource backgrounds/surface_elevated.Brush}">
-          <TextBlock x:Name="RemoteStatusText" Text="Disconnected" Classes="micro" />
+          <TextBlock x:Name="RemoteStatusText" Text="Disconnected" MaxWidth="220" TextTrimming="CharacterEllipsis" Classes="micro" />
         </Border>
       </Grid>
     </Border>

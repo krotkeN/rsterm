@@ -8,7 +8,7 @@ use std::{
 use russh::{ChannelMsg, client::Handle};
 use russh_sftp::{
     client::{SftpSession, error::Error as ProtocolError},
-    protocol::{FileType, OpenFlags, StatusCode},
+    protocol::{FileAttributes, FileType, OpenFlags, StatusCode},
 };
 use tokio::{
     fs::{self, File},
@@ -396,29 +396,58 @@ impl SftpClient {
 
     async fn upload_overwrite(
         &self,
-        local: &Path,
+        mut contents: &[u8],
         remote: &RemotePath,
         reporter: &mut ProgressReporter,
     ) -> Result<(), SftpError> {
-        let mut source = File::open(local).await?;
-        let metadata = source.metadata().await?;
-        if !metadata.is_file() {
-            return Err(SftpError::InvalidLocalFile);
-        }
-        reporter.start(Some(metadata.len()));
+        reporter.start(Some(contents.len() as u64));
         reporter.check_cancelled()?;
+        let original = self.0.symlink_metadata(remote.as_bytes()).await?;
+        if !original.is_regular() {
+            return Err(SftpError::InvalidRemoteFile);
+        }
+        let temporary = remote
+            .parent()
+            .ok_or(PathError::InvalidName)?
+            .child(temporary_name()?)?;
+        let mut attrs = FileAttributes::empty();
+        attrs.permissions = Some(original.permissions.unwrap_or(0o600) & 0o777);
         let mut destination = self
             .0
-            .open_with_flags(
-                remote.as_bytes(),
-                OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE,
+            .open_with_flags_and_attributes(
+                temporary.as_bytes(),
+                OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+                attrs.clone(),
             )
             .await?;
-        let copied = copy(&mut source, &mut destination, reporter).await;
-        let closed = destination.close().await;
-        copied?;
-        closed?;
-        reporter.check_cancelled()?;
+        let result = async {
+            let copied = copy(&mut contents, &mut destination, reporter).await;
+            let closed = destination.close().await;
+            copied?;
+            closed?;
+            let staged = self.0.symlink_metadata(temporary.as_bytes()).await?;
+            if staged.permissions.map(|p| p & 0o777) != attrs.permissions {
+                self.0.set_metadata(temporary.as_bytes(), attrs).await?;
+            }
+            reporter.check_cancelled()?;
+            // Never remove or truncate the original. Servers without replacement
+            // support can safely reject the ordinary rename and leave a retryable edit.
+            if !self
+                .0
+                .posix_rename(temporary.as_bytes(), remote.as_bytes())
+                .await?
+            {
+                self.0
+                    .rename(temporary.as_bytes(), remote.as_bytes())
+                    .await?;
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(failure) = result {
+            let cleanup = self.0.remove_file(temporary.as_bytes()).await;
+            return Err(cleanup_error(failure, temporary.to_string(), cleanup));
+        }
         Ok(())
     }
 
@@ -453,6 +482,7 @@ impl SftpClient {
 
     async fn download(
         &self,
+        overwrite: bool,
         remote: &RemotePath,
         local: &Path,
         reporter: &mut ProgressReporter,
@@ -475,7 +505,13 @@ impl SftpClient {
             flushed?;
             source.close().await?;
             reporter.check_cancelled()?;
-            fs::rename(&temporary, local).await?;
+            if overwrite {
+                fs::rename(&temporary, local).await?;
+            } else {
+                // Publish atomically only if the destination still does not exist.
+                fs::hard_link(&temporary, local).await?;
+                fs::remove_file(&temporary).await?;
+            }
             Ok(())
         }
         .await;
@@ -518,11 +554,12 @@ pub enum TransferRequest {
         directory: RemotePath,
     },
     UploadOverwrite {
-        local: PathBuf,
+        contents: Vec<u8>,
         remote: RemotePath,
         name: String,
     },
     Download {
+        overwrite: bool,
         remote: RemotePath,
         name: Vec<u8>,
         local: PathBuf,
@@ -656,11 +693,20 @@ async fn run_transfer(
                     sftp.upload(&local, &remote, &mut reporter).await
                 }
             }
-            TransferRequest::UploadOverwrite { local, remote, .. } => {
-                sftp.upload_overwrite(&local, &remote, &mut reporter).await
+            TransferRequest::UploadOverwrite {
+                contents, remote, ..
+            } => {
+                sftp.upload_overwrite(&contents, &remote, &mut reporter)
+                    .await
             }
-            TransferRequest::Download { remote, local, .. } => {
-                sftp.download(&remote, &local, &mut reporter).await
+            TransferRequest::Download {
+                remote,
+                local,
+                overwrite,
+                ..
+            } => {
+                sftp.download(overwrite, &remote, &local, &mut reporter)
+                    .await
             }
         }
     }

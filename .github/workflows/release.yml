@@ -233,6 +233,30 @@ jobs:
             "${{ needs.prepare.outputs.version }}" \
             "${{ needs.prepare.outputs.tag }}"
 
+      - name: Verify Debian package metadata and launcher
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          RID: ${{ matrix.rid }}
+        run: |
+          set -euo pipefail
+          deb="release-stage/rsterm-${TAG}-${RID}.deb"
+          case "$RID" in
+            linux-x64) arch=amd64 ;;
+            linux-arm64) arch=arm64 ;;
+            *) exit 1 ;;
+          esac
+          dpkg-deb -f "$deb" Package Version Architecture
+          test "$(dpkg-deb -f "$deb" Package)" = rsterm
+          test "$(dpkg-deb -f "$deb" Version)" = "${VERSION//-/\~}"
+          test "$(dpkg-deb -f "$deb" Architecture)" = "$arch"
+          root="$RUNNER_TEMP/rsterm-deb"
+          dpkg-deb -x "$deb" "$root"
+          test -x "$root/usr/lib/rsterm/rsterm"
+          test "$(readlink "$root/usr/bin/rsterm")" = /usr/lib/rsterm/rsterm
+
       - name: Upload user-facing release artifacts
         uses: actions/upload-artifact@v4
         with:

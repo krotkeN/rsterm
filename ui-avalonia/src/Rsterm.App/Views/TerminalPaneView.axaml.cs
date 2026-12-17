@@ -42,12 +42,19 @@ public sealed partial class TerminalPaneView : UserControl, IDisposable
     internal event Action<TerminalPaneView>? CloseRequested;
     internal event Action<TerminalPaneView, TerminalInput>? Input;
     internal event Action<float>? Zoom;
+    internal event Action<string>? HostConnected;
+    private readonly Rsterm.Core.HostOverridesDto? overrides;
 
     public TerminalPaneView()
     {
         InitializeComponent();
         events = new DispatcherTimer(TimeSpan.FromMilliseconds(40), DispatcherPriority.Background, (_, _) => ReadEvents());
         events.Stop();
+        SizeChanged += (_, e) =>
+        {
+            PaneUser.IsVisible = e.NewSize.Width >= 420;
+            StatusText.IsVisible = e.NewSize.Width >= 300;
+        };
         Canvas.GotFocus += (_, _) => Activated?.Invoke(this);
         Canvas.GridSizeChanged += () => Changed?.Invoke(this);
         Canvas.Input = input => Input?.Invoke(this, input);
@@ -55,7 +62,7 @@ public sealed partial class TerminalPaneView : UserControl, IDisposable
         Canvas.Connected = () => IsConnected;
     }
 
-    internal TerminalPaneView(Window owner, TerminalTarget target, SessionClient session, float fontSize) : this()
+    internal TerminalPaneView(Window owner, TerminalTarget target, SessionClient session, float fontSize, Rsterm.Core.HostOverridesDto? overrides = null) : this()
     {
         this.owner = owner;
         Target = target;
@@ -67,14 +74,21 @@ public sealed partial class TerminalPaneView : UserControl, IDisposable
             ? "Local Shell"
             : (target.User is null ? "SSH" : $"{target.User} · SSH");
         SetStatus("Connecting", "warning");
-        Canvas.SetFontSize(fontSize);
+        this.overrides = overrides;
+        SetFontSize(fontSize);
         Canvas.AttachSession(session);
         events.Start();
     }
 
     internal void FocusCanvas() => Canvas.Focus();
-    internal void SetFontSize(float size) => Canvas.SetFontSize(size);
-    internal void SetLineHeight(float multiplier) => Canvas.SetLineHeight(multiplier);
+    internal void SetFontSize(float size) => Canvas.SetFontSize(overrides?.TerminalFontSize ?? size);
+    internal void ApplyPreferences(Rsterm.Core.AppSettingsDto settings)
+    {
+        Canvas.SetTerminalFont(overrides?.TerminalFontFamily ?? settings.TerminalFontFamily);
+        Canvas.SetLineHeight(settings.TerminalLineHeight);
+        Canvas.CopyOnSelect = settings.CopyOnSelect;
+        Canvas.RightClickPaste = settings.RightClickPaste;
+    }
     internal void ApplyThemeOverride(Rsterm.Core.ThemeOptionDto? theme) => Canvas.ApplyThemeOverride(theme);
     internal void SetRemoteClipboardWrites(bool enabled)
     {
@@ -113,6 +127,7 @@ public sealed partial class TerminalPaneView : UserControl, IDisposable
                 await AskAsync(item, secret: true);
                 break;
             case "connected":
+                if (!IsConnected && Target.HostId is { } hostId) HostConnected?.Invoke(hostId);
                 IsConnected = true;
                 SetStatus("Connected", "success");
                 ToolTip.SetTip(StatusBadge, Target.IsLocal ? (item.Authentication ?? "Local Shell") : $"{item.Authentication} · {item.LatencyMs} ms");
@@ -130,7 +145,11 @@ public sealed partial class TerminalPaneView : UserControl, IDisposable
                 SetStatus("Disconnected", "danger");
                 break;
             case "title":
-                Title = item.Text ?? Target.Label;
+                Title = string.IsNullOrWhiteSpace(item.Text) ? Target.Label : item.Text;
+                if (Target.IsLocal && Path.IsPathFullyQualified(Title) && Title.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    Title = Path.GetFileNameWithoutExtension(Title);
+                PaneTitle.Text = Title;
+                ToolTip.SetTip(PaneTitle, item.Text);
                 Changed?.Invoke(this);
                 break;
             case "clipboard":
@@ -225,7 +244,7 @@ public sealed partial class TerminalPaneView : UserControl, IDisposable
             return;
         IsConnected = false;
         Cwd = null;
-        Title = Target.Label;
+        PaneTitle.Text = Title = Target.Label;
         TracePanel.IsVisible = ConnectionErrorBanner.IsVisible = false;
         TraceButton.Content = "Show Connection Trace";
         Canvas.ResetGrid();

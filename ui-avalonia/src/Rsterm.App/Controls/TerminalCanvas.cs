@@ -41,6 +41,8 @@ public sealed partial class TerminalCanvas : Control, IDisposable
     private (int Row, int Col) hover = (-1, -1);
     private TerminalMouseButton? remoteButton;
     private bool selecting;
+    internal bool RightClickPaste { get; set; }
+    internal bool CopyOnSelect { get; set; }
     private bool focused;
     private bool disposed;
 
@@ -86,7 +88,7 @@ public sealed partial class TerminalCanvas : Control, IDisposable
 
     internal void SetFontSize(float value)
     {
-        lock (gate) fontSize = Math.Clamp(value, 9, 24);
+        lock (gate) fontSize = Math.Clamp(value, 8, 36);
         UpdateMetrics();
     }
 
@@ -96,8 +98,11 @@ public sealed partial class TerminalCanvas : Control, IDisposable
         UpdateMetrics();
     }
 
+    private uint[]? ansiOverride;
+
     internal void ApplyThemeOverride(Rsterm.Core.ThemeOptionDto? theme)
     {
+        ansiOverride = theme?.Ansi is { Length: 16 } colors ? colors : null;
         if (theme is null)
         {
             ClearValue(CanvasBrushProperty);
@@ -114,8 +119,7 @@ public sealed partial class TerminalCanvas : Control, IDisposable
         TextBrush = BrushFromRgb(theme.Foreground);
         CursorBrush = BrushFromRgb(theme.Cursor);
         SelectionBrush = BrushFromRgb(theme.Selection, 128);
-        if (session is { IsClosed: false } active && theme.Ansi.Length == 16)
-            active.SetPalette(theme.Ansi);
+        UpdatePalette();
         InvalidateVisual();
     }
 
@@ -134,6 +138,11 @@ public sealed partial class TerminalCanvas : Control, IDisposable
     {
         if (session is not { IsClosed: false } active)
             return;
+        if (ansiOverride != null)
+        {
+            active.SetPalette(ansiOverride);
+            return;
+        }
         Span<uint> colors = stackalloc uint[16];
         for (var index = 0; index < colors.Length; index++)
         {
@@ -156,7 +165,7 @@ public sealed partial class TerminalCanvas : Control, IDisposable
         lock (gate)
         {
             scale = (float)(TopLevel.GetTopLevel(this)?.RenderScaling ?? 1);
-            cellWidth = MathF.Max(1 / scale, Snap(fontSize * 0.6f));
+            cellWidth = MathF.Max(1 / scale, Snap(fontSize * advanceRatio));
             cellHeight = MathF.Max(1 / scale, Snap(fontSize * MathF.Max(1.0f, lineHeightMultiplier * (20f / 17.5f))));
         }
         if (Bounds.Width > 0 && Bounds.Height > 0 && session is { IsClosed: false } active)
@@ -214,6 +223,14 @@ public sealed partial class TerminalCanvas : Control, IDisposable
         InvalidateVisual();
     }
 
+    private async Task PasteClipboardAsync()
+    {
+        if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard &&
+            await clipboard.TryGetTextAsync() is { Length: > 0 } text &&
+            !disposed && IsFocused && Connected?.Invoke() == true)
+            Input?.Invoke(new TerminalInput(InputKind.Paste, text));
+    }
+
     protected override async void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
@@ -223,17 +240,17 @@ public sealed partial class TerminalCanvas : Control, IDisposable
         var control = modifiers.HasFlag(TerminalModifiers.Control);
         var shift = modifiers.HasFlag(TerminalModifiers.Shift);
         var alt = modifiers.HasFlag(TerminalModifiers.Alt);
-        if (control && shift && !alt && e.Key is Key.C or Key.V)
+        var command = OperatingSystem.IsMacOS() && e.KeyModifiers == KeyModifiers.Meta;
+        if ((command || (control && shift && !alt)) && e.Key is Key.C or Key.V)
         {
             e.Handled = true;
             if (e.Key == Key.C)
                 session?.Select(TerminalSelection.Copy);
-            else if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard &&
-                     await clipboard.TryGetTextAsync() is { Length: > 0 } text && !disposed)
-                Input?.Invoke(new TerminalInput(InputKind.Paste, text));
+            else
+                await PasteClipboardAsync();
             return;
         }
-        if (control && !alt && e.Key is Key.OemPlus or Key.Add or Key.OemMinus or Key.Subtract or Key.D0 or Key.NumPad0)
+        if ((command || (control && !alt)) && e.Key is Key.OemPlus or Key.Add or Key.OemMinus or Key.Subtract or Key.D0 or Key.NumPad0)
         {
             e.Handled = true;
             Zoom?.Invoke(e.Key switch
@@ -257,8 +274,7 @@ public sealed partial class TerminalCanvas : Control, IDisposable
                 Key.OemMinus => "_",
                 _ => null,
             };
-        if (name is null || (control && shift && e.Key is Key.B or Key.F or Key.H or Key.D) ||
-            (control && !shift && e.Key is Key.K or Key.W or Key.D))
+        if (name is null || e.KeyModifiers.HasFlag(KeyModifiers.Meta))
             return;
         e.Handled = true;
         if (shift && !control && !alt && header.alt_screen == 0 && e.Key is Key.PageUp or Key.PageDown)
@@ -327,6 +343,12 @@ public sealed partial class TerminalCanvas : Control, IDisposable
                 pointer.Properties.IsMiddleButtonPressed ? TerminalMouseButton.Middle : TerminalMouseButton.Left;
             current.Mouse(TerminalMouseAction.Press, remoteButton.Value, row, col, mods);
         }
+        else if (RightClickPaste && pointer.Properties.PointerUpdateKind == PointerUpdateKind.RightButtonPressed)
+        {
+            e.Handled = true;
+            await PasteClipboardAsync();
+            return;
+        }
         else if (pointer.Properties.IsLeftButtonPressed)
         {
             selecting = true;
@@ -364,6 +386,8 @@ public sealed partial class TerminalCanvas : Control, IDisposable
 
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
+        if (selecting && CopyOnSelect && e.InitialPressMouseButton == MouseButton.Left)
+            session?.Select(TerminalSelection.Copy);
         if (remoteButton is { } button && session is { IsClosed: false } current)
         {
             var (row, col, _) = CellAt(e.GetPosition(this));

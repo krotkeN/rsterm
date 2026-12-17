@@ -366,6 +366,24 @@ impl SshClient {
         request: ConnectionRequest,
         initial_size: TerminalSize,
     ) -> (SessionControl, SessionEvents) {
+        self.start_connection(request, initial_size, false)
+    }
+
+    /// Keep the authenticated transport alive without allocating a PTY or starting a shell.
+    pub fn start_sftp(
+        &self,
+        request: ConnectionRequest,
+        initial_size: TerminalSize,
+    ) -> (SessionControl, SessionEvents) {
+        self.start_connection(request, initial_size, true)
+    }
+
+    fn start_connection(
+        &self,
+        request: ConnectionRequest,
+        initial_size: TerminalSize,
+        sftp_only: bool,
+    ) -> (SessionControl, SessionEvents) {
         let (live, receiver) = watch::channel(None);
         let access = SessionAccess {
             runtime: self.handle.clone(),
@@ -411,7 +429,22 @@ impl SshClient {
                 Some(Ok(connection)) => {
                     let connection = Arc::new(connection);
                     live.send_replace(Some(Arc::downgrade(&connection)));
-                    pane.run(&connection).await;
+                    if sftp_only {
+                        let result = tokio::select! {
+                            result = async {
+                                let info = connection.info(initial_size).await?;
+                                let _ = pane.events.send(SessionEvent::State(ConnectionState::Connected(info))).await;
+                                while !connection.handle.is_closed() {
+                                    tokio::time::sleep(Duration::from_millis(500)).await;
+                                }
+                                Ok(session::ExitReason::Clean)
+                            } => result,
+                            _ = &mut pane.canceled => Ok(session::ExitReason::Canceled),
+                        };
+                        finish(&pane.events, result).await;
+                    } else {
+                        pane.run(&connection).await;
+                    }
                 }
                 Some(Err(error)) => {
                     trace.record(
